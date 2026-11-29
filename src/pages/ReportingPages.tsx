@@ -1,0 +1,426 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAuth, dbRoleToAppRole } from "@/lib/auth";
+import { useProfiles } from "@/lib/hooks";
+import { networkOwners, profileLabel, profilesWithSelf } from "@/lib/network";
+import type { Profile } from "@/lib/supabase";
+import {
+  currentMonth,
+  detailLines,
+  downloadCsv,
+  groupLines,
+  jakartaDay,
+  recapLines,
+  summarize,
+  todayLocal,
+  useReportLines,
+  withDirectory,
+  type DetailQuery,
+  type RecapQuery,
+  type ReportLine,
+} from "@/lib/reporting";
+import { PageContainer } from "@/components/PageContainer";
+import { PageHeader } from "@/components/ui/Common";
+import { Card } from "@/components/ui/Card";
+import { Button } from "@/components/ui/Button";
+import { Badge } from "@/components/ui/Badge";
+import { Modal } from "@/components/ui/Modal";
+import { Field, Input, Select } from "@/components/ui/Form";
+import { formatRupiah, formatWaktu } from "@/lib/format";
+import { supabase } from "@/lib/supabase";
+
+const statusLabel: Record<string, string> = {
+  success: "Berhasil",
+  pending: "Pending",
+  failed: "Gagal",
+  refunded: "Refund",
+  simulated: "Simulasi",
+};
+
+const statusTone: Record<string, "success" | "warning" | "danger" | "info"> = {
+  success: "success",
+  pending: "warning",
+  failed: "danger",
+  refunded: "info",
+  simulated: "info",
+};
+
+function blankRecap(): RecapQuery {
+  return { mitraId: "semua", loketId: "semua", period: "bulan", month: currentMonth(), day: todayLocal(), from: "", to: "", product: "" };
+}
+
+function monthBounds(month = currentMonth()) {
+  const [year, mon] = month.split("-").map(Number);
+  const last = new Date(year, mon, 0).getDate();
+  return { from: `${month}-01`, to: `${month}-${String(last).padStart(2, "0")}` };
+}
+
+function blankDetail(status = "success"): DetailQuery {
+  const { from, to } = monthBounds();
+  return { from, to, mitraId: "semua", loketId: "semua", operatorId: "semua", product: "", status, search: "" };
+}
+
+function SummaryCards({ lines }: { lines: ReportLine[] }) {
+  const summary = summarize(lines);
+  const cards = [
+    ["Total Transaksi", formatRupiah(summary.nominal)],
+    ["Jumlah Lembar", String(summary.lembar)],
+    ["Jumlah Loket", String(summary.loket)],
+    ["Tagihan", formatRupiah(summary.tagihan)],
+    ["Admin", formatRupiah(summary.admin)],
+    ["Denda", formatRupiah(summary.denda)],
+  ];
+  return (
+    <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-6">
+      {cards.map(([label, value]) => (
+        <Card key={label} className="p-3">
+          <div className="text-[11px] uppercase tracking-wide text-slate-500">{label}</div>
+          <div className="mt-1 text-lg font-bold text-slate-900">{value}</div>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+function loketsFor(directory: Profile[], mitraId: string) {
+  return directory.filter((item) => {
+    if (item.role !== "loket") return false;
+    if (mitraId === "semua") return true;
+    if (item.mitra_id === mitraId || item.parent_id === mitraId) return true;
+    return networkOwners(item.id, directory).mitra?.id === mitraId;
+  });
+}
+
+function useScopedDirectory() {
+  const { profile } = useAuth();
+  const { profiles } = useProfiles();
+  const { lines, loading, error } = useReportLines();
+  const role = profile ? dbRoleToAppRole(profile.role) : "pending";
+  const directory = profilesWithSelf(profiles, profile);
+  const ready = withDirectory(lines, directory);
+  return { profile, role, directory, lines: ready, loading, error };
+}
+
+export function TransactionRecap() {
+  const { role, directory, lines, loading, error } = useScopedDirectory();
+  const [draft, setDraft] = useState<RecapQuery>(blankRecap);
+  const [applied, setApplied] = useState<RecapQuery>(blankRecap);
+  const [mode, setMode] = useState<"tanggal" | "loket" | "layanan">("tanggal");
+  const showMitra = role === "superadmin" || role === "mitra";
+  const mitras = directory.filter((item) => item.role === "mitra");
+  const lokets = loketsFor(directory, draft.mitraId);
+  const filtered = useMemo(() => recapLines(lines, applied), [lines, applied]);
+  const groups = useMemo(() => groupLines(filtered, mode), [filtered, mode]);
+  const summary = summarize(filtered);
+
+  const reset = () => {
+    const next = blankRecap();
+    setDraft(next);
+    setApplied(next);
+  };
+
+  const exportRows = () => {
+    downloadCsv(
+      "rekap-transaksi.csv",
+      ["Kelompok", "Lembar", "Tagihan", "Admin", "Denda", "Total"],
+      [
+        ...groups.map((row) => [row.label, row.lembar, row.tagihan, row.admin, row.denda, row.total]),
+        ["Jumlah", summary.lembar, summary.tagihan, summary.admin, summary.denda, summary.nominal],
+      ],
+    );
+  };
+
+  return (
+    <PageContainer>
+      <PageHeader title="Rekap Transaksi" description="Lembar, tagihan, admin, denda, dan total dihitung dari transaksi berhasil yang sama dengan Detail Transaksi.">
+        <Button variant="outline" onClick={exportRows}>Export</Button>
+      </PageHeader>
+      {error && <p className="mb-3 text-sm text-amber-700">{error}</p>}
+      <Card className="mb-4 p-4">
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          {showMitra && (
+            <Field label="Mitra">
+              <Select value={draft.mitraId} onChange={(event) => setDraft({ ...draft, mitraId: event.target.value, loketId: "semua" })}>
+                <option value="semua">{role === "mitra" ? "Mitra beserta downline" : "Semua jaringan"}</option>
+                {role === "superadmin" && mitras.map((item) => <option key={item.id} value={item.id}>{profileLabel(item)} beserta downline</option>)}
+              </Select>
+            </Field>
+          )}
+          <Field label="Loket">
+            <Select value={draft.loketId} onChange={(event) => setDraft({ ...draft, loketId: event.target.value })}>
+              <option value="semua">Semua loket</option>
+              {lokets.map((item) => <option key={item.id} value={item.id}>{item.loket_code ? `${item.loket_code} - ${profileLabel(item)}` : profileLabel(item)}</option>)}
+            </Select>
+          </Field>
+          <Field label="Periode">
+            <Select value={draft.period} onChange={(event) => setDraft({ ...draft, period: event.target.value as RecapQuery["period"] })}>
+              <option value="bulan">Bulanan</option>
+              <option value="hari">Harian</option>
+              <option value="rentang">Rentang Tanggal</option>
+            </Select>
+          </Field>
+          {draft.period === "bulan" && <Field label="Bulan"><Input type="month" value={draft.month} onChange={(event) => setDraft({ ...draft, month: event.target.value })} /></Field>}
+          {draft.period === "hari" && <Field label="Tanggal"><Input type="date" value={draft.day} onChange={(event) => setDraft({ ...draft, day: event.target.value })} /></Field>}
+          {draft.period === "rentang" && <Field label="Tanggal Mulai"><Input type="date" value={draft.from} onChange={(event) => setDraft({ ...draft, from: event.target.value })} /></Field>}
+          {draft.period === "rentang" && <Field label="Tanggal Selesai"><Input type="date" value={draft.to} onChange={(event) => setDraft({ ...draft, to: event.target.value })} /></Field>}
+          <Field label="Cari Produk"><Input value={draft.product} onChange={(event) => setDraft({ ...draft, product: event.target.value })} placeholder="Nama atau kode produk" /></Field>
+        </div>
+        <div className="mt-3 flex gap-2">
+          <Button variant="outline" onClick={reset}>Reset</Button>
+          <Button onClick={() => setApplied(draft)}>Tampilkan</Button>
+        </div>
+      </Card>
+      <SummaryCards lines={filtered} />
+      {summary.gap > 0 && <p className="mb-3 text-sm text-amber-700">{summary.gap} transaksi memiliki selisih komponen. Jejaknya ada di Detail Transaksi.</p>}
+      <div className="mb-3 flex flex-wrap gap-2">
+        {(["tanggal", "loket", "layanan"] as const).map((item) => (
+          <Button key={item} size="sm" variant={mode === item ? "primary" : "outline"} onClick={() => setMode(item)}>
+            {item === "tanggal" ? "Per Tanggal" : item === "loket" ? "Per Loket" : "Per Layanan"}
+          </Button>
+        ))}
+      </div>
+      <Card>
+        <div className="w-full overflow-x-auto">
+          <table className="w-full min-w-[720px] text-sm">
+            <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
+              <tr>{["Kelompok", "Lembar", "Tagihan", "Admin", "Denda", "Total"].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}</tr>
+            </thead>
+            <tbody>
+              {groups.length === 0 && <tr><td colSpan={6} className="px-3 py-8 text-center text-slate-500">{loading ? "Memuat..." : "Belum ada transaksi berhasil pada filter ini."}</td></tr>}
+              {groups.map((row) => (
+                <tr key={row.label} className="border-t border-slate-100">
+                  <td className="px-3 py-2 font-medium">{row.label}</td>
+                  <td className="px-3 py-2">{row.lembar}</td>
+                  <td className="px-3 py-2">{formatRupiah(row.tagihan)}</td>
+                  <td className="px-3 py-2">{formatRupiah(row.admin)}</td>
+                  <td className="px-3 py-2">{formatRupiah(row.denda)}</td>
+                  <td className="px-3 py-2 font-semibold">{formatRupiah(row.total)}</td>
+                </tr>
+              ))}
+            </tbody>
+            {groups.length > 0 && (
+              <tfoot className="border-t border-slate-200 bg-slate-50 font-semibold">
+                <tr>
+                  <td className="px-3 py-2">Jumlah</td>
+                  <td className="px-3 py-2">{summary.lembar}</td>
+                  <td className="px-3 py-2">{formatRupiah(summary.tagihan)}</td>
+                  <td className="px-3 py-2">{formatRupiah(summary.admin)}</td>
+                  <td className="px-3 py-2">{formatRupiah(summary.denda)}</td>
+                  <td className="px-3 py-2">{formatRupiah(summary.nominal)}</td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </Card>
+    </PageContainer>
+  );
+}
+
+interface TrailEvent {
+  at: string;
+  actorId: string;
+  actorName: string;
+  kind: string;
+  detail: string;
+  originId: string;
+}
+
+export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }) {
+  const { role, directory, lines, loading, error } = useScopedDirectory();
+  const initial = blankDetail(riwayat ? "semua" : "success");
+  const [draft, setDraft] = useState<DetailQuery>(initial);
+  const [applied, setApplied] = useState<DetailQuery>(initial);
+  const [pageSize, setPageSize] = useState(25);
+  const [page, setPage] = useState(1);
+  const [trailId, setTrailId] = useState<string | null>(null);
+  const [trail, setTrail] = useState<TrailEvent[]>([]);
+  const [trailLine, setTrailLine] = useState<ReportLine | null>(null);
+  const [trailError, setTrailError] = useState("");
+  const openedTrail = useRef(false);
+  const showMitra = role === "superadmin" || role === "mitra";
+  const mitras = directory.filter((item) => item.role === "mitra");
+  const lokets = loketsFor(directory, draft.mitraId);
+  const operators = lokets;
+  const filtered = useMemo(() => detailLines(lines, applied), [lines, applied]);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, pageCount);
+  const slice = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+
+  const openTrail = useCallback(async (id: string) => {
+    setTrailId(id);
+    setTrailError("");
+    setTrail([]);
+    const session = await supabase.auth.getSession();
+    const response = await fetch(`/api/reporting/trail?id=${encodeURIComponent(id)}`, {
+      headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` },
+    });
+    const body = await response.json().catch(() => null);
+    const known = linesRef.current.find((line) => line.id === id) ?? null;
+    if (!response.ok) {
+      setTrailError(body?.error || "Jejak transaksi belum tersedia.");
+      setTrailLine(known);
+      return;
+    }
+    setTrailLine(body?.line ?? known);
+    setTrail(Array.isArray(body?.events) ? body.events : []);
+  }, []);
+
+  useEffect(() => {
+    if (openedTrail.current) return;
+    const id = new URLSearchParams(window.location.hash.split("?")[1] || "").get("jejak");
+    if (!id) return;
+    openedTrail.current = true;
+    void openTrail(id);
+  }, [openTrail]);
+
+  const reset = () => {
+    const next = blankDetail(riwayat ? "semua" : "success");
+    setDraft(next);
+    setApplied(next);
+    setPage(1);
+  };
+
+  const exportRows = () => {
+    downloadCsv(
+      "detail-transaksi.csv",
+      ["ID PIC", "Nama PIC", "Kode Loket", "Nama Loket", "Kode Operator", "Reference No", "Switcher Ref", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Total", "Waktu Transaksi"],
+      filtered.map((row) => [
+        row.picId, row.picName, row.loketCode, row.loketName, row.operatorCode, row.referenceNo, row.switcherRef, row.qrisReference,
+        row.productCode, row.productName, statusLabel[row.status] || row.status, row.customerNumber, row.customerName, row.period,
+        row.tagihan, row.harga, row.admin, row.denda, row.total, formatWaktu(row.at),
+      ]),
+    );
+  };
+
+  const heads = ["ID PIC", "Nama PIC", "Kode Loket", "Nama Loket", "Kode Operator", "Reference No", "Switcher Ref", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Total", "Waktu Transaksi", "Action"];
+
+  return (
+    <PageContainer>
+      <PageHeader title={riwayat ? "Riwayat Transaksi" : "Detail Transaksi"} description="Setiap baris adalah transaksi asal. Filter peran hanya mempersempit jangkauan, tanpa mengubah angka.">
+        <Button variant="outline" onClick={exportRows}>Export</Button>
+      </PageHeader>
+      {error && <p className="mb-3 text-sm text-amber-700">{error}</p>}
+      <SummaryCards lines={filtered} />
+      <Card className="mb-4 p-4">
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <Field label="Tanggal Mulai"><Input type="date" value={draft.from} onChange={(event) => setDraft({ ...draft, from: event.target.value })} /></Field>
+          <Field label="Tanggal Selesai"><Input type="date" value={draft.to} onChange={(event) => setDraft({ ...draft, to: event.target.value })} /></Field>
+          {showMitra && (
+            <Field label="Mitra">
+              <Select value={draft.mitraId} onChange={(event) => setDraft({ ...draft, mitraId: event.target.value, loketId: "semua", operatorId: "semua" })}>
+                <option value="semua">{role === "mitra" ? "Mitra beserta downline" : "Semua jaringan"}</option>
+                {role === "superadmin" && mitras.map((item) => <option key={item.id} value={item.id}>{profileLabel(item)} beserta downline</option>)}
+              </Select>
+            </Field>
+          )}
+          <Field label="Loket">
+            <Select value={draft.loketId} onChange={(event) => setDraft({ ...draft, loketId: event.target.value })}>
+              <option value="semua">Semua loket</option>
+              {lokets.map((item) => <option key={item.id} value={item.id}>{item.loket_code ? `${item.loket_code} - ${profileLabel(item)}` : profileLabel(item)}</option>)}
+            </Select>
+          </Field>
+          <Field label="Operator">
+            <Select value={draft.operatorId} onChange={(event) => setDraft({ ...draft, operatorId: event.target.value })}>
+              <option value="semua">Semua operator</option>
+              {operators.map((item) => <option key={item.id} value={item.id}>{item.username || profileLabel(item)}</option>)}
+            </Select>
+          </Field>
+          <Field label="Produk"><Input value={draft.product} onChange={(event) => setDraft({ ...draft, product: event.target.value })} placeholder="Nama atau kode produk" /></Field>
+          <Field label="Status">
+            <Select value={draft.status} onChange={(event) => setDraft({ ...draft, status: event.target.value })}>
+              <option value="semua">Semua status</option>
+              <option value="success">Berhasil</option>
+              <option value="pending">Pending</option>
+              <option value="failed">Gagal</option>
+              <option value="refunded">Refund</option>
+            </Select>
+          </Field>
+          <Field label="Pencarian Umum"><Input value={draft.search} onChange={(event) => setDraft({ ...draft, search: event.target.value })} placeholder="Referensi, pelanggan, loket..." /></Field>
+        </div>
+        <div className="mt-3 flex gap-2">
+          <Button variant="outline" onClick={reset}>Reset</Button>
+          <Button onClick={() => { setApplied(draft); setPage(1); }}>Terapkan</Button>
+        </div>
+      </Card>
+      <Card>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-2 text-sm">
+          <div className="text-slate-500">{loading ? "Memuat..." : `${filtered.length} transaksi · halaman ${safePage}/${pageCount}`}</div>
+          <label className="flex items-center gap-2 text-slate-600">
+            Baris
+            <select className="rounded-lg border border-slate-200 px-2 py-1" value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}>
+              {[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="w-full overflow-x-auto">
+          <table className="w-max min-w-full text-xs">
+            <thead className="bg-slate-50 text-left uppercase text-slate-500">
+              <tr>{heads.map((head) => <th key={head} className="whitespace-nowrap px-2 py-2">{head}</th>)}</tr>
+            </thead>
+            <tbody>
+              {slice.length === 0 && <tr><td colSpan={heads.length} className="px-3 py-8 text-center text-sm text-slate-500">{loading ? "Memuat..." : "Tidak ada transaksi pada filter ini."}</td></tr>}
+              {slice.map((row) => (
+                <tr key={row.id} className="border-t border-slate-100">
+                  <td className="whitespace-nowrap px-2 py-2 font-mono">{row.picId || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{row.picName || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2 font-mono">{row.loketCode || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{row.loketName || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2 font-mono">{row.operatorCode || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2 font-mono">{row.referenceNo || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2 font-mono">{row.switcherRef || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2 font-mono">{row.qrisReference || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{row.productCode || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{row.productName || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2"><Badge tone={statusTone[row.status] || "info"}>{statusLabel[row.status] || row.status}</Badge></td>
+                  <td className="whitespace-nowrap px-2 py-2 font-mono">{row.customerNumber || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{row.customerName || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{row.period || jakartaDay(row.at)}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{formatRupiah(row.tagihan)}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{formatRupiah(row.harga)}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{formatRupiah(row.admin)}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{formatRupiah(row.denda)}</td>
+                  <td className="whitespace-nowrap px-2 py-2 font-semibold">{formatRupiah(row.total)}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{formatWaktu(row.at)}</td>
+                  <td className="whitespace-nowrap px-2 py-2"><Button size="sm" variant="outline" onClick={() => void openTrail(row.id)}>Jejak</Button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="flex items-center justify-end gap-2 border-t border-slate-100 px-3 py-2">
+          <Button size="sm" variant="outline" disabled={safePage <= 1} onClick={() => setPage(safePage - 1)}>Sebelumnya</Button>
+          <Button size="sm" variant="outline" disabled={safePage >= pageCount} onClick={() => setPage(safePage + 1)}>Berikutnya</Button>
+        </div>
+      </Card>
+      <Modal open={trailId !== null} onClose={() => setTrailId(null)} title="Jejak transaksi" subtitle={trailLine ? `${trailLine.referenceNo || trailLine.id} · ${trailLine.loketName || "Loket"}` : "Menelusuri transaksi asal"} size="lg">
+        {trailError && <p className="mb-3 text-sm text-rose-600">{trailError}</p>}
+        {trailLine && (
+          <p className="mb-3 text-xs text-slate-500">
+            Loket {trailLine.loketCode || "—"} · Operator {trailLine.operatorCode || "—"} · Sub Mitra {trailLine.submitraId ? trailLine.submitraId.slice(0, 8) : "—"} · Mitra {trailLine.picName || "—"} · Super Admin {trailLine.superAdminId ? trailLine.superAdminId.slice(0, 8) : "—"}
+          </p>
+        )}
+        <div className="max-h-80 overflow-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
+              <tr>{["Waktu", "Aktor", "Jenis", "Catatan", "Asal"].map((head) => <th key={head} className="px-2 py-2">{head}</th>)}</tr>
+            </thead>
+            <tbody>
+              {trail.length === 0 && <tr><td colSpan={5} className="px-2 py-6 text-center text-slate-500">{trailError ? "Jejak tidak dapat dimuat." : "Memuat jejak..."}</td></tr>}
+              {trail.map((event, index) => (
+                <tr key={`${event.at}-${event.kind}-${index}`} className="border-t border-slate-100">
+                  <td className="whitespace-nowrap px-2 py-2">{event.at ? formatWaktu(event.at) : "—"}</td>
+                  <td className="px-2 py-2">{event.actorName || "Sistem"}</td>
+                  <td className="px-2 py-2">{event.kind}</td>
+                  <td className="px-2 py-2">{event.detail}</td>
+                  <td className="px-2 py-2 font-mono text-xs">{event.originId ? event.originId.slice(0, 8) : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Modal>
+    </PageContainer>
+  );
+}

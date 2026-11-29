@@ -12,6 +12,7 @@ import { PDAM_AREAS } from "@/lib/pdam";
 import { depositRequest } from "@/lib/depositApi";
 import { apiUrl } from "@/lib/apiBase";
 import { isLivePending, isProductionSuccess } from "@/lib/saleWindow";
+import { moneyParts } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
 import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, loadPrinterSettings, printReceipts, renderReceipts, sampleBill, savePrinterSettings, type PrinterSettings } from "@/lib/printer";
 export { LoketTransaksiPage } from "./TransaksiPane";
@@ -1723,21 +1724,28 @@ export function LoketReportPage() {
   const buildPreview = () => {
     const header = ["MENTARI NUSANTARA", kind === "rekap" ? "REKAP LAPORAN" : "DETIL LAPORAN", identityLine(loketCode, loketName), `Periode ${from || "awal"} s/d ${to || "akhir"}`];
     if (kind === "rekap") {
-      const map = new Map<string, { count: number; total: number }>();
+      const map = new Map<string, { count: number; tagihan: number; admin: number; denda: number; total: number }>();
       filtered.forEach((sale) => {
-        const current = map.get(sale.category) ?? { count: 0, total: 0 };
-        current.count += 1;
-        current.total += Number(sale.amount);
+        const money = moneyParts({ amount: Number(sale.amount), tagihan: sale.tagihan, admin: sale.adminFee, denda: sale.denda });
+        const current = map.get(sale.category) ?? { count: 0, tagihan: 0, admin: 0, denda: 0, total: 0 };
+        current.count += money.lembar;
+        current.tagihan += money.tagihan;
+        current.admin += money.admin;
+        current.denda += money.denda;
+        current.total += money.total;
         map.set(sale.category, current);
       });
       const lines = [...header, ""];
-      map.forEach((value, name) => lines.push(`${name}  ${value.count} trx  ${formatRupiah(value.total)}`));
-      lines.push("", `TOTAL ${formatRupiah(filtered.reduce((sum, sale) => sum + Number(sale.amount), 0))}`);
+      map.forEach((value, name) => lines.push(`${name}  ${value.count} lembar  tagihan ${formatRupiah(value.tagihan)}  admin ${formatRupiah(value.admin)}  denda ${formatRupiah(value.denda)}  total ${formatRupiah(value.total)}`));
+      lines.push("", `TOTAL ${formatRupiah(filtered.reduce((sum, sale) => sum + moneyParts({ amount: Number(sale.amount), tagihan: sale.tagihan, admin: sale.adminFee, denda: sale.denda }).total, 0))}`);
       setPreview(lines.join("\n"));
       return;
     }
     const lines = [...header, "", "Waktu                Produk                 ID Pelanggan       Total"];
-    filtered.forEach((sale) => lines.push(`${formatWaktu(sale.createdAt).padEnd(20)}${sale.product.padEnd(23)}${sale.customerNumber.padEnd(18)}${sale.customerName.padEnd(16)} admin ${formatRupiah(sale.adminFee ?? 0)}  ${formatRupiah(sale.amount)}  ${sale.status}`));
+    filtered.forEach((sale) => {
+      const money = moneyParts({ amount: Number(sale.amount), tagihan: sale.tagihan, admin: sale.adminFee, denda: sale.denda });
+      lines.push(`${formatWaktu(sale.createdAt).padEnd(20)}${sale.product.padEnd(23)}${sale.customerNumber.padEnd(18)} tagihan ${formatRupiah(money.tagihan)} admin ${formatRupiah(money.admin)} denda ${formatRupiah(money.denda)} total ${formatRupiah(money.total)}`);
+    });
     setPreview(lines.join("\n"));
   };
 

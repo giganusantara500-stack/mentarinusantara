@@ -1,0 +1,300 @@
+import { useEffect, useState } from "react";
+import { supabase } from "@/lib/supabase";
+import { networkOwners, profileLabel } from "@/lib/network";
+import type { Profile } from "@/lib/supabase";
+
+export interface ReportLine {
+  id: string;
+  at: string;
+  status: string;
+  picId: string;
+  picName: string;
+  loketId: string;
+  loketCode: string;
+  loketName: string;
+  operatorId: string;
+  operatorCode: string;
+  submitraId: string | null;
+  mitraId: string | null;
+  superAdminId: string | null;
+  referenceNo: string;
+  switcherRef: string;
+  qrisReference: string;
+  productCode: string;
+  productName: string;
+  category: string;
+  customerNumber: string;
+  customerName: string;
+  period: string;
+  lembar: number;
+  tagihan: number;
+  harga: number;
+  admin: number;
+  denda: number;
+  total: number;
+  gap: number;
+}
+
+export interface ReportSummary {
+  lembar: number;
+  nominal: number;
+  loket: number;
+  tagihan: number;
+  admin: number;
+  denda: number;
+  gap: number;
+}
+
+export interface RecapQuery {
+  mitraId: string;
+  loketId: string;
+  period: "bulan" | "hari" | "rentang";
+  month: string;
+  day: string;
+  from: string;
+  to: string;
+  product: string;
+}
+
+export interface DetailQuery {
+  from: string;
+  to: string;
+  mitraId: string;
+  loketId: string;
+  operatorId: string;
+  product: string;
+  status: string;
+  search: string;
+}
+
+export interface RecapGroup {
+  label: string;
+  lembar: number;
+  tagihan: number;
+  admin: number;
+  denda: number;
+  total: number;
+}
+
+export function moneyParts(input: { amount?: number; total?: number; tagihan?: number; admin?: number; denda?: number }) {
+  const total = Math.round(Number(input.total ?? input.amount) || 0);
+  const admin = Math.max(0, Math.round(Number(input.admin) || 0));
+  const denda = Math.max(0, Math.round(Number(input.denda) || 0));
+  const given = Math.round(Number(input.tagihan) || 0);
+  const tagihan = given > 0 ? given : Math.max(0, total - admin - denda);
+  return { lembar: 1, tagihan, harga: tagihan, admin, denda, total, gap: tagihan + admin + denda - total };
+}
+
+export function jakartaDay(iso: string) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return String(iso || "").slice(0, 10);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+}
+
+export function currentMonth() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+}
+
+export function todayLocal() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+function text(value: unknown) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+export function normalizeLine(raw: Record<string, unknown>): ReportLine {
+  const money = moneyParts({
+    amount: Number(raw.total ?? raw.amount) || 0,
+    tagihan: Number(raw.tagihan) || 0,
+    admin: Number(raw.admin ?? raw.adminFee) || 0,
+    denda: Number(raw.denda) || 0,
+  });
+  const productName = text(raw.productName || raw.product);
+  const category = text(raw.category);
+  const referenceNo = text(raw.referenceNo || raw.clientRef || raw.id);
+  const switcherRef = text(raw.switcherRef || raw.providerReference || raw.sn);
+  const qris = /qris/i.test(`${productName} ${category}`);
+  return {
+    id: text(raw.id),
+    at: text(raw.at || raw.createdAt),
+    status: text(raw.status) || "pending",
+    picId: text(raw.picId),
+    picName: text(raw.picName),
+    loketId: text(raw.loketId),
+    loketCode: text(raw.loketCode),
+    loketName: text(raw.loketName),
+    operatorId: text(raw.operatorId || raw.loketId),
+    operatorCode: text(raw.operatorCode),
+    submitraId: text(raw.submitraId) || null,
+    mitraId: text(raw.mitraId) || null,
+    superAdminId: text(raw.superAdminId) || null,
+    referenceNo,
+    switcherRef,
+    qrisReference: text(raw.qrisReference) || (qris ? switcherRef || referenceNo : ""),
+    productCode: text(raw.productCode) || category,
+    productName,
+    category,
+    customerNumber: text(raw.customerNumber),
+    customerName: text(raw.customerName),
+    period: text(raw.period),
+    ...money,
+  };
+}
+
+export function withDirectory(lines: ReportLine[], profiles: Profile[]) {
+  return lines.map((line) => {
+    const owners = networkOwners(line.loketId || line.operatorId, profiles);
+    const loket = owners.account;
+    const pic = owners.mitra || owners.submitra;
+    return {
+      ...line,
+      picId: line.picId || pic?.username || (pic ? pic.id.slice(0, 8) : ""),
+      picName: line.picName || (pic ? profileLabel(pic) : ""),
+      loketCode: line.loketCode || loket?.loket_code || "",
+      loketName: line.loketName || (loket ? profileLabel(loket) : line.loketName),
+      operatorCode: line.operatorCode || loket?.username || loket?.loket_code || "",
+      mitraId: line.mitraId || owners.mitra?.id || null,
+      submitraId: line.submitraId || owners.submitra?.id || null,
+    };
+  });
+}
+
+function inScope(line: ReportLine, mitraId: string, loketId: string, operatorId = "semua") {
+  if (mitraId !== "semua" && line.mitraId !== mitraId && line.loketId !== mitraId) return false;
+  if (loketId !== "semua" && line.loketId !== loketId) return false;
+  if (operatorId !== "semua" && line.operatorId !== operatorId && line.loketId !== operatorId) return false;
+  return true;
+}
+
+function inPeriod(line: ReportLine, query: RecapQuery) {
+  const day = jakartaDay(line.at);
+  if (query.period === "bulan") return !query.month || day.startsWith(query.month);
+  if (query.period === "hari") return !query.day || day === query.day;
+  if (query.from && day < query.from) return false;
+  if (query.to && day > query.to) return false;
+  return true;
+}
+
+export function recapLines(lines: ReportLine[], query: RecapQuery) {
+  const product = query.product.trim().toLowerCase();
+  return lines.filter((line) => {
+    if (line.status !== "success") return false;
+    if (!inScope(line, query.mitraId, query.loketId)) return false;
+    if (!inPeriod(line, query)) return false;
+    if (product && !`${line.productName} ${line.productCode} ${line.category}`.toLowerCase().includes(product)) return false;
+    return true;
+  });
+}
+
+export function detailLines(lines: ReportLine[], query: DetailQuery) {
+  const product = query.product.trim().toLowerCase();
+  const search = query.search.trim().toLowerCase();
+  return lines.filter((line) => {
+    if (query.status !== "semua" && line.status !== query.status) return false;
+    if (!inScope(line, query.mitraId, query.loketId, query.operatorId)) return false;
+    const day = jakartaDay(line.at);
+    if (query.from && day < query.from) return false;
+    if (query.to && day > query.to) return false;
+    if (product && !`${line.productName} ${line.productCode}`.toLowerCase().includes(product)) return false;
+    if (!search) return true;
+    const blob = [
+      line.picId, line.picName, line.loketCode, line.loketName, line.operatorCode,
+      line.referenceNo, line.switcherRef, line.qrisReference, line.productCode, line.productName,
+      line.customerNumber, line.customerName, line.period, line.status,
+    ].join(" ").toLowerCase();
+    return blob.includes(search);
+  });
+}
+
+export function summarize(lines: ReportLine[]): ReportSummary {
+  const loket = new Set<string>();
+  const summary: ReportSummary = { lembar: 0, nominal: 0, loket: 0, tagihan: 0, admin: 0, denda: 0, gap: 0 };
+  for (const line of lines) {
+    summary.lembar += line.lembar;
+    summary.nominal += line.total;
+    summary.tagihan += line.tagihan;
+    summary.admin += line.admin;
+    summary.denda += line.denda;
+    if (line.gap !== 0) summary.gap += 1;
+    if (line.loketId) loket.add(line.loketId);
+  }
+  summary.loket = loket.size;
+  return summary;
+}
+
+export function groupLines(lines: ReportLine[], mode: "tanggal" | "loket" | "layanan"): RecapGroup[] {
+  const grouped = new Map<string, RecapGroup>();
+  for (const line of lines) {
+    const key = mode === "tanggal"
+      ? jakartaDay(line.at)
+      : mode === "loket"
+        ? line.loketId || line.loketName
+        : line.category || "lainnya";
+    const label = mode === "tanggal"
+      ? key
+      : mode === "loket"
+        ? [line.loketCode, line.loketName].filter(Boolean).join(" - ") || "Loket"
+        : line.category || "Lainnya";
+    const current = grouped.get(key) ?? { label, lembar: 0, tagihan: 0, admin: 0, denda: 0, total: 0 };
+    current.lembar += line.lembar;
+    current.tagihan += line.tagihan;
+    current.admin += line.admin;
+    current.denda += line.denda;
+    current.total += line.total;
+    grouped.set(key, current);
+  }
+  return [...grouped.values()].sort((a, b) => a.label.localeCompare(b.label, "id"));
+}
+
+export function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
+  const escape = (value: string | number) => `"${String(value).replace(/"/g, "\"\"")}"`;
+  const body = [headers, ...rows].map((row) => row.map(escape).join(",")).join("\r\n");
+  const blob = new Blob([`\uFEFF${body}`], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+export function useReportLines() {
+  const [lines, setLines] = useState<ReportLine[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let stop = false;
+    const load = async () => {
+      const session = await supabase.auth.getSession();
+      const headers = { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` };
+      const response = await fetch("/api/reporting", { headers });
+      const body = response.ok ? await response.json().catch(() => null) : null;
+      if (stop) return;
+      if (response.ok && Array.isArray(body?.lines)) {
+        setLines((body.lines as Record<string, unknown>[]).map(normalizeLine));
+        setError("");
+        setLoading(false);
+        return;
+      }
+      const salesResponse = await fetch("/api/loket-sales", { headers });
+      const salesBody = salesResponse.ok ? await salesResponse.json().catch(() => null) : null;
+      if (stop) return;
+      const sales = Array.isArray(salesBody?.sales) ? salesBody.sales as Record<string, unknown>[] : [];
+      setLines(sales.map(normalizeLine));
+      setError(response.ok ? "" : "Angka memakai daftar transaksi yang sama. Layanan rekap akan menyusul setelah migrasi aktif.");
+      setLoading(false);
+    };
+    load();
+    const timer = window.setInterval(load, 8000);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  return { lines, loading, error };
+}

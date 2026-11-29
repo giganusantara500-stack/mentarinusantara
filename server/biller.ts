@@ -1,6 +1,7 @@
 import { foldLabel, resolveCollectiveProduct } from "../src/lib/billerCatalog";
 import { billIsPaid, callbackKeys, digiflazzReady, displayToken, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, quoteFrom, resolveBuyerSku, sameSecret, statusDigiflazz, type DigiKind, type DigiQuote } from "./digiflazz";
 import { listNetworkSales, listSimulations, recordLoketSale, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
+import { stampSaleBook } from "./reporting";
 import { ownerCollectives } from "./ops";
 
 export type BillerMode = "simulation" | "h2h";
@@ -669,6 +670,7 @@ async function rememberDigiflazz(env: LedgerEnv, id: string, meta: DigiMeta) {
     body: JSON.stringify({ provider_reference: meta.sn || meta.refId, provider_response: meta }),
     signal: AbortSignal.timeout(12_000),
   });
+  await stampSaleBook(env, id, meta).catch(() => undefined);
 }
 
 function refKey(value: string) {

@@ -3,6 +3,7 @@ import { createNetworkAccount, requestPasswordReset, resetAccountPassword, type 
 import { digiflazzReady } from "./digiflazz";
 import { handleBillerRequest, handleDigiflazzCallback } from "./biller";
 import { handleDepositRequest, loadCaller } from "./deposits";
+import { handleReporting } from "./reporting";
 import { handleFeeAudit } from "./feeAudit";
 import { importLegacyLedger } from "./ledgerSync";
 import { handleOpsRequest } from "./ops";
@@ -87,6 +88,10 @@ async function routeApi(input: {
     if (caller && (pathname === "/api/fee-audit" || pathname === "/api/fee-audit/sync" || pathname === "/api/fee-report")) {
     const audit = await handleFeeAudit(method, pathname, input.search || "", caller, env);
     if (audit) return audit;
+  }
+  if (caller && (pathname === "/api/reporting" || pathname === "/api/reporting/trail")) {
+    const report = await handleReporting(method, pathname, input.search || "", caller, env);
+    if (report) return report;
   }
   if (caller) {
     const biller = await handleBillerRequest(method, pathname, body, caller.id, env);

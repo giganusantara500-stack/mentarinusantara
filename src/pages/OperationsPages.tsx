@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
-import { useNetworkLoketSales, useProfiles, useTransactions, roleToUi } from "@/lib/hooks";
+import { useProfiles, useTransactions, roleToUi } from "@/lib/hooks";
+import { TransactionRecap } from "@/pages/ReportingPages";
+import { useReportLines, withDirectory } from "@/lib/reporting";
 import { PageContainer } from "@/components/PageContainer";
 import { PageHeader } from "@/components/ui/Common";
 import { Card, CardHeader } from "@/components/ui/Card";
@@ -13,7 +15,6 @@ import { formatRupiah, formatWaktu } from "@/lib/format";
 import { depositErrorText, depositRequest } from "@/lib/depositApi";
 import { ticketPhase } from "@/lib/depositStatus";
 import { ROLE_LABELS } from "@/lib/nav";
-import { CATEGORY_LABELS, type ProductCategory } from "@/lib/types";
 import { networkOwners, profileLabel, profilesWithSelf } from "@/lib/network";
 import { HierarchyPanel, useDrill } from "@/lib/hierarchy";
 import { isLivePending } from "@/lib/saleWindow";
@@ -847,98 +848,23 @@ export function OutstandingPage() {
 }
 
 export function RecapPage() {
-  const { isSuperAdmin } = useAuth();
-  const { transactions, loading } = useTransactions();
-  const networkSales = useNetworkLoketSales();
-  const { profiles } = useProfiles();
-  const drill = useDrill(profiles);
-  const [nodeSearch, setNodeSearch] = useState("");
-  const [mode, setMode] = useState<"tanggal" | "loket" | "layanan">("tanggal");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const scopedSales = useMemo(() => {
-    const seen = new Set(networkSales.map((row) => row.id));
-    const archive = isSuperAdmin ? [...networkSales, ...transactions.filter((row) => !seen.has(row.id))] : networkSales;
-    return archive.filter((row) => {
-      if (row.status !== "success") return false;
-      if (drill.canBack && !drill.loketIds.includes(row.user_id)) return false;
-      const day = row.created_at.slice(0, 10);
-      if (from && day < from) return false;
-      if (to && day > to) return false;
-      return true;
-    });
-  }, [transactions, networkSales, drill.loketIds, drill.canBack, from, to, isSuperAdmin]);
-  const rows = useMemo(() => {
-    const grouped = new Map<string, { count: number; amount: number }>();
-    scopedSales.forEach((row) => {
-      const key = mode === "tanggal"
-        ? row.created_at.slice(0, 10)
-        : mode === "loket"
-          ? profileLabel(profiles.find((profile) => profile.id === row.user_id) ?? null)
-          : (CATEGORY_LABELS[row.category_slug_snapshot as ProductCategory] || row.category_slug_snapshot || "Lainnya");
-      const current = grouped.get(key) ?? { count: 0, amount: 0 };
-      current.count += 1;
-      current.amount += Number(row.amount);
-      grouped.set(key, current);
-    });
-    return Array.from(grouped.entries());
-  }, [scopedSales, profiles, mode]);
-  const panelRows = drill.nodes.map((node) => {
-    const matched = scopedSales.filter((row) => node.loketIds.includes(row.user_id));
-    return { ...node, count: matched.length, amount: matched.reduce((sum, row) => sum + Number(row.amount), 0) };
-  });
-  return (
-    <Shell title="Rekap Transaksi" description="Ringkasan per tanggal, per loket, dan per layanan.">
-      <HierarchyPanel drill={drill} rows={panelRows} search={nodeSearch} onSearch={setNodeSearch} />
-      {isSuperAdmin && <div className="mb-3 text-sm text-slate-600">Rekap ini menghitung transaksi Sukses. Rincian modal, fee H2H, dan fee Mentari ada di menu <button type="button" className="font-bold text-sky-700" onClick={() => { window.location.hash = "/audit-fee"; }}>Audit Fee</button>.</div>}
-      <div className="mb-4 flex flex-wrap items-end gap-2">
-        {(["tanggal", "loket", "layanan"] as const).map((item) => (
-          <Button key={item} variant={mode === item ? "primary" : "outline"} size="sm" onClick={() => setMode(item)}>
-            Per {item}
-          </Button>
-        ))}
-        <Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} />
-        <Input type="date" value={to} onChange={(event) => setTo(event.target.value)} />
-      </div>
-      <Card>
-        <CardHeader title="Rekap" subtitle={loading && networkSales.length === 0 ? "Memuat..." : `${rows.length} baris`} />
-        <div className="w-full max-w-full">
-          <table className="w-full table-fixed text-sm">
-            <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-              <tr>{["Kelompok", "Jumlah", "Nilai"].map((head) => <th key={head} className="px-2.5 py-2 break-words">{head}</th>)}</tr>
-            </thead>
-            <tbody>
-              {rows.length === 0 && <tr><td colSpan={3} className="px-4 py-8 text-center text-slate-500">Belum ada transaksi berhasil.</td></tr>}
-              {rows.map(([key, value]) => (
-                <tr key={key} className="border-t border-slate-100">
-                  <td className="px-2.5 py-2 break-words">{key}</td>
-                  <td className="px-2.5 py-2 break-words">{value.count}</td>
-                  <td className="px-2.5 py-2 break-words font-semibold">{formatRupiah(value.amount)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Card>
-    </Shell>
-  );
+  return <TransactionRecap />;
 }
 
 export function QrisReportPage() {
-  const { transactions, loading } = useTransactions();
-  const networkSales = useNetworkLoketSales();
   const { profiles } = useProfiles();
+  const { lines, loading } = useReportLines();
   const drill = useDrill(profiles);
   const [nodeSearch, setNodeSearch] = useState("");
   const rows = useMemo(() => {
-    const seen = new Set(transactions.map((row) => row.id));
-    return [...transactions, ...networkSales.filter((row) => !seen.has(row.id))].filter((row) => drill.loketIds.includes(row.user_id) && `${row.product_name_snapshot} ${row.category_slug_snapshot}`.toLowerCase().includes("qris"));
-  }, [transactions, networkSales, drill.loketIds]);
+    const scoped = withDirectory(lines, profiles).filter((row) => `${row.productName} ${row.category} ${row.qrisReference}`.toLowerCase().includes("qris"));
+    return drill.canBack ? scoped.filter((row) => drill.loketIds.includes(row.loketId)) : scoped;
+  }, [lines, profiles, drill.loketIds, drill.canBack]);
   const panelRows = drill.nodes.map((node) => {
-    const matched = rows.filter((row) => node.loketIds.includes(row.user_id));
-    return { ...node, count: matched.length, amount: matched.filter((row) => row.status === "success").reduce((sum, row) => sum + Number(row.amount), 0) };
+    const matched = rows.filter((row) => node.loketIds.includes(row.loketId));
+    return { ...node, count: matched.length, amount: matched.filter((row) => row.status === "success").reduce((sum, row) => sum + row.total, 0) };
   });
-  const total = rows.filter((row) => row.status === "success").reduce((sum, row) => sum + Number(row.amount), 0);
+  const total = rows.filter((row) => row.status === "success").reduce((sum, row) => sum + row.total, 0);
   return (
     <Shell title="Laporan QRIS" description="Transaksi yang tercatat sebagai layanan QRIS.">
       <HierarchyPanel drill={drill} rows={panelRows} search={nodeSearch} onSearch={setNodeSearch} />
@@ -947,15 +873,19 @@ export function QrisReportPage() {
         <div className="w-full max-w-full">
           <table className="w-full table-fixed text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-              <tr>{["Waktu", "Produk", "Nominal", "Status"].map((head) => <th key={head} className="px-2.5 py-2 break-words">{head}</th>)}</tr>
+              <tr>{["Waktu", "Loket", "Produk", "Tagihan", "Admin", "Denda", "Total", "Status"].map((head) => <th key={head} className="px-2.5 py-2 break-words">{head}</th>)}</tr>
             </thead>
             <tbody>
-              {rows.length === 0 && <tr><td colSpan={4} className="px-4 py-8 text-center text-slate-500">Belum ada transaksi QRIS.</td></tr>}
+              {rows.length === 0 && <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-500">Belum ada transaksi QRIS.</td></tr>}
               {rows.map((row) => (
                 <tr key={row.id} className="border-t border-slate-100">
-                  <td className="px-2.5 py-2 break-words">{formatWaktu(row.created_at)}</td>
-                  <td className="px-2.5 py-2 break-words">{row.product_name_snapshot}</td>
-                  <td className="px-2.5 py-2 break-words font-semibold">{formatRupiah(row.amount)}</td>
+                  <td className="px-2.5 py-2 break-words">{formatWaktu(row.at)}</td>
+                  <td className="px-2.5 py-2 break-words">{row.loketCode ? `${row.loketCode} - ${row.loketName}` : row.loketName || "—"}</td>
+                  <td className="px-2.5 py-2 break-words">{row.productName}</td>
+                  <td className="px-2.5 py-2 break-words">{formatRupiah(row.tagihan)}</td>
+                  <td className="px-2.5 py-2 break-words">{formatRupiah(row.admin)}</td>
+                  <td className="px-2.5 py-2 break-words">{formatRupiah(row.denda)}</td>
+                  <td className="px-2.5 py-2 break-words font-semibold">{formatRupiah(row.total)}</td>
                   <td className="px-2.5 py-2 break-words">{row.status}</td>
                 </tr>
               ))}

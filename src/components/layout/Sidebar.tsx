@@ -18,7 +18,7 @@ interface Props {
 export function Sidebar({ current, onNavigate, onLogout, onSecurity }: Props) {
   const { profile } = useAuth();
   const [open, setOpen] = useState(false);
-  const [expanded, setExpanded] = useState<string[]>([]);
+  const [expanded, setExpanded] = useState<string[]>(["Reporting"]);
 
   if (!profile) return null;
   const role = dbRoleToAppRole(profile.role);

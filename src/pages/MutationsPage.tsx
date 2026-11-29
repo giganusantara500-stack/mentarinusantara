@@ -117,6 +117,18 @@ export function MutationsPage() {
       render: (m) => <span className="text-sm text-slate-600">{userName(m.user_id)}</span>,
     },
     {
+      key: "actor",
+      header: "Aktor",
+      render: (m) => <span className="text-sm text-slate-600">{m.created_by ? userName(m.created_by) : "Sistem"}</span>,
+    },
+    {
+      key: "origin",
+      header: "Asal",
+      render: (m) => m.reference_id ? (
+        <button type="button" className="font-mono text-xs text-sky-700" onClick={() => { window.location.hash = `/transaksi?jejak=${m.reference_id}`; }}>{m.reference_id.slice(0, 8)}</button>
+      ) : <span className="text-slate-400">—</span>,
+    },
+    {
       key: "amount",
       header: "Jumlah",
       render: (m) => (
@@ -135,7 +147,7 @@ export function MutationsPage() {
 
   return (
     <PageContainer>
-      <PageHeader title="Mutasi Saldo" description="Riwayat perubahan saldo di jaringan Anda.">
+      <PageHeader title="Mutasi Saldo" description="Setiap mutasi menyimpan waktu, aktor, dan ID asal transaksi.">
         {isSuperAdmin && <Button onClick={() => { setTopupTarget(""); setTopupAmount(""); setTopupDesc(""); setError(""); setShowTopup(true); }}><Wallet size={16} /> Top Up Saldo</Button>}
       </PageHeader>
 
