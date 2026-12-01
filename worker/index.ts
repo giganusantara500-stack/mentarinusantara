@@ -176,7 +176,7 @@ async function proxyApi(request: Request): Promise<Response> {
     const pending = readHttpMessage(socket.readable);
     const writer = socket.writable.getWriter();
     await writer.write(encodeRequest(method, path, request, body));
-    const waitMs = method === "POST" && incoming.pathname === "/api/loket-sales" ? 55_000 : 180_000;
+    const waitMs = method === "POST" && (incoming.pathname === "/api/loket-sales" || incoming.pathname === "/api/biller/status" || incoming.pathname === "/api/biller/sync") ? 100_000 : 180_000;
     const raw = await Promise.race([
       pending,
       new Promise<Uint8Array>((_resolve, reject) => {

@@ -120,11 +120,14 @@ function payloadOf(body: unknown) {
 export function mapDigiOutcome(status: string, rc: string, message: string): DigiOutcome {
   const state = status.toLowerCase();
   const note = message.toLowerCase();
-  if (state.includes("sukses") || state === "success") return "success";
-  if (state.includes("gagal") || state === "failed" || note.includes("gagal") || note.includes("ditolak")) return "failed";
+  const code = rc.replace(/\D/g, "").replace(/^0+/, "");
+  if (state.includes("gagal") || state === "failed") return "failed";
+  if (state.includes("sukses") || state === "success" || state.includes("berhasil")) return "success";
   if (billIsPaid(message, rc)) return "not_found";
+  if (note.includes("gagal") || note.includes("ditolak")) return "failed";
   if (note.includes("tidak ditemukan") || note.includes("tidak ada tagihan") || note.includes("tidak ada tunggakan") || rc === "54") return "not_found";
-  if (rc === "00") return "success";
+  if (code === "0" && !state.includes("pending") && !state.includes("proses") && !state.includes("process")) return "success";
+  if (note.includes("sukses") || note.includes("berhasil")) return "success";
   if (state.includes("pending") || state.includes("proses") || state.includes("process") || note.includes("pending") || note.includes("diproses") || note.includes("sedang diproses") || rc === "03" || rc === "39") return "pending";
   return "failed";
 }
@@ -373,14 +376,17 @@ export function quoteFrom(data: Record<string, unknown>, fallback: { refId: stri
   const rc = scalar(data.rc);
   const paidNote = paidBillMessage(rawMessage, rc);
   const message = paidNote || rawMessage;
-  const directSn = displayToken(scalar(data.sn), scalar(data.serial_number), scalar(data.token));
-  const sn = directSn || (state.includes("sukses") || state === "success" || rc === "00" ? displayToken(scalar(data.message)) : "");
+  const sn = displayToken(serialBlob(data));
   let outcome = mapDigiOutcome(text(data.status), rc, message);
-  if (outcome === "failed" && total >= 1000 && !/gagal|tidak ditemukan|tidak ada tagihan|invalid|salah|cutoff|gangguan|pending|proses|diproses/.test(message.toLowerCase())) {
+  const statusFail = state.includes("gagal") || state === "failed";
+  const stillPending = /pending|proses|process/.test(state);
+  const rcOk = rc.replace(/\D/g, "").replace(/^0+/, "") === "0" && !stillPending;
+  const statusOk = state.includes("sukses") || state === "success" || state.includes("berhasil") || rcOk;
+  if (statusFail && !sn) outcome = "failed";
+  else if (sn || (statusOk && outcome !== "not_found")) outcome = "success";
+  else if (outcome === "failed" && total >= 1000 && !statusFail && !/gagal|tidak ditemukan|tidak ada tagihan|invalid|salah|cutoff|gangguan|pending|proses|diproses/.test(message.toLowerCase())) {
     outcome = "success";
   }
-  if (sn && !state.includes("gagal") && state !== "failed" && !state.includes("pending") && !state.includes("proses")) outcome = "success";
-  if ((state.includes("sukses") || state === "success") && outcome !== "failed") outcome = "success";
   return {
     outcome,
     message: message || (outcome === "success" ? "Tagihan ditemukan." : "DigiFlazz tidak mengirim keterangan."),
@@ -400,13 +406,13 @@ export function quoteFrom(data: Record<string, unknown>, fallback: { refId: stri
   };
 }
 
-async function postDigi(path: string, body: Record<string, unknown>) {
+async function postDigi(path: string, body: Record<string, unknown>, timeoutMs = 20000) {
   const config = digiflazzConfig();
   const response = await fetch(`${config.baseUrl}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const json = await response.json().catch(() => null);
   return payloadOf(json);
@@ -778,42 +784,75 @@ export async function inquireDigiflazz(input: { kind: DigiKind; sku: string; cus
 
 export async function payDigiflazz(input: { kind: DigiKind; sku: string; customerNumber: string; refId: string }) {
   const commands = input.kind === "postpaid" ? "pay-pasca" : undefined;
-  const data = await postDigi("/transaction", signedTransaction(input.refId, input.sku, input.customerNumber, commands));
+  const data = await postDigi("/transaction", signedTransaction(input.refId, input.sku, input.customerNumber, commands), 35_000);
   return quoteFrom(data, input);
 }
 
 export async function statusDigiflazz(input: { kind: DigiKind; sku: string; customerNumber: string; refId: string }) {
   const commands = input.kind === "postpaid" ? "status-pasca" : undefined;
-  const data = await postDigi("/transaction", signedTransaction(input.refId, input.sku, input.customerNumber, commands));
+  const data = await postDigi("/transaction", signedTransaction(input.refId, input.sku, input.customerNumber, commands), 25_000);
   return quoteFrom(data, input);
+}
+
+const SERIAL_KEYS = ["sn", "serial_number", "token", "pin", "voucher", "nomor_token", "kode_token", "stroom", "no_token", "token_number"];
+const STATUS_WORD = /^(sukses|success|pending|proses|process|gagal|failed|ok|berhasil)$/i;
+
+function serialBlob(data: Record<string, unknown>) {
+  const desc = objectOf(data.desc) ?? {};
+  const values = [data, desc].flatMap((row) => SERIAL_KEYS.map((key) => scalar(row[key])));
+  values.push(scalar(data.message));
+  return values.filter(Boolean).join(" / ");
+}
+
+function tokenSources(value: string) {
+  const trimmed = value.trim();
+  if (!trimmed) return [] as string[];
+  const parts = trimmed.split("/").map((part) => part.trim()).filter(Boolean);
+  return parts.length > 1 ? parts : [trimmed];
+}
+
+function formatGroupedToken(digits: string) {
+  if (digits.length < 16 || digits.length > 24) return "";
+  return digits.replace(/(\d{4})(?=\d)/g, "$1-").replace(/-$/, "");
 }
 
 function formatSerial(value: string) {
   const compact = value.replace(/\s+/g, "").trim();
-  if (!compact || /^(sukses|success|pending|proses|gagal|failed|ok)$/i.test(compact)) return "";
+  if (!compact || STATUS_WORD.test(compact) || /^MN[a-f0-9]{16,}$/i.test(compact)) return "";
   const digits = compact.replace(/\D/g, "");
-  if (digits.length >= 16 && digits.length <= 24 && digits.length >= compact.replace(/-/g, "").length - 2) {
-    return digits.replace(/(\d{4})(?=\d)/g, "$1-");
-  }
+  const grouped = formatGroupedToken(digits);
+  const extra = compact.replace(/-/g, "").length - digits.length;
+  if (grouped && extra <= 8) return grouped;
+  if (digits.length < 4) return "";
   if (compact.length >= 4 && compact.length <= 48 && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(compact)) return compact;
   return "";
 }
 
+function isPlnToken(value: string) {
+  const digits = value.replace(/\D/g, "");
+  return digits.length >= 16 && digits.length <= 24;
+}
+
 export function displayToken(...parts: string[]) {
-  const blob = parts.map((part) => part.trim()).filter(Boolean).join(" ");
-  if (!blob) return "";
-  const labeled = blob.match(/(?:token|sn|serial(?:\s*number)?|voucher|pin)\s*[:/#-]?\s*([A-Za-z0-9][A-Za-z0-9._:-]{3,40})/i);
-  const dashed = blob.match(/\d{4}(?:[-\s]\d{4}){3,5}/);
-  const bare = blob.match(/(?:^|[^\d])(\d{16,24})(?:[^\d]|$)/);
-  const fromLabel = labeled ? formatSerial(labeled[1]) : "";
-  if (fromLabel) return fromLabel;
-  const fromPattern = formatSerial(dashed?.[0] || bare?.[1] || "");
-  if (fromPattern) return fromPattern;
-  for (const part of parts) {
-    const kept = formatSerial(part);
-    if (kept) return kept;
+  const sources = parts.flatMap(tokenSources);
+  if (sources.length === 0) return "";
+  const found: string[] = [];
+  const push = (value: string) => {
+    const serial = formatSerial(value);
+    if (!serial) return;
+    const digits = serial.replace(/\D/g, "");
+    if (found.some((item) => item === serial || (digits.length >= 16 && item.replace(/\D/g, "") === digits))) return;
+    found.push(serial);
+  };
+  for (const source of sources) {
+    for (const match of source.match(/\d{4}(?:[-\s]\d{4}){3,5}/g) || []) push(match);
+    for (const match of source.match(/\d{16,24}/g) || []) push(match);
+    const labeled = source.match(/(?:token|sn|serial(?:\s*number)?|voucher|pin|stroom)\s*[:/#=-]?\s*([A-Za-z0-9][A-Za-z0-9 ._-]{3,64})/i);
+    if (labeled) push(labeled[1]);
+    push(source);
   }
-  return "";
+  const tokens = found.filter(isPlnToken);
+  return (tokens.length > 0 ? tokens : found).slice(0, 2).join(" / ");
 }
 
 export function callbackRef(body: Record<string, unknown>) {

@@ -49,6 +49,7 @@ interface Sale {
   loketName?: string;
   status: string;
   sn?: string;
+  clientRef?: string;
   createdAt: string;
 }
 
@@ -922,7 +923,7 @@ export function LoketKolektifPage() {
     try {
     const next = active.bills.map((row) => ({ ...row }));
     const queue = [...payable];
-    const slips: { id: string; name: string; product: string; period: string; tagihan: number; admin: number; total: number; sn: string; at: string }[] = [];
+    const slips: { id: string; name: string; product: string; period: string; tagihan: number; admin: number; total: number; sn: string; ref: string; at: string }[] = [];
     let stopped = "";
     while (queue.length > 0) {
       const chunk = queue.splice(0, 10);
@@ -932,7 +933,7 @@ export function LoketKolektifPage() {
         const ref = row.providerRef && /^[A-Za-z0-9._:-]{6,80}$/.test(row.providerRef)
           ? row.providerRef
           : `kolektif${active.id.replace(/-/g, "").slice(0, 16)}${row.number.replace(/\W/g, "").slice(-12)}`.slice(0, 80);
-        let response: Response;
+        let response: Response | null = null;
         try {
           response = await apiFetch("/api/loket-sales", {
             method: "POST",
@@ -954,17 +955,39 @@ export function LoketKolektifPage() {
               period: row.period,
               loketName,
             }),
-          }, 55_000);
+          }, 95_000);
         } catch {
-          stopped = "Pembayaran kolektif belum mendapat jawaban tepat waktu. Cek status sebelum mengulang. Saldo hanya terpotong bila Sukses.";
-          break;
+          response = null;
         }
-        const parsed = await readApi(response);
-        const sale = (parsed.body as { sale?: Sale }).sale;
-        const statusText = String((parsed.body as { statusText?: string }).statusText || sale?.status || "");
-        if (!parsed.ok || (statusText !== "success" && statusText !== "simulated")) {
+        const parsed = response ? await readApi(response) : { ok: false, json: true, body: { error: "" } };
+        let sale = (parsed.body as { sale?: Sale }).sale;
+        let statusText = String((parsed.body as { statusText?: string }).statusText || sale?.status || (response ? "" : "pending"));
+        if (sale?.status === "success" || sale?.status === "simulated") statusText = sale.status;
+        if (statusText === "pending" || !response) {
+          for (let attempt = 0; attempt < 4 && statusText === "pending"; attempt += 1) {
+            if (attempt > 0) await new Promise((resolve) => window.setTimeout(resolve, 2000));
+            try {
+              const checked = await apiFetch("/api/biller/status", {
+                method: "POST",
+                headers: await authHeader(),
+                body: JSON.stringify({ clientRef: ref }),
+              }, 28_000);
+              const body = await checked.json().catch(() => ({})) as { statusText?: string; error?: string; sale?: Sale };
+              if (body.sale) sale = { ...sale, ...body.sale, sn: body.sale.sn || sale?.sn || "" };
+              statusText = String(body.sale?.status === "success" || body.sale?.status === "simulated" ? body.sale.status : (body.statusText || body.sale?.status || statusText));
+              if (body.error && /tidak cukup|dibekukan/i.test(body.error) && statusText !== "success") {
+                stopped = body.error;
+                break;
+              }
+            } catch {
+              /* status berikutnya tetap ditarik */
+            }
+          }
+        }
+        if (stopped) break;
+        if (statusText !== "success" && statusText !== "simulated") {
           stopped = parsed.body.error || (statusText === "pending"
-            ? "Pembayaran masih diproses. Cek status sebelum mengulang. Saldo hanya terpotong bila Sukses."
+            ? "Pembayaran masih diproses. Tekan Sinkronkan di kasir. Saldo hanya terpotong bila Sukses."
             : "Pembayaran kolektif gagal. Saldo tidak berubah.");
           break;
         }
@@ -988,6 +1011,7 @@ export function LoketKolektifPage() {
           admin: Number(sale?.adminFee) || row.adminFee || 0,
           total: Number(sale?.amount) || row.total,
           sn: sale?.sn || "",
+          ref: sale?.clientRef || ref,
           at: formatWaktu(sale?.createdAt || new Date().toISOString()),
         });
         paidCount += 1;
@@ -1213,6 +1237,7 @@ export function LoketKolektifPage() {
       admin: Number(sale.adminFee ?? 0),
       total: Number(sale.amount),
       sn: sale.sn || "",
+      ref: sale.clientRef || "",
       at: formatWaktu(sale.createdAt),
     })), identityLine(loketCode, loketName));
   };
@@ -1595,6 +1620,7 @@ export function LoketStatusPage() {
     admin: Number(sale.adminFee ?? 0),
     total: Number(sale.amount),
     sn: sale.sn || "",
+    ref: sale.clientRef || "",
     at: formatWaktu(sale.createdAt),
   });
 

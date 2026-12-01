@@ -181,8 +181,8 @@ export async function handleDepositRequest(method: string, pathname: string, bod
       listSimulations(env, caller.id),
       walletBalance(env, caller.id),
     ]);
-    if (caller.role === "loket") void syncPendingSales(env, caller.id).catch(() => undefined);
-    else void syncOpenNetworkSales(env).catch(() => undefined);
+    if (caller.role === "loket") await syncPendingSales(env, caller.id).catch(() => undefined);
+    else await syncOpenNetworkSales(env).catch(() => undefined);
     const sales = (await attachSaleReceipts(env, listed).catch(() => listed)).map((sale) => caller.role === "super_admin" ? sale : omitFeeBreakdown(sale));
     const loketCode = caller.role === "loket" ? await loketCodeFor(env, caller.id).catch(() => "") : "";
     return { status: 200, body: { sales, simulations: caller.role === "loket" ? [] : simulations, balance, loketCode } };

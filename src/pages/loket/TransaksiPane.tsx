@@ -254,6 +254,7 @@ function receiptOf(sale: Sale, name: string): ReceiptBill {
     admin,
     total: amount,
     sn: sale.sn || "",
+    ref: sale.clientRef || "",
     at: formatWaktu(sale.createdAt),
   };
 }
@@ -408,10 +409,15 @@ export function LoketTransaksiPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [syncingUi, setSyncingUi] = useState(false);
+  const [statusUi, setStatusUi] = useState(false);
   const [pendingRef, setPendingRef] = useState("");
   const draftRef = useRef(0);
   const inquiring = useRef(false);
   const paying = useRef(false);
+  const statusBusy = useRef(false);
+  const syncing = useRef(false);
+  const printedRefs = useRef(new Set<string>());
   const salesRef = useRef<Sale[]>([]);
   const loketName = profile?.full_name || profile?.username || "Loket";
   const productLabel = category === "PDAM" || category === "Pajak PBB" ? "Wilayah" : "Produk";
@@ -474,8 +480,13 @@ export function LoketTransaksiPage() {
       const body = response.ok ? await response.json() : { sales: [], simulations: [] };
       if (!active) return;
       const loaded = (body.sales ?? []) as Sale[];
-      setSales(loaded);
-      salesRef.current = loaded;
+      const merged = loaded.map((row) => {
+        const local = salesRef.current.find((sale) => sale.id === row.id || (sale.clientRef && sale.clientRef === row.clientRef));
+        if (!local || !isPaid(local.status) || isPaid(row.status)) return { ...row, sn: row.sn || local?.sn || "" };
+        return { ...row, ...local, status: local.status, sn: local.sn || row.sn || "" };
+      });
+      setSales(merged);
+      salesRef.current = merged;
       if (loaded.some((sale) => sale.status === "pending" || sale.status === "failed")) void syncStatus(false);
       setPendingRef((current) => {
         const match = loaded.find((sale) => sale.clientRef === current);
@@ -616,15 +627,24 @@ export function LoketTransaksiPage() {
   };
 
   const printPaid = (items: Sale[]) => {
-    if (items.length === 0) return true;
-    const slips = items.map((sale) => receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, salesRef.current, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups))));
-    return printReceipts(loadPrinterSettings(loketCode), slips, `${loketCode} - ${loketName}`);
+    const fresh = items.filter((sale) => {
+      const key = sale.clientRef || sale.id;
+      if (!key || printedRefs.current.has(key)) return false;
+      printedRefs.current.add(key);
+      return true;
+    });
+    if (fresh.length === 0) return true;
+    const slips = fresh.map((sale) => receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, salesRef.current, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups))));
+    const opened = printReceipts(loadPrinterSettings(loketCode), slips, `${loketCode} - ${loketName}`);
+    if (!opened) fresh.forEach((sale) => printedRefs.current.delete(sale.clientRef || sale.id));
+    return opened;
   };
 
   const syncStatus = async (announce: boolean) => {
-    if (paying.current) return;
+    if (syncing.current) return;
+    syncing.current = true;
     if (announce) {
-      setBusy(true);
+      setSyncingUi(true);
       setError("");
     }
     try {
@@ -650,12 +670,13 @@ export function LoketTransaksiPage() {
     } catch {
       if (announce) setError("Sinkronisasi status belum mendapat jawaban. Coba lagi.");
     } finally {
-      if (announce) setBusy(false);
+      syncing.current = false;
+      if (announce) setSyncingUi(false);
     }
   };
 
   const readStatus = async (clientRef: string) => {
-    const response = await postJson("/api/biller/status", { clientRef }, 12_000);
+    const response = await postJson("/api/biller/status", { clientRef }, 28_000);
     const body = await response.json().catch(() => ({})) as { error?: string; statusText?: string; sale?: Partial<Sale> };
     return { response, body };
   };
@@ -701,6 +722,7 @@ export function LoketTransaksiPage() {
       let response: Response | null = null;
       let body: { error?: string; statusText?: string; sale?: Partial<Sale> } = {};
       try {
+        setPendingRef(payKey);
         response = await postJson("/api/loket-sales", {
           channel: "digiflazz",
           clientRef: payKey,
@@ -719,47 +741,64 @@ export function LoketTransaksiPage() {
           providerCost: Math.max(...group.map((row) => finiteNumber(row.providerCost))),
           period,
           loketName,
-        }, 50_000);
+        }, 95_000);
         body = await response.json().catch(() => ({}));
       } catch {
         response = null;
       }
-      if (!response) {
+      if (!response || response.status === 504) {
         try {
           const checked = await readStatus(payKey);
-          if (checked.response.ok || checked.body.sale) {
+          if (checked.response.ok || checked.body.sale || checked.body.statusText) {
             response = checked.response;
             body = checked.body;
           }
         } catch {
-          response = null;
+          if (!response) response = null;
         }
       }
       if (draftRef.current !== generation) return;
       if (!response) {
-        stopped = "Pembayaran belum mendapat jawaban tepat waktu. Cek status sebelum mengulang. Saldo hanya terpotong bila status Sukses.";
-        pendingKey = payKey;
-        break;
+        body = { statusText: "pending" };
+        response = new Response(null, { status: 504 });
       }
       let statusText = String(body.statusText || body.sale?.status || (response.ok ? "pending" : "failed"));
-      if (!response.ok && !body.sale) {
+      if (body.sale?.status === "success" || body.sale?.status === "simulated") statusText = String(body.sale.status);
+      if (body.error && /tidak cukup|dibekukan/i.test(body.error) && !isPaid(statusText)) {
+        stopped = body.error;
+        break;
+      }
+      if (!response.ok && !body.sale && response.status !== 504 && statusText !== "pending") {
         stopped = body.error || "Pembayaran berhenti karena saldo atau data tidak cukup.";
-        if (response.status === 504 || statusText === "pending") pendingKey = payKey;
         break;
       }
       if (statusText === "pending") {
         const deadline = Date.now() + PENDING_HOLD_MS;
         while (Date.now() < deadline && statusText === "pending") {
           if (draftRef.current !== generation) return;
-          await new Promise((resolve) => window.setTimeout(resolve, 3000));
+          await new Promise((resolve) => window.setTimeout(resolve, 1500));
           if (draftRef.current !== generation) return;
           try {
             const checked = await readStatus(payKey);
             if (checked.body.sale) body.sale = { ...body.sale, ...checked.body.sale, sn: checked.body.sale.sn || body.sale?.sn || "" };
             statusText = String(checked.body.statusText || checked.body.sale?.status || statusText);
+            if (checked.body.sale?.status === "success" || checked.body.sale?.status === "simulated") statusText = String(checked.body.sale.status);
+            if (statusText !== "success" && checked.body.error && /tidak cukup|dibekukan/i.test(checked.body.error)) {
+              stopped = checked.body.error;
+              break;
+            }
           } catch {
             /* jawaban provider berikutnya tetap ditunggu sampai batas waktu */
           }
+        }
+      }
+      if (isPaid(statusText) && !body.sale?.sn) {
+        try {
+          const checked = await readStatus(payKey);
+          if (checked.body.sale) body.sale = { ...body.sale, ...checked.body.sale, sn: checked.body.sale.sn || body.sale?.sn || "" };
+          if (checked.body.sale?.status === "success" || checked.body.statusText === "success") statusText = "success";
+        } catch {
+          /* struk tetap dicetak; token bisa dilengkapi dari Cetak Ulang */
         }
       }
       const sale = asSale(body.sale, fallback, statusText);
@@ -795,15 +834,27 @@ export function LoketTransaksiPage() {
 
   const checkStatus = async () => {
     const generation = draftRef.current;
-    if (!pendingRef || busy || paying.current) return;
-    setBusy(true);
+    if (!pendingRef || statusBusy.current) return;
+    statusBusy.current = true;
+    setStatusUi(true);
+    setError("");
     try {
-      const { response, body } = await readStatus(pendingRef);
+      let response: Response | null = null;
+      let body: { error?: string; statusText?: string; sale?: Partial<Sale> } = {};
+      let statusText = "pending";
+      for (let attempt = 0; attempt < 4 && statusText === "pending"; attempt += 1) {
+        const checked = await readStatus(pendingRef);
+        response = checked.response;
+        body = checked.body;
+        statusText = String(body.statusText || body.sale?.status || "pending");
+        if (body.sale?.status === "success" || body.sale?.status === "simulated") statusText = String(body.sale.status);
+        if (draftRef.current !== generation) return;
+        if (statusText === "pending" && attempt < 3) await new Promise((resolve) => window.setTimeout(resolve, 2000));
+      }
+      if (!response) return;
       if (draftRef.current !== generation) return;
-      const statusText = String(body.statusText || body.sale?.status || "pending");
       if (!response.ok && !body.sale) {
         setError(body.error || "Status pembayaran belum terbaca.");
-        setBusy(false);
         return;
       }
       const known = salesRef.current.find((sale) => sale.clientRef === pendingRef);
@@ -833,8 +884,10 @@ export function LoketTransaksiPage() {
       requestRefresh();
     } catch {
       if (draftRef.current === generation) setError("Backend VPS tidak dapat dihubungi.");
+    } finally {
+      statusBusy.current = false;
+      setStatusUi(false);
     }
-    if (draftRef.current === generation) setBusy(false);
   };
 
   useEffect(() => {
@@ -849,7 +902,7 @@ export function LoketTransaksiPage() {
     const probe = async () => {
       if (stopped || paying.current) return;
       try {
-        const response = await postJson("/api/biller/status", { clientRef: pendingRef }, 12_000);
+        const response = await postJson("/api/biller/status", { clientRef: pendingRef }, 28_000);
         const body = await response.json().catch(() => ({})) as { statusText?: string; sale?: Partial<Sale> };
         if (stopped || (!response.ok && !body.sale)) return;
         const statusText = String(body.statusText || body.sale?.status || "pending");
@@ -1006,6 +1059,7 @@ export function LoketTransaksiPage() {
                         admin: Number(sale.adminFee ?? 0),
                         total: Number(sale.amount),
                         sn: sale.sn || "",
+                        ref: sale.clientRef || "",
                         at: formatWaktu(sale.createdAt),
                       }], `${loketCode} - ${loketName}`)} className="rounded-md bg-sky-700 px-2 py-1 text-[11px] font-bold text-white">Cetak Ulang</button>
                     </td>
@@ -1021,8 +1075,8 @@ export function LoketTransaksiPage() {
             <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
               <Button variant="outline" size="sm" className="h-10 shrink-0 whitespace-nowrap px-3 font-black" disabled={rows.length === 0} onClick={() => printReceipts(loadPrinterSettings(loketCode), rows.map((row): ReceiptBill => ({ id: row.customerId, name: row.name, product: `${row.category} ${row.product}`, period: row.period, tagihan: row.amount + row.denda, admin: row.admin, total: row.total })), `${loketCode} - ${loketName}`)}>Cetak Info Tagihan</Button>
               <Button variant="outline" size="sm" className="h-10 shrink-0 whitespace-nowrap px-4 font-black" onClick={() => { setCart([]); setNumber(""); setError(""); }}>Hapus</Button>
-              <button type="button" onClick={() => void syncStatus(true)} disabled={busy} className="h-10 shrink-0 whitespace-nowrap rounded-md border border-white/40 px-3 text-sm font-black text-white">Sinkronkan</button>
-              {pendingRef && <button type="button" onClick={checkStatus} disabled={busy} className="h-10 shrink-0 whitespace-nowrap rounded-md border border-white/40 px-3 text-sm font-black text-white">Cek status</button>}
+              <button type="button" onClick={() => void syncStatus(true)} disabled={syncingUi} className="h-10 shrink-0 whitespace-nowrap rounded-md border border-white/40 px-3 text-sm font-black text-white disabled:opacity-50">{syncingUi ? "Menyinkronkan..." : "Sinkronkan"}</button>
+              {(pendingRef || busy) && <button type="button" onClick={() => void checkStatus()} disabled={statusUi || !pendingRef} className="h-10 shrink-0 whitespace-nowrap rounded-md border border-white/40 px-3 text-sm font-black text-white disabled:opacity-50">{statusUi ? "Mengecek..." : "Cek status"}</button>}
               <button type="button" onClick={() => void pay()} disabled={busy || checking || rows.length === 0} className="h-10 shrink-0 whitespace-nowrap rounded-md bg-amber-500 px-4 text-sm font-black text-slate-950 disabled:opacity-50">
                 {busy ? "Memproses..." : `BAYAR ${formatRupiah(total)}`}
               </button>

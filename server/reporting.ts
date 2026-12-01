@@ -193,12 +193,9 @@ export async function stampSaleBook(env: LedgerEnv, id: string, meta: MoneyMeta)
   if (meta.collfee != null) facts.collfee = num(meta.collfee);
   if (meta.period) facts.period = meta.period;
   if (meta.buyerSkuCode) facts.product_code = meta.buyerSkuCode;
-  if (meta.refId) {
-    facts.reference_no = meta.refId;
-    facts.switcher_ref = meta.refId;
-  } else if (meta.sn) {
-    facts.switcher_ref = meta.sn;
-  }
+  if (meta.refId) facts.reference_no = meta.refId;
+  if (meta.sn) facts.switcher_ref = meta.sn;
+  else if (meta.refId) facts.switcher_ref = meta.refId;
   if (/qris/i.test(`${meta.kind || ""} ${meta.buyerSkuCode || ""}`) && (meta.refId || meta.sn)) {
     facts.qris_reference = meta.refId || meta.sn;
   }

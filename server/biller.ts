@@ -387,9 +387,10 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
   const providerCost = settledProviderCost(charged.providerCost, inquiry.bill.providerCost, inquiry.bill.total);
   let outcome: "pending" | "success" | "failed" = submitted.outcome === "pending" ? "pending" : submitted.outcome;
   let providerSn = displayToken(submitted.sn || "");
+  if (providerSn && outcome !== "failed") outcome = "success";
   if (outcome !== "success") {
     try {
-      const checked = await statusDigiflazz({ kind, sku, customerNumber: input.customerNumber, refId });
+      const checked = quoteWithToken(await statusDigiflazz({ kind, sku, customerNumber: input.customerNumber, refId }));
       const checkedSn = displayToken(checked.sn || "");
       if (checked.outcome === "success" || checkedSn) {
         outcome = "success";
@@ -403,7 +404,11 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
       if (outcome === "failed") outcome = "pending";
     }
   }
-  const settled = await recordLoketSale(env, actorId, {
+  const settledName = resolvedCustomerName(charged.customerName, customerName);
+  if (pending.sale?.id && providerSn) {
+    await rememberDigiflazz(env, pending.sale.id, { ...receipt, providerCost, customerName: settledName, sn: providerSn }).catch(() => undefined);
+  }
+  const { settled, recorded } = await confirmRecorded(env, actorId, {
     ...input,
     amount: inquiry.bill.total,
     tagihan: inquiry.bill.amount,
@@ -411,20 +416,19 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
     adminFee: inquiry.bill.adminFee,
     collfee: inquiry.bill.collfee,
     period: inquiry.bill.period,
-    customerName: resolvedCustomerName(charged.customerName, customerName),
+    customerName: settledName,
     providerCost,
     channel: "production",
-    outcome,
     clientRef: refId,
-  });
+  }, outcome);
   const sn = providerSn || displayToken(receipt.sn || "");
-  if (settled.sale) await rememberDigiflazz(env, settled.sale.id, { ...receipt, providerCost, customerName: resolvedCustomerName(charged.customerName, customerName), sn }).catch(() => undefined);
-  const recorded = settled.sale?.status || "";
+  if (settled.sale) await rememberDigiflazz(env, settled.sale.id, { ...receipt, providerCost, customerName: settledName, sn }).catch(() => undefined);
   if (outcome === "success" && recorded !== "success") {
+    const balanceBlocked = /saldo/i.test(settled.error || "");
     return {
       ...settled,
-      sale: settled.sale ? { ...settled.sale, sn } : settled.sale,
-      error: "DigiFlazz sudah Sukses, tetapi saldo loket belum terpotong. Jalankan migrasi terbaru, lalu tekan Sinkronkan.",
+      sale: settled.sale ? { ...settled.sale, sn, status: recorded || settled.sale.status } : settled.sale,
+      error: balanceBlocked ? settled.error : "DigiFlazz sudah Sukses, tetapi saldo loket belum terpotong. Tekan Sinkronkan.",
       status: 409,
       paymentStatus: recorded === "failed" || recorded === "pending" || recorded === "refunded" ? recorded : "pending",
       mode,
@@ -530,7 +534,17 @@ export async function handleBillerRequest(method: string, pathname: string, body
     const row = await findDigiflazzSale(env, key, actorId);
     if (!row) return { status: 404, body: { error: "Transaksi DigiFlazz tidak ditemukan." } };
     if (row.status === "success" || row.status === "refunded") {
-      return { status: 200, body: { statusText: row.status, balance: await walletBalance(env, actorId), duplicate: true, sale: saleFromRow(row) } };
+      let sale = saleFromRow(row);
+      if (row.status === "success" && !displayToken(sale.sn || "")) {
+        try {
+          const applied = await applyDigiflazzStatus(env, row);
+          const sn = displayToken(applied.body.sale?.sn || "");
+          if (sn) sale = { ...sale, sn, status: "success" };
+        } catch {
+          /* struk tetap memakai data lokal */
+        }
+      }
+      return { status: 200, body: { statusText: row.status, balance: await walletBalance(env, actorId), duplicate: true, sale } };
     }
     return applyDigiflazzStatus(env, row);
   }
@@ -713,42 +727,132 @@ async function findDigiflazzSale(env: LedgerEnv, key: string, actorId = "") {
 }
 
 function openProviderOutcome(quote: DigiQuote) {
+  if (displayToken(quote.sn || "") && quote.outcome !== "failed") return false;
   return quote.outcome === "pending" || (quote.outcome === "not_found" && !/gagal|ditolak|invalid|salah/.test(quote.message.toLowerCase()));
 }
 
+function quoteWithToken(quote: DigiQuote): DigiQuote {
+  const sn = displayToken(quote.sn || "");
+  if (sn && quote.outcome !== "failed") return { ...quote, sn, outcome: "success" };
+  if (quote.outcome === "success") return { ...quote, sn: sn || quote.sn };
+  return quote;
+}
+
+async function readSaleStatus(env: LedgerEnv, id: string) {
+  if (!env.supabaseUrl || !env.serviceRoleKey || !id) return "";
+  try {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=eq.${encodeURIComponent(id)}&select=status`, {
+      headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
+      signal: AbortSignal.timeout(8_000),
+    });
+    const rows = await response.json().catch(() => null);
+    const row = Array.isArray(rows) ? rows[0] as { status?: string } | undefined : undefined;
+    return clean(row?.status);
+  } catch {
+    return "";
+  }
+}
+
+async function debitExists(env: LedgerEnv, refId: string) {
+  if (!env.supabaseUrl || !env.serviceRoleKey || !refId) return false;
+  const key = `${refId}:debit`;
+  try {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/fund_entries?idempotency_key=eq.${encodeURIComponent(key)}&select=id&limit=1`, {
+      headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
+      signal: AbortSignal.timeout(8_000),
+    });
+    const rows = await response.json().catch(() => null);
+    return response.ok && Array.isArray(rows) && rows.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function markSaleSuccess(env: LedgerEnv, id: string) {
+  if (!env.supabaseUrl || !env.serviceRoleKey || !id) return false;
+  try {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=eq.${encodeURIComponent(id)}&status=in.(pending,failed)`, {
+      method: "PATCH",
+      headers: {
+        apikey: env.serviceRoleKey,
+        Authorization: `Bearer ${env.serviceRoleKey}`,
+        "Content-Type": "application/json",
+        Prefer: "return=representation",
+      },
+      body: JSON.stringify({ status: "success", completed_at: new Date().toISOString() }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const rows = await response.json().catch(() => null);
+    return response.ok && Array.isArray(rows) && rows.some((row) => row && typeof row === "object" && (row as { status?: string }).status === "success");
+  } catch {
+    return false;
+  }
+}
+
+async function confirmRecorded(env: LedgerEnv, actorId: string, sale: Parameters<typeof recordLoketSale>[2], outcome: "pending" | "success" | "failed") {
+  const payload = { ...sale, outcome };
+  let settled = await recordLoketSale(env, actorId, payload);
+  let recorded = settled.sale?.status || "";
+  if (outcome === "success" && recorded !== "success") {
+    const again = await recordLoketSale(env, actorId, payload);
+    if (again.sale?.status) {
+      settled = again;
+      recorded = again.sale.status;
+    } else if (again.error && !settled.error) {
+      settled = again;
+    }
+  }
+  const id = settled.sale?.id || "";
+  if (outcome === "success" && recorded !== "success" && id) {
+    const fresh = await readSaleStatus(env, id);
+    if (fresh) recorded = fresh;
+  }
+  if (outcome === "success" && recorded !== "success" && id && await debitExists(env, sale.clientRef)) {
+    if (await markSaleSuccess(env, id)) {
+      recorded = "success";
+      if (settled.sale) settled = { ...settled, sale: { ...settled.sale, status: "success" }, error: undefined };
+    }
+  }
+  return { settled, recorded };
+}
+
 async function settleDigiflazzQuote(env: LedgerEnv, row: StoredDigiSale, quote: DigiQuote) {
+  const ready = quoteWithToken(quote);
   const meta = row.provider_response ?? {};
-  const refId = saleRef(row) || clean(meta.refId) || quote.refId;
-  const customerNumber = clean(meta.customerNumber) || clean(row.customer_number) || quote.customerNumber;
+  const refId = saleRef(row) || clean(meta.refId) || ready.refId;
+  const customerNumber = clean(meta.customerNumber) || clean(row.customer_number) || ready.customerNumber;
   const kind: DigiKind = meta.kind === "prepaid" || meta.kind === "postpaid" ? meta.kind : productKind(row.category_slug_snapshot, row.product_name_snapshot);
-  const sku = clean(meta.buyerSkuCode) || quote.sku;
+  const sku = clean(meta.buyerSkuCode) || ready.sku;
   const balanceNow = await walletBalance(env, row.user_id);
   const tail = refId.replace(/[^a-z0-9]/gi, "").slice(-6) || "------";
-  if (openProviderOutcome(quote)) {
+  if (openProviderOutcome(ready)) {
     console.log(`[bayar] sinkron pending ref···${tail}`);
-    return { status: 200, body: { statusText: "pending", message: quote.message || "Pembayaran masih diproses. Saldo belum dipotong.", balance: balanceNow, sale: saleFromRow(row) } };
+    return { status: 200, body: { statusText: "pending", message: ready.message || "Pembayaran masih diproses. Saldo belum dipotong.", balance: balanceNow, sale: saleFromRow(row) } };
   }
-  const outcome = quote.outcome === "success" ? "success" : "failed";
+  const outcome = ready.outcome === "success" ? "success" : "failed";
   const storedCost = Number(meta.providerCost) || 0;
-  const amount = Number(row.amount) >= 1000 ? Number(row.amount) : (quote.total >= 1000 ? quote.total : Number(row.amount));
-  const providerCost = settledProviderCost(quote.providerCost, storedCost, amount);
-  const settled = await recordLoketSale(env, row.user_id, {
+  const amount = Number(row.amount) >= 1000 ? Number(row.amount) : (ready.total >= 1000 ? ready.total : Number(row.amount));
+  const providerCost = settledProviderCost(ready.providerCost, storedCost, amount);
+  const settledName = resolvedCustomerName(ready.customerName, meta.customerName || row.customer_name || "");
+  const sn = displayToken(ready.sn || "", meta.sn || "") || ready.sn || meta.sn || "";
+  if (outcome === "success" && sn) {
+    await rememberDigiflazz(env, row.id, { ...meta, buyerSkuCode: sku, kind, customerNumber, refId, sn, providerCost, customerName: settledName }).catch(() => undefined);
+  }
+  const { settled, recorded } = await confirmRecorded(env, row.user_id, {
     category: row.category_slug_snapshot,
     product: row.product_name_snapshot,
     customerNumber,
-    customerName: resolvedCustomerName(quote.customerName, meta.customerName || row.customer_name || ""),
+    customerName: settledName,
     amount,
-    tagihan: Number(meta.tagihan) || quote.amount || 0,
-    denda: Number(meta.denda) || quote.denda || 0,
-    adminFee: Number(meta.adminFee) || quote.adminFee || 0,
+    tagihan: Number(meta.tagihan) || ready.amount || 0,
+    denda: Number(meta.denda) || ready.denda || 0,
+    adminFee: Number(meta.adminFee) || ready.adminFee || 0,
     collfee: Number(meta.collfee) || 0,
-    period: meta.period || quote.period || "",
+    period: meta.period || ready.period || "",
     providerCost,
     channel: "production",
-    outcome,
     clientRef: refId,
-  });
-  const sn = displayToken(quote.sn || "", meta.sn || "") || quote.sn || meta.sn || "";
+  }, outcome);
   await rememberDigiflazz(env, row.id, {
     ...meta,
     buyerSkuCode: sku,
@@ -757,18 +861,18 @@ async function settleDigiflazzQuote(env: LedgerEnv, row: StoredDigiSale, quote: 
     refId,
     sn,
     providerCost,
-    customerName: resolvedCustomerName(quote.customerName, meta.customerName || row.customer_name || ""),
-    providerAdmin: quote.adminFee > 0 ? quote.adminFee : meta.providerAdmin,
+    customerName: settledName,
+    providerAdmin: ready.adminFee > 0 ? ready.adminFee : meta.providerAdmin,
   }).catch(() => undefined);
-  const sale = settled.sale ? { ...settled.sale, sn, clientRef: settled.sale.clientRef || refId } : undefined;
+  const sale = settled.sale ? { ...settled.sale, sn, status: recorded || settled.sale.status, clientRef: settled.sale.clientRef || refId } : undefined;
   const balance = Number.isFinite(Number(settled.balance)) ? Number(settled.balance) : balanceNow;
   console.log(`[bayar] sinkron ${outcome} ref···${tail}${sn ? " sn=ada" : ""}`);
-  const recorded = settled.sale?.status || "";
   if (outcome === "success" && recorded !== "success") {
-    return { status: 409, body: { error: "DigiFlazz sudah Sukses, tetapi saldo loket belum terpotong. Jalankan migrasi terbaru, lalu tekan Sinkronkan.", statusText: recorded || row.status, balance, sale } };
+    const balanceBlocked = /saldo/i.test(settled.error || "");
+    return { status: 409, body: { error: balanceBlocked ? settled.error : "DigiFlazz sudah Sukses, tetapi saldo loket belum terpotong. Tekan Sinkronkan.", statusText: recorded || row.status, balance, sale } };
   }
   if (settled.error) return { status: settled.status || 409, body: { error: settled.error, statusText: recorded || (row.status === "pending" ? "pending" : outcome), balance, sale } };
-  return { status: 200, body: { sale, balance, statusText: recorded || outcome, message: quote.message } };
+  return { status: 200, body: { sale, balance, statusText: recorded || outcome, message: ready.message } };
 }
 
 function paymentFromStatus(applied: { status: number; body: { error?: string; statusText?: string; balance?: number; sale?: { sn?: string } } }, mode: BillerMode, refId: string) {
@@ -795,8 +899,31 @@ async function applyDigiflazzStatus(env: LedgerEnv, row: StoredDigiSale) {
   if (!sku) sku = await resolveBuyerSku(kind, row.category_slug_snapshot, row.product_name_snapshot, "").catch(() => "");
   const balanceNow = await walletBalance(env, row.user_id);
   if (!sku || !refId) return { status: 409, body: { error: "Data DigiFlazz transaksi ini belum lengkap.", balance: balanceNow, statusText: row.status } };
-  const quote = await statusDigiflazz({ kind, sku, customerNumber, refId });
-  return settleDigiflazzQuote(env, { ...row, provider_response: { ...meta, buyerSkuCode: sku, kind, refId, customerNumber } }, quote);
+  const storedSn = displayToken(meta.sn || "");
+  const enriched = { ...row, provider_response: { ...meta, buyerSkuCode: sku, kind, refId, customerNumber } };
+  let quote: DigiQuote;
+  try {
+    quote = quoteWithToken(await statusDigiflazz({ kind, sku, customerNumber, refId }));
+  } catch (error) {
+    if (!storedSn) throw error;
+    quote = {
+      outcome: "success",
+      message: "Token sudah terbit. Transaksi diselesaikan.",
+      refId,
+      sku,
+      customerName: meta.customerName || row.customer_name || "",
+      customerNumber,
+      period: meta.period || "",
+      amount: Number(meta.tagihan) || Number(row.amount) || 0,
+      denda: Number(meta.denda) || 0,
+      adminFee: Number(meta.adminFee) || 0,
+      total: Number(row.amount) || 0,
+      providerCost: Number(meta.providerCost) || 0,
+      sn: storedSn,
+    };
+  }
+  if (storedSn && quote.outcome !== "failed") quote = { ...quote, outcome: "success", sn: quote.sn || storedSn };
+  return settleDigiflazzQuote(env, enriched, quote);
 }
 
 const syncJobs = new Map<string, Promise<number>>();
@@ -854,7 +981,7 @@ export function syncPendingSales(env: LedgerEnv, actorId: string, force = false)
   const current = syncJobs.get(actorId);
   if (current) return current;
   if (!force && Date.now() - (syncAt.get(actorId) || 0) < 20_000) return Promise.resolve(0);
-  const job = runSync(env, actorId, force ? 4 : 3).finally(() => {
+  const job = runSync(env, actorId, force ? 20 : 8).finally(() => {
     syncJobs.delete(actorId);
     syncAt.set(actorId, Date.now());
   });
@@ -875,7 +1002,7 @@ export function syncOpenNetworkSales(env: LedgerEnv, force = false) {
   const current = syncJobs.get(key);
   if (current) return current;
   if (!force && Date.now() - (syncAt.get(key) || 0) < 30_000) return Promise.resolve(0);
-  const job = runSync(env, "", 4).finally(() => {
+  const job = runSync(env, "", 8).finally(() => {
     syncJobs.delete(key);
     syncAt.set(key, Date.now());
   });

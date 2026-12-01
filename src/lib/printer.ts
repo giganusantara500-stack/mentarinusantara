@@ -26,6 +26,7 @@ export interface ReceiptBill {
   admin: number;
   total: number;
   sn?: string;
+  ref?: string;
   at?: string;
 }
 
@@ -201,6 +202,7 @@ export function slipText(bill: ReceiptBill, width: number, _loket: string, copy:
       field("ID PELANGGAN", bill.id, width),
       field("NAMA", bill.name, width),
       field("KETERANGAN", bill.period || "-", width),
+      ...(bill.ref ? [field("REF", bill.ref, width)] : []),
       ...(bill.at ? [field("WAKTU", bill.at, width)] : []),
       line,
       field("NOMINAL", formatRupiah(bill.tagihan), width),
@@ -242,8 +244,10 @@ export function slipText(bill: ReceiptBill, width: number, _loket: string, copy:
     field("TAGIHAN", formatRupiah(bill.tagihan), width),
     field("ADMIN BANK", formatRupiah(bill.admin), width),
     field("TOTAL BAYAR", formatRupiah(bill.total), width),
+    ...(bill.ref ? [field("REF", bill.ref, width)] : []),
+    ...(bill.at ? [field("WAKTU", bill.at, width)] : []),
     rule,
-    ...footerLines(width),
+    ...footerLines(width).slice(0, bill.at || bill.ref ? 2 : 3),
   ]);
 }
 
