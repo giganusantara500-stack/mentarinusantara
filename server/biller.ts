@@ -63,7 +63,18 @@ interface BillerProvider {
 }
 
 function clean(value: unknown) {
+  if (typeof value === "number" && Number.isFinite(value)) return String(Math.trunc(value));
   return typeof value === "string" ? value.trim() : "";
+}
+
+function inquiryCustomer(category: string, product: string, value: string) {
+  const compact = value.replace(/\s+/g, "");
+  const scientific = /^(\d+(\.\d+)?)e\+(\d+)$/i.exec(compact);
+  const expanded = scientific && Number.isFinite(Number(compact)) ? Number(compact).toFixed(0) : value.trim();
+  const digits = expanded.replace(/\D/g, "");
+  const kind = productKind(category, product);
+  if (kind === "postpaid" || /\bpln\b|pdam|bpjs|telkom|pascabayar|postpaid/i.test(`${category} ${product}`)) return digits || expanded;
+  return expanded;
 }
 
 function simulationBill(input: InquiryInput): BillQuote | null {
@@ -251,28 +262,40 @@ const h2hProvider: BillerProvider = {
     const kind = productKind(input.category, input.product, clean(input.kind));
     const sku = await resolveBuyerSku(kind, input.category, input.product, clean(input.buyerSkuCode));
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(sku)) return { status: "unavailable", message: "Produk ini belum tersedia untuk pembayaran." };
-    if (input.customerNumber.trim().length < 4) return { status: "not_found", message: "Nomor pelanggan terlalu pendek." };
+    const customerNumber = inquiryCustomer(input.category, input.product, input.customerNumber);
+    if (customerNumber.length < 4) return { status: "not_found", message: "Nomor pelanggan terlalu pendek." };
     const refId = clean(input.refId) || newRefId();
     try {
-      const quote = await inquireDigiflazz({
+      const ask = () => inquireDigiflazz({
         kind,
         sku,
-        customerNumber: input.customerNumber,
+        customerNumber,
         refId,
         category: input.category,
         product: input.product,
       });
-      const tail = input.customerNumber.replace(/\D/g, "").slice(-4) || "----";
+      let quote = await ask();
+      const unpaid = /belum tersedia|sedang diproses|timeout|tidak dapat dihubungi/i.test(quote.message);
+      if (quote.amount < 1000 && quote.total < 1000 && unpaid) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        quote = await ask();
+      }
+      const tail = customerNumber.replace(/\D/g, "").slice(-4) || "----";
       const finish = (status: "found" | "not_found" | "unavailable" | "paid", message: string) => {
         console.log(`[inquiry] ${kind} ${sku} id···${tail} ${status} ${message.replace(/\s+/g, " ").slice(0, 160)}`);
         return { status, message } as { status: "found" | "not_found" | "unavailable" | "paid"; message: string };
       };
+      const bill = billFromQuote(quote, input.adminFee);
+      const hasMoney = bill.amount >= 1000 || bill.total >= 1000;
       const paidNote = paidBillMessage(quote.message);
-      if (paidNote || billIsPaid(quote.message)) return { ...finish("paid", paidNote || quote.message || "[0088] TAGIHAN SUDAH TERBAYAR"), providerRef: quote.refId, buyerSkuCode: quote.sku || sku, bill: billFromQuote(quote, input.adminFee) };
+      if ((paidNote || billIsPaid(quote.message)) && !/belum tersedia/i.test(quote.message)) {
+        return { ...finish("paid", paidNote || quote.message || "[0088] TAGIHAN SUDAH TERBAYAR"), providerRef: quote.refId, buyerSkuCode: quote.sku || sku, bill };
+      }
+      if (hasMoney) return { ...finish("found", quote.message || "Tagihan ditemukan."), providerRef: quote.refId, buyerSkuCode: quote.sku || sku, bill };
+      if (/belum tersedia/i.test(quote.message)) return { ...finish("not_found", quote.message), providerRef: quote.refId, buyerSkuCode: quote.sku || sku };
       if (quote.outcome === "not_found") return { ...finish("not_found", quote.message || "Tidak ada tagihan."), providerRef: quote.refId, buyerSkuCode: quote.sku || sku };
       if (quote.outcome === "failed") return finish("unavailable", quote.message || "DigiFlazz menolak pengecekan.");
-      if (quote.total < 1000 && quote.amount < 1000) return finish("unavailable", quote.message || "Harga DigiFlazz belum tersedia untuk kode produk ini.");
-      return { ...finish("found", quote.message || "Tagihan ditemukan."), providerRef: quote.refId, buyerSkuCode: quote.sku || sku, bill: billFromQuote(quote, input.adminFee) };
+      return finish("unavailable", quote.message || "Harga DigiFlazz belum tersedia untuk kode produk ini.");
     } catch {
       return { status: "unavailable", message: "DigiFlazz tidak dapat dihubungi dari VPS. Saldo tidak berubah." };
     }
@@ -493,10 +516,12 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
 export async function handleBillerRequest(method: string, pathname: string, body: Record<string, unknown>, actorId: string, env: LedgerEnv) {
   if (pathname === "/api/biller/inquiry" && method === "POST") {
     const mode = requestedMode(body.mode ?? body.channel);
+    const category = clean(body.category);
+    const product = clean(body.product);
     const result = await inquireBill(mode, {
-      category: clean(body.category),
-      product: clean(body.product),
-      customerNumber: clean(body.customerNumber),
+      category,
+      product,
+      customerNumber: inquiryCustomer(category, product, clean(body.customerNumber)),
       adminFee: Number(body.adminFee) || 0,
       months: clean(body.months),
       taxYear: clean(body.taxYear),
@@ -530,10 +555,18 @@ export async function handleBillerRequest(method: string, pathname: string, body
       const record = item && typeof item === "object" ? item as Record<string, unknown> : {};
       const key = clean(record.key);
       const customerNumber = clean(record.customerNumber);
-      const menu = menuForCollective(clean(record.category), clean(record.product));
+      const menu = menuForCollective(clean(record.category), clean(record.product)) || (/\bpln\b/i.test(`${clean(record.category)} ${clean(record.product)}`) ? { category: "PLN", product: "Postpaid" } : null);
       if (!menu) return { key, customerNumber, statusText: "failed", message: collectiveMiss(clean(record.category), clean(record.product)) };
       try {
-        const result = await inquireBill("h2h", { category: menu.category, product: menu.product, customerNumber, adminFee: Number(record.adminFee) || 0, buyerSkuCode: clean(record.buyerSkuCode) });
+        const result = await inquireBill("h2h", {
+          category: menu.category,
+          product: menu.product,
+          customerNumber: inquiryCustomer(menu.category, menu.product, customerNumber),
+          adminFee: Number(record.adminFee) || 0,
+          buyerSkuCode: clean(record.buyerSkuCode),
+          kind: clean(record.kind),
+          refId: clean(record.refId),
+        });
         const directory = await directoryPromise;
         const providerName = result.bill?.customerName || "";
         const bill = result.bill && !sentCustomerName(providerName) ? withRememberedName(result.bill, customerNumber, directory) : result.bill;

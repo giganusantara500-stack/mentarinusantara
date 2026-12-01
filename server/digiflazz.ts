@@ -86,7 +86,11 @@ export function productKind(category: string, product: string, explicit = ""): D
 }
 
 function money(value: unknown) {
-  const amount = Number(String(value ?? "").replace(/[^\d.-]/g, ""));
+  if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.round(value));
+  let raw = String(value ?? "").trim().replace(/rp\.?/ig, "").replace(/\s/g, "");
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(raw)) raw = raw.replace(/\./g, "").replace(",", ".");
+  else if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(raw)) raw = raw.replace(/,/g, "");
+  const amount = Number(raw.replace(/[^\d.-]/g, ""));
   if (!Number.isFinite(amount)) return 0;
   return Math.max(0, Math.round(amount));
 }

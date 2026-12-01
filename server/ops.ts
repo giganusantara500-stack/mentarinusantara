@@ -6,7 +6,24 @@ import { listAccounts, networkLoketIds, setManagedActive } from "./accountAdmin"
 import { ensureLoketCode, listAuthUsers } from "./loketCode";
 
 interface Member { number: string; name: string; product?: string; createdAt?: string }
-interface Bill { number: string; name: string; product?: string; period: string; total: number; status: "LUNAS" | "BL LNS" | "LAINNYA"; sku?: string; providerRef?: string; menuCategory?: string; menuProduct?: string }
+interface Bill {
+  number: string;
+  name: string;
+  product?: string;
+  period: string;
+  total: number;
+  status: "LUNAS" | "BL LNS" | "LAINNYA";
+  note?: string;
+  sku?: string;
+  providerRef?: string;
+  menuCategory?: string;
+  menuProduct?: string;
+  tagihan?: number;
+  denda?: number;
+  adminFee?: number;
+  providerCost?: number;
+  stand?: string;
+}
 interface Collective {
   id: string;
   ownerId: string;
@@ -320,10 +337,16 @@ export async function handleOpsRequest(
         period: String(bill.period ?? ""),
         total: Number(bill.total) || 0,
         status: bill.status === "LUNAS" || bill.status === "LAINNYA" ? bill.status : "BL LNS",
+        note: String(bill.note ?? ""),
         sku: String(bill.sku ?? ""),
         providerRef: String(bill.providerRef ?? ""),
         menuCategory: String(bill.menuCategory ?? ""),
         menuProduct: String(bill.menuProduct ?? ""),
+        tagihan: Number(bill.tagihan) || 0,
+        denda: Number(bill.denda) || 0,
+        adminFee: Number(bill.adminFee) || 0,
+        providerCost: Number(bill.providerCost) || 0,
+        stand: String(bill.stand ?? ""),
       }));
       if (body.paid === true) {
         const paid = row.bills.filter((bill) => bill.status === "LUNAS");
