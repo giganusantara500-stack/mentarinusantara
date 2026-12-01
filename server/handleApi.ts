@@ -132,7 +132,10 @@ export async function handleNodeApi(req: IncomingMessage, res: ServerResponse, e
     body,
     env,
   });
+  const payload = JSON.stringify(result.body);
   res.statusCode = result.status;
-  res.setHeader("Content-Type", "application/json");
-  res.end(JSON.stringify(result.body));
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Connection", "close");
+  res.setHeader("Content-Length", Buffer.byteLength(payload));
+  res.end(payload);
 }

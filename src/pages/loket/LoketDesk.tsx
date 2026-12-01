@@ -215,6 +215,33 @@ function inquiryFailure(message: string) {
   return (/^gagal\b/i.test(text) ? text : `Gagal: ${text}`).slice(0, 180);
 }
 
+function rupiahValue(value: unknown) {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.round(value));
+  let raw = String(value ?? "").trim().replace(/rp\.?/ig, "").replace(/\s/g, "");
+  if (!raw) return 0;
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(raw)) raw = raw.replace(/\./g, "").replace(",", ".");
+  else if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(raw)) raw = raw.replace(/,/g, "");
+  const amount = Number(raw.replace(/[^\d.-]/g, ""));
+  return Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
+}
+
+function quotedBill(quote: Record<string, unknown>, fallbackAdmin: number) {
+  const lines = Array.isArray(quote.lines) ? quote.lines : [];
+  const fromLines = lines.reduce((sum, line) => {
+    const row = line && typeof line === "object" ? line as Record<string, unknown> : {};
+    return sum + rupiahValue(row.amount ?? row.nilai_tagihan ?? row.tagihan);
+  }, 0);
+  const lineFine = lines.reduce((sum, line) => {
+    const row = line && typeof line === "object" ? line as Record<string, unknown> : {};
+    return sum + rupiahValue(row.denda);
+  }, 0);
+  const tagihan = rupiahValue(quote.amount ?? quote.tagihan ?? quote.nilai_tagihan) || fromLines;
+  const denda = rupiahValue(quote.denda) || lineFine;
+  const admin = rupiahValue(quote.adminFee) || (tagihan >= 1000 || rupiahValue(quote.total) >= 1000 ? fallbackAdmin : 0);
+  const total = rupiahValue(quote.total) || (tagihan >= 1000 ? tagihan + denda + admin : 0);
+  return { tagihan, denda, admin, total };
+}
+
 function billStatusLabel(row: GroupBill) {
   if (row.period === "Memuat") return "Memuat";
   const paid = paidNotice(row.note || "");
@@ -461,7 +488,18 @@ function findBill(bills: GroupBill[], member: Member, peers: Member[]) {
 function quoteSettled(bill: GroupBill | undefined) {
   if (!bill) return false;
   if (bill.status === "LUNAS" || bill.status === "LAINNYA") return true;
-  return Boolean(bill.providerRef) && bill.total >= 1000;
+  return (bill.total || 0) >= 1000 || (bill.tagihan || 0) >= 1000;
+}
+
+function reopenEmptyBills(rows: Group[]) {
+  return rows.map((group) => ({
+    ...group,
+    bills: group.bills.map((bill) => {
+      if (bill.status === "LUNAS") return bill;
+      if ((bill.total || 0) >= 1000 || (bill.tagihan || 0) >= 1000) return bill;
+      return { ...bill, period: "Memuat", total: 0, tagihan: 0, adminFee: 0, status: "BL LNS" as const, providerRef: "", sku: "", note: "" };
+    }),
+  }));
 }
 
 function buildBills(group: Group): GroupBill[] {
@@ -619,7 +657,7 @@ export function LoketKolektifPage() {
   };
 
   const applyGroups = (rows: Group[]) => {
-    const ready = adoptGroups(rows);
+    const ready = adoptGroups(reopenEmptyBills(rows));
     groupsRef.current = ready;
     setGroups(ready);
     setActiveId((current) => {
@@ -764,6 +802,7 @@ export function LoketKolektifPage() {
           };
           if (menu) {
             try {
+              const chosenAdmin = adminForProduct(category, product, plnAdmin);
               const response = await apiFetch("/api/biller/inquiry", {
                 method: "POST",
                 headers: await authHeader(),
@@ -772,25 +811,26 @@ export function LoketKolektifPage() {
                   category,
                   product,
                   customerNumber: customerDigits(category, row.number),
-                  adminFee: adminForProduct(category, product, plnAdmin),
+                  adminFee: chosenAdmin,
                   buyerSkuCode: catalog?.sku || "",
                   kind: catalog?.kind || "",
                 }),
-              }, 35_000);
+              }, 90_000);
               const body = await response.json().catch(() => ({} as Record<string, unknown>));
               const quote = body.bill && typeof body.bill === "object" ? body.bill as Record<string, unknown> : {};
               const message = String(body.message || body.error || "");
               const statusText = String(body.statusText || (response.ok ? "found" : "failed"));
-              const tagihan = Number(quote.amount) || 0;
-              const denda = Number(quote.denda) || 0;
-              const admin = Number(quote.adminFee) || adminForProduct(category, product, plnAdmin);
-              const total = Number(quote.total) || (tagihan >= 1000 ? tagihan + denda + admin : 0);
+              const money = quotedBill(quote, chosenAdmin);
+              const tagihan = money.tagihan;
+              const denda = money.denda;
+              const admin = money.admin || (money.total >= 1000 ? chosenAdmin : 0);
+              const total = money.total || (tagihan >= 1000 ? tagihan + denda + admin : 0);
               const hasBill = tagihan >= 1000 || total >= 1000;
               const paid = statusText === "paid" || Boolean(paidNotice(message));
               bill = {
                 number: row.number,
                 name: preferShownName(storedName(String(quote.customerName || "")), row.name),
-                product: row.product || product,
+                product: row.product || "",
                 period: String(quote.period || (hasBill || paid ? "Tagihan" : "-")),
                 stand: String(quote.stand || ""),
                 total: hasBill ? total : 0,
@@ -803,7 +843,7 @@ export function LoketKolektifPage() {
                 tagihan: tagihan || (hasBill ? Math.max(0, total - admin - denda) : 0),
                 denda,
                 adminFee: hasBill ? admin : 0,
-                providerCost: Number(quote.providerCost) || 0,
+                providerCost: rupiahValue(quote.providerCost),
               };
             } catch {
               bill = { ...bill, note: "Cek tagihan untuk ID ini terputus. ID lain tetap dilanjutkan." };

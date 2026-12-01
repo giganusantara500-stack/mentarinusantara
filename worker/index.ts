@@ -52,17 +52,32 @@ function concat(chunks: Uint8Array[], total: number) {
   return out;
 }
 
-function responseReady(raw: Uint8Array) {
+function responseFraming(raw: Uint8Array) {
   const splitAt = headerEnd(raw);
-  if (splitAt < 0) return false;
-  const head = new TextDecoder().decode(raw.subarray(0, splitAt)).toLowerCase();
-  const body = raw.subarray(splitAt + 4);
-  if (head.includes("transfer-encoding:") && head.includes("chunked")) {
-    return /\r\n0\r\n\r\n$/.test(new TextDecoder().decode(body));
+  if (splitAt < 0) return { splitAt, chunked: false, contentLength: null as number | null, complete: false };
+  const lines = new TextDecoder().decode(raw.subarray(0, splitAt)).split("\r\n").slice(1);
+  let chunked = false;
+  let contentLength: number | null = null;
+  for (const line of lines) {
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    const name = line.slice(0, colon).trim().toLowerCase();
+    const value = line.slice(colon + 1).trim().toLowerCase();
+    if (name === "transfer-encoding" && value.includes("chunked")) chunked = true;
+    if (name === "content-length") {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed) && parsed >= 0) contentLength = parsed;
+    }
   }
-  const match = /content-length:\s*(\d+)/.exec(head);
-  if (!match) return false;
-  return body.byteLength >= Number(match[1]);
+  const body = raw.subarray(splitAt + 4);
+  const complete = chunked
+    ? /\r\n0\r\n\r\n$/.test(new TextDecoder().decode(body))
+    : contentLength !== null && body.byteLength >= contentLength;
+  return { splitAt, chunked, contentLength, complete };
+}
+
+function responseReady(raw: Uint8Array) {
+  return responseFraming(raw).complete;
 }
 
 async function readHttpMessage(stream: ReadableStream<Uint8Array>) {
@@ -151,6 +166,10 @@ function parseHttpResponse(raw: Uint8Array): Response {
     }
     headers.append(name, value);
   }
+  const framed = responseFraming(raw);
+  if ((framed.chunked || framed.contentLength !== null) && !framed.complete && status !== 204 && status !== 304) {
+    return Response.json({ error: "Backend VPS membalas data yang tidak lengkap.", statusText: "failed" }, { status: 502 });
+  }
   let body = raw.subarray(splitAt + 4);
   if (chunked) body = decodeChunks(body);
   else if (contentLength !== null) body = body.subarray(0, contentLength);
@@ -188,9 +207,12 @@ async function proxyApi(request: Request): Promise<Response> {
   } catch (error) {
     const timedOut = error instanceof Error && error.message === "timeout";
     if (timedOut) {
+      const inquiry = incoming.pathname === "/api/biller/inquiry" || incoming.pathname === "/api/biller/inquiry-batch";
       return Response.json({
-        error: "Pembayaran belum mendapat jawaban tepat waktu. Cek status sebelum mengulang. Saldo hanya terpotong bila status Sukses.",
-        statusText: "pending",
+        error: inquiry
+          ? "Cek tagihan belum mendapat jawaban dari VPS. Nominal tidak diubah menjadi Rp0."
+          : "Pembayaran belum mendapat jawaban tepat waktu. Cek status sebelum mengulang. Saldo hanya terpotong bila status Sukses.",
+        statusText: inquiry ? "failed" : "pending",
       }, { status: 504 });
     }
     return Response.json({ error: "Backend VPS tidak terjangkau." }, { status: 502 });

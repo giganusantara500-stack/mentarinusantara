@@ -185,6 +185,19 @@ async function nameDirectory(env: LedgerEnv, actorId: string) {
   return { sales: [...sales, ...simulations], groups };
 }
 
+const directoryCache = new Map<string, { at: number; pending: ReturnType<typeof nameDirectory> }>();
+
+function directorySoon(env: LedgerEnv, actorId: string) {
+  const now = Date.now();
+  const cached = directoryCache.get(actorId);
+  const pending = cached && now - cached.at < 60_000 ? cached.pending : nameDirectory(env, actorId);
+  if (!cached || now - cached.at >= 60_000) directoryCache.set(actorId, { at: now, pending });
+  return Promise.race([
+    pending.then((value) => value).catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 400)),
+  ]);
+}
+
 function withRememberedName<T extends { customerName: string }>(bill: T, customerNumber: string, directory: Awaited<ReturnType<typeof nameDirectory>>) {
   const next = resolvedCustomerName(bill.customerName, rememberedCustomerName(customerNumber, directory.sales, directory.groups));
   return next === bill.customerName ? bill : { ...bill, customerName: next };
@@ -237,19 +250,23 @@ export function saleEconomics(input: {
 }
 
 function billFromQuote(quote: DigiQuote, adminFee: number): BillQuote {
+  const lineAmount = (quote.lines ?? []).reduce((sum, line) => sum + Math.max(0, Math.round(line.amount || 0)), 0);
+  const lineFine = (quote.lines ?? []).reduce((sum, line) => sum + Math.max(0, Math.round(line.denda || 0)), 0);
+  const baseAmount = quote.amount > 0 ? quote.amount : lineAmount;
+  const baseFine = quote.denda > 0 ? quote.denda : lineFine;
   const chosen = adminFee > 0;
   const fee = chosen ? adminFee : quote.adminFee;
-  const summed = quote.amount + quote.denda + fee;
+  const summed = baseAmount + baseFine + fee;
   const total = chosen ? summed : (quote.adminFee > 0 ? (quote.total || summed) : summed);
   return {
     customerName: quote.customerName,
     period: quote.period,
-    amount: quote.amount,
-    denda: quote.denda,
+    amount: baseAmount,
+    denda: baseFine,
     adminFee: fee,
     collfee: 0,
     total: total || summed,
-    providerCost: quote.providerCost > 0 ? quote.providerCost : Math.max(0, quote.amount + quote.denda),
+    providerCost: quote.providerCost > 0 ? quote.providerCost : Math.max(0, baseAmount + baseFine),
     providerAdmin: quote.adminFee > 0 ? quote.adminFee : 0,
     stand: quote.stand || "",
     lines: quote.lines ?? [],
@@ -274,12 +291,7 @@ const h2hProvider: BillerProvider = {
         category: input.category,
         product: input.product,
       });
-      let quote = await ask();
-      const unpaid = /belum tersedia|sedang diproses|timeout|tidak dapat dihubungi/i.test(quote.message);
-      if (quote.amount < 1000 && quote.total < 1000 && unpaid) {
-        await new Promise((resolve) => setTimeout(resolve, 1200));
-        quote = await ask();
-      }
+      const quote = await ask();
       const tail = customerNumber.replace(/\D/g, "").slice(-4) || "----";
       const finish = (status: "found" | "not_found" | "unavailable" | "paid", message: string) => {
         console.log(`[inquiry] ${kind} ${sku} id···${tail} ${status} ${message.replace(/\s+/g, " ").slice(0, 160)}`);
@@ -531,9 +543,8 @@ export async function handleBillerRequest(method: string, pathname: string, body
     });
     const customerNumber = clean(body.customerNumber);
     const providerName = result.bill?.customerName || "";
-    const bill = result.bill && !sentCustomerName(providerName)
-      ? withRememberedName(result.bill, customerNumber, await nameDirectory(env, actorId))
-      : result.bill;
+    const remembered = result.bill && !sentCustomerName(providerName) ? await directorySoon(env, actorId) : null;
+    const bill = result.bill && remembered ? withRememberedName(result.bill, customerNumber, remembered) : result.bill;
     if (result.bill) noteInquiryName(customerNumber, providerName, bill?.customerName || "");
     if (result.status === "paid") return { status: 200, body: { mode, statusText: "paid", message: result.message, bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode } };
     if (result.status !== "found") return { status: result.status === "not_found" ? 404 : 409, body: { error: result.message, mode, statusText: result.status } };
@@ -542,7 +553,6 @@ export async function handleBillerRequest(method: string, pathname: string, body
   if (pathname === "/api/biller/inquiry-batch" && method === "POST") {
     const items = Array.isArray(body.items) ? body.items.slice(0, 40) : [];
     if (items.length === 0) return { status: 400, body: { error: "Daftar nomor pelanggan kosong." } };
-    const directoryPromise = nameDirectory(env, actorId).catch(() => ({ sales: [], groups: [] }) as Awaited<ReturnType<typeof nameDirectory>>);
     let pace = Promise.resolve();
     let paced = false;
     const results = await mapPool(items, 2, async (item) => {
@@ -567,9 +577,9 @@ export async function handleBillerRequest(method: string, pathname: string, body
           kind: clean(record.kind),
           refId: clean(record.refId),
         });
-        const directory = await directoryPromise;
+        const directory = result.bill && !sentCustomerName(result.bill.customerName || "") ? await directorySoon(env, actorId) : null;
         const providerName = result.bill?.customerName || "";
-        const bill = result.bill && !sentCustomerName(providerName) ? withRememberedName(result.bill, customerNumber, directory) : result.bill;
+        const bill = result.bill && directory ? withRememberedName(result.bill, customerNumber, directory) : result.bill;
         if (result.bill) noteInquiryName(customerNumber, providerName, bill?.customerName || "");
         return {
           key,
