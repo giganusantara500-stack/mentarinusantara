@@ -1,4 +1,5 @@
 import { DEPOSIT_ACCOUNTS } from "../src/lib/banks";
+import { LIVE_PENDING_MS } from "../src/lib/saleWindow";
 import { networkLoketIds, touchActivity } from "./accountAdmin";
 import { attachSaleReceipts, omitFeeBreakdown, requestedMode, runBillerPayment, syncOpenNetworkSales, syncPendingSales } from "./biller";
 import { digiflazzDeposit } from "./digiflazz";
@@ -153,7 +154,90 @@ async function profileRow(env: Env, id: string) {
   return Array.isArray(rows) ? rows[0] as { role?: string; parent_id?: string | null; mitra_id?: string | null; created_by?: string | null } : null;
 }
 
-export async function handleDepositRequest(method: string, pathname: string, body: Record<string, unknown>, caller: Caller, env: Env, authorization = "") {
+async function readPages(env: Env, path: string) {
+  const rows: Record<string, unknown>[] = [];
+  for (let offset = 0; offset < 20000; offset += 1000) {
+    const joiner = path.includes("?") ? "&" : "?";
+    let response: Response;
+    try {
+      response = await fetch(`${env.supabaseUrl}/rest/v1/${path}${joiner}limit=1000&offset=${offset}`, {
+        headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
+        signal: AbortSignal.timeout(12_000),
+      });
+    } catch {
+      return rows.length > 0 ? rows : null;
+    }
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !Array.isArray(body)) return rows.length > 0 ? rows : null;
+    rows.push(...body as Record<string, unknown>[]);
+    if (body.length < 1000) break;
+  }
+  return rows;
+}
+
+export async function networkReconcile(env: Env, fresh = false) {
+  const [profiles, wallets, accounts, pending, provider] = await Promise.all([
+    readPages(env, "profiles?select=id,role,is_active,status").then((rows) => rows ?? readPages(env, "profiles?select=id,role,status")),
+    readPages(env, "wallets?select=user_id,balance,status"),
+    readPages(env, "platform_accounts?select=id,balance&id=in.(__pusat__,__fee__)"),
+    readPages(env, `transactions?select=amount&status=eq.pending&created_at=gte.${encodeURIComponent(new Date(Date.now() - LIVE_PENDING_MS).toISOString())}`),
+    digiflazzDeposit(fresh).catch(() => ({ balance: null as number | null, error: "Saldo DigiFlazz tidak dapat dihubungi." })),
+  ]);
+  if (!profiles || !wallets || !accounts) return { error: "Saldo jaringan belum terbaca. Muat ulang." };
+  const active = new Set<string>();
+  const roles = new Map<string, "loket" | "submitra" | "mitra">();
+  for (const row of profiles ?? []) {
+    const id = clean(row.id);
+    const role = canonRole(row.role);
+    if (!id || (role !== "loket" && role !== "submitra" && role !== "mitra")) continue;
+    if (row.is_active === false || clean(row.status) === "suspended") continue;
+    active.add(id);
+    roles.set(id, role);
+  }
+  const tiers = { loket: 0, submitra: 0, mitra: 0 };
+  const seenWallet = new Set<string>();
+  for (const row of wallets ?? []) {
+    const id = clean(row.user_id);
+    const role = roles.get(id);
+    if (!role || !active.has(id) || seenWallet.has(id) || clean(row.status) === "frozen") continue;
+    seenWallet.add(id);
+    tiers[role] += Math.round(Number(row.balance) || 0);
+  }
+  let utama = 0;
+  let fee = 0;
+  for (const row of accounts ?? []) {
+    const balance = Math.round(Number(row.balance) || 0);
+    if (row.id === "__pusat__") utama = balance;
+    if (row.id === "__fee__") fee = balance;
+  }
+  let outstanding = 0;
+  for (const row of pending ?? []) outstanding += Math.round(Number(row.amount) || 0);
+  const users = tiers.loket + tiers.submitra + tiers.mitra;
+  const h2h = provider.balance == null ? null : Math.round(provider.balance);
+  const cover = h2h == null ? null : h2h + utama;
+  const gap = cover == null ? null : cover - users;
+  const safety = h2h == null ? "unknown" : h2h < users ? "topup" : "aman";
+  return {
+    loket: tiers.loket,
+    submitra: tiers.submitra,
+    mitra: tiers.mitra,
+    utama,
+    fee,
+    users,
+    network: users + utama + fee,
+    outstanding,
+    outstandingCount: pending?.length ?? 0,
+    outstandingReady: pending != null,
+    h2h,
+    h2hName: "DigiFlazz",
+    h2hError: provider.error || "",
+    cover,
+    gap,
+    safety,
+  };
+}
+
+export async function handleDepositRequest(method: string, pathname: string, body: Record<string, unknown>, caller: Caller, env: Env, authorization = "", search = "") {
   if (pathname === "/api/deposits" && method === "GET") {
     const loketCode = caller.role === "loket" ? await loketCodeFor(env, caller.id).catch(() => "") : "";
     const [tickets, mutations, balance] = await Promise.all([
@@ -284,6 +368,14 @@ export async function handleDepositRequest(method: string, pathname: string, bod
         ...(failed ? { error: result.error || "Pembayaran gagal. Saldo tidak dipotong." } : {}),
       },
     };
+  }
+
+  if (pathname === "/api/wallet/reconcile" && method === "GET") {
+    if (caller.role !== "super_admin") return { status: 403, body: { error: "Rekonsiliasi saldo hanya untuk Super Admin." } };
+    const fresh = new URLSearchParams(search).get("fresh") === "1";
+    const body = await networkReconcile(env, fresh);
+    if ("error" in body && body.error) return { status: 502, body: { error: body.error } };
+    return { status: 200, body };
   }
 
   if (pathname === "/api/wallet" && method === "GET") {

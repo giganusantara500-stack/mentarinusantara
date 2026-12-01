@@ -18,6 +18,7 @@ import { ROLE_LABELS } from "@/lib/nav";
 import { networkOwners, profileLabel, profilesWithSelf } from "@/lib/network";
 import { HierarchyPanel, useDrill } from "@/lib/hierarchy";
 import { isLivePending } from "@/lib/saleWindow";
+import { NetworkReconcileCard } from "@/components/dashboard/NetworkReconcileCard";
 import { Users, Pencil, Trash2, Plus } from "lucide-react";
 
 async function authHeader() {
@@ -416,6 +417,7 @@ export function ManageSetoranPage() {
       title="Persetujuan Deposit"
       description="Menyetujui tiket memindahkan Saldo Utama ke Loket, Sub Mitra, atau Mitra tepat satu kali. Tarik saldo DigiFlazz dulu bila Saldo Utama belum cukup."
     >
+      <NetworkReconcileCard />
       <Card className="mb-4">
         <CardHeader title="Saldo untuk menyetujui deposit" subtitle="Tarik saldo hanya memasukkan setoran baru. Normalisasi menyamakan Saldo Utama dengan DigiFlazz bila ada selisih, tanpa mengambil uang di dompet loket." />
         <div className="flex flex-wrap items-end gap-4 p-4">
@@ -678,6 +680,7 @@ export function BalanceAllocationPage() {
   };
   return (
     <Shell title="Pembagian Saldo" description={`Saldo Utama ${formatRupiah(pool)} didistribusikan ke loket. Transfer memotong Saldo Utama dan menambah saldo loket dalam satu catatan.`}>
+      <NetworkReconcileCard />
       <Card className="mb-4">
         <CardHeader title="Saldo DigiFlazz, Saldo Utama, dan fee internal" subtitle="Tarik saldo hanya memasukkan setoran baru. Normalisasi menyamakan Saldo Utama dengan DigiFlazz bila ada selisih." />
         <div className="flex flex-wrap items-end gap-3 p-4">
@@ -746,6 +749,7 @@ export function BalanceAllocationPage() {
 }
 
 export function BalanceMonitorPage() {
+  const { isSuperAdmin } = useAuth();
   const { profiles, loading } = useProfiles();
   const drill = useDrill(profiles);
   const [nodeSearch, setNodeSearch] = useState("");
@@ -769,6 +773,7 @@ export function BalanceMonitorPage() {
   }));
   return (
     <Shell title="Saldo Mitra/Loket" description="Saldo operasional akun di jaringan Anda.">
+      {isSuperAdmin && <NetworkReconcileCard />}
       <HierarchyPanel drill={drill} rows={panelRows} search={nodeSearch} onSearch={setNodeSearch} />
       {drill.showNodes ? null : <Card>
         <CardHeader title="Daftar saldo" subtitle={loading ? "Memuat..." : `${scoped.length} akun`} />

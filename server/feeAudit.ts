@@ -26,6 +26,7 @@ interface StoredRow {
     denda?: number;
     providerCost?: number;
     providerAdmin?: number;
+    adminFee?: number;
   } | null;
 }
 
@@ -43,6 +44,7 @@ export function splitFee(input: {
   denda: number;
   providerCost: number;
   providerAdmin: number;
+  adminFee?: number;
   profit: number;
   status: string;
 }): FeeParts {
@@ -53,9 +55,14 @@ export function splitFee(input: {
   if (input.status !== "success") return { nominal, modal: 0, h2hFee: 0, mentariFee: 0, amount };
   const cost = Math.max(0, Math.round(input.providerCost) || 0);
   const stated = Math.max(0, Math.round(input.providerAdmin) || 0);
-  const h2hFee = stated > 0 && cost >= nominal + denda + stated ? stated : Math.max(0, cost - nominal - denda);
+  const bank = Math.max(0, Math.round(input.adminFee) || 0);
+  const gap = Math.max(0, cost - nominal - denda);
+  const h2hFee = stated > 0
+    ? (cost >= nominal + denda + stated ? stated : Math.min(stated, gap))
+    : (bank > 0 && gap > 0 && gap < bank ? gap : (bank > 0 ? 0 : gap));
   const modal = cost > 0 ? Math.max(0, cost - h2hFee) : nominal;
-  const mentariFee = Math.max(Math.round(input.profit) || 0, cost > 0 ? Math.max(0, amount - cost) : Math.max(0, amount - nominal - denda));
+  const spread = Math.max(Math.round(input.profit) || 0, cost > 0 ? Math.max(0, amount - cost) : Math.max(0, amount - nominal - denda));
+  const mentariFee = spread > 0 ? spread : Math.max(0, bank - h2hFee);
   return { nominal, modal, h2hFee, mentariFee, amount };
 }
 
@@ -163,6 +170,7 @@ async function feeReport(env: LedgerEnv) {
       denda: Number(meta.denda) || 0,
       providerCost: Number(meta.providerCost) || Number(row.cost_price) || 0,
       providerAdmin: Number(meta.providerAdmin) || 0,
+      adminFee: Number(meta.adminFee) || 0,
       profit: Number(row.profit) || 0,
       status: row.status,
     });
@@ -253,6 +261,7 @@ export async function handleFeeAudit(method: string, pathname: string, search: s
       denda: Number(meta.denda) || 0,
       providerCost: Number(meta.providerCost) || Number(row.cost_price) || 0,
       providerAdmin: Number(meta.providerAdmin) || 0,
+      adminFee: Number(meta.adminFee) || 0,
       profit: Number(row.profit) || 0,
       status: row.status,
     });

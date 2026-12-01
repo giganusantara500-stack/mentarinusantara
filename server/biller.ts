@@ -201,6 +201,30 @@ function settledProviderCost(quoted: number, known: number, sell: number) {
   return 0;
 }
 
+export function saleEconomics(input: {
+  amount?: number;
+  tagihan?: number;
+  denda?: number;
+  adminFee?: number;
+  collfee?: number;
+  providerCost?: number;
+}) {
+  const adminFee = Math.max(0, Math.round(Number(input.adminFee) || 0));
+  const collfee = Math.max(0, Math.round(Number(input.collfee) || 0));
+  const denda = Math.max(0, Math.round(Number(input.denda) || 0));
+  let amount = Math.max(0, Math.round(Number(input.amount) || 0));
+  let tagihan = Math.max(0, Math.round(Number(input.tagihan) || 0));
+  if (adminFee + collfee > 0 && tagihan > 0 && tagihan === amount) tagihan = Math.max(0, amount - adminFee - collfee - denda);
+  if (tagihan <= 0 && amount > 0) tagihan = Math.max(0, amount - adminFee - collfee - denda);
+  const withAdmin = tagihan + denda + adminFee + collfee;
+  if (withAdmin >= 1000 && amount < withAdmin) amount = withAdmin;
+  const bill = tagihan + denda;
+  let providerCost = Math.max(0, Math.round(Number(input.providerCost) || 0));
+  if (providerCost <= 0 || providerCost > amount) providerCost = bill;
+  if (adminFee + collfee > 0 && providerCost >= amount) providerCost = bill;
+  return { amount, tagihan, denda, adminFee, collfee, providerCost };
+}
+
 function billFromQuote(quote: DigiQuote, adminFee: number): BillQuote {
   const chosen = adminFee > 0;
   const fee = chosen ? adminFee : quote.adminFee;
@@ -322,30 +346,38 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
     const directory = await nameDirectory(env, actorId);
     customerName = resolvedCustomerName(customerName, rememberedCustomerName(input.customerNumber, directory.sales, directory.groups));
   }
+  const priced = saleEconomics({
+    amount: inquiry.bill.total,
+    tagihan: inquiry.bill.amount,
+    denda: inquiry.bill.denda,
+    adminFee: input.adminFee > 0 ? input.adminFee : inquiry.bill.adminFee,
+    collfee: inquiry.bill.collfee,
+    providerCost: inquiry.bill.providerCost,
+  });
   const receipt: DigiMeta = {
     buyerSkuCode: sku,
     kind,
     customerNumber: input.customerNumber,
     refId,
-    adminFee: inquiry.bill.adminFee,
-    tagihan: inquiry.bill.amount,
-    denda: inquiry.bill.denda,
-    collfee: inquiry.bill.collfee,
+    adminFee: priced.adminFee,
+    tagihan: priced.tagihan,
+    denda: priced.denda,
+    collfee: priced.collfee,
     period: inquiry.bill.period,
-    providerCost: inquiry.bill.providerCost,
+    providerCost: priced.providerCost,
     providerAdmin: inquiry.bill.providerAdmin,
     customerName,
   };
   const pending = await recordLoketSale(env, actorId, {
     ...input,
-    amount: inquiry.bill.total,
-    tagihan: inquiry.bill.amount,
-    denda: inquiry.bill.denda,
-    adminFee: inquiry.bill.adminFee,
-    collfee: inquiry.bill.collfee,
+    amount: priced.amount,
+    tagihan: priced.tagihan,
+    denda: priced.denda,
+    adminFee: priced.adminFee,
+    collfee: priced.collfee,
     period: inquiry.bill.period,
     customerName,
-    providerCost: inquiry.bill.providerCost,
+    providerCost: priced.providerCost,
     channel: "production",
     outcome: "pending",
     clientRef: refId,
@@ -384,7 +416,7 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
   const submitted = await h2hProvider.submit({ ...input, buyerSkuCode: sku, kind, bill: inquiry.bill, providerRef: refId, clientRef: refId });
   console.log(`[bayar] provider ${submitted.outcome} ref···${refTail}`);
   const charged = submitted.bill && submitted.bill.total >= 1000 ? submitted.bill : inquiry.bill;
-  const providerCost = settledProviderCost(charged.providerCost, inquiry.bill.providerCost, inquiry.bill.total);
+  const providerCost = settledProviderCost(charged.providerCost, priced.providerCost, priced.amount);
   let outcome: "pending" | "success" | "failed" = submitted.outcome === "pending" ? "pending" : submitted.outcome;
   let providerSn = displayToken(submitted.sn || "");
   if (providerSn && outcome !== "failed") outcome = "success";
@@ -408,16 +440,24 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
   if (pending.sale?.id && providerSn) {
     await rememberDigiflazz(env, pending.sale.id, { ...receipt, providerCost, customerName: settledName, sn: providerSn }).catch(() => undefined);
   }
+  const settledPrice = saleEconomics({
+    amount: priced.amount,
+    tagihan: priced.tagihan,
+    denda: priced.denda,
+    adminFee: priced.adminFee,
+    collfee: priced.collfee,
+    providerCost,
+  });
   const { settled, recorded } = await confirmRecorded(env, actorId, {
     ...input,
-    amount: inquiry.bill.total,
-    tagihan: inquiry.bill.amount,
-    denda: inquiry.bill.denda,
-    adminFee: inquiry.bill.adminFee,
-    collfee: inquiry.bill.collfee,
+    amount: settledPrice.amount,
+    tagihan: settledPrice.tagihan,
+    denda: settledPrice.denda,
+    adminFee: settledPrice.adminFee,
+    collfee: settledPrice.collfee,
     period: inquiry.bill.period,
     customerName: settledName,
-    providerCost,
+    providerCost: settledPrice.providerCost,
     channel: "production",
     clientRef: refId,
   }, outcome);
@@ -477,29 +517,41 @@ export async function handleBillerRequest(method: string, pathname: string, body
   if (pathname === "/api/biller/inquiry-batch" && method === "POST") {
     const items = Array.isArray(body.items) ? body.items.slice(0, 40) : [];
     if (items.length === 0) return { status: 400, body: { error: "Daftar nomor pelanggan kosong." } };
-    const directoryPromise = nameDirectory(env, actorId);
-    const results = await mapPool(items, 4, async (item) => {
+    const directoryPromise = nameDirectory(env, actorId).catch(() => ({ sales: [], groups: [] }) as Awaited<ReturnType<typeof nameDirectory>>);
+    let pace = Promise.resolve();
+    let paced = false;
+    const results = await mapPool(items, 2, async (item) => {
+      const ticket = pace.then(async () => {
+        if (paced) await new Promise((resolve) => setTimeout(resolve, 400));
+        paced = true;
+      });
+      pace = ticket.then(() => undefined, () => undefined);
+      await ticket;
       const record = item && typeof item === "object" ? item as Record<string, unknown> : {};
       const key = clean(record.key);
-      const menu = menuForCollective(clean(record.category), clean(record.product));
       const customerNumber = clean(record.customerNumber);
+      const menu = menuForCollective(clean(record.category), clean(record.product));
       if (!menu) return { key, customerNumber, statusText: "failed", message: collectiveMiss(clean(record.category), clean(record.product)) };
-      const result = await inquireBill("h2h", { category: menu.category, product: menu.product, customerNumber, adminFee: Number(record.adminFee) || 0 });
-      const directory = await directoryPromise;
-      const providerName = result.bill?.customerName || "";
-      const bill = result.bill && !sentCustomerName(providerName) ? withRememberedName(result.bill, customerNumber, directory) : result.bill;
-      if (result.bill) noteInquiryName(customerNumber, providerName, bill?.customerName || "");
-      return {
-        key,
-        customerNumber,
-        category: menu.category,
-        product: menu.product,
-        statusText: result.status,
-        message: result.message || "",
-        bill,
-        providerRef: result.providerRef,
-        buyerSkuCode: result.buyerSkuCode,
-      };
+      try {
+        const result = await inquireBill("h2h", { category: menu.category, product: menu.product, customerNumber, adminFee: Number(record.adminFee) || 0, buyerSkuCode: clean(record.buyerSkuCode) });
+        const directory = await directoryPromise;
+        const providerName = result.bill?.customerName || "";
+        const bill = result.bill && !sentCustomerName(providerName) ? withRememberedName(result.bill, customerNumber, directory) : result.bill;
+        if (result.bill) noteInquiryName(customerNumber, providerName, bill?.customerName || "");
+        return {
+          key,
+          customerNumber,
+          category: menu.category,
+          product: menu.product,
+          statusText: result.status,
+          message: result.message || "",
+          bill,
+          providerRef: result.providerRef,
+          buyerSkuCode: result.buyerSkuCode,
+        };
+      } catch {
+        return { key, customerNumber, category: menu.category, product: menu.product, statusText: "failed", message: "Cek tagihan untuk ID ini terputus. ID lain tetap dilanjutkan." };
+      }
     });
     return { status: 200, body: { results } };
   }
@@ -621,7 +673,11 @@ async function mapPool<T, R>(items: T[], limit: number, worker: (item: T) => Pro
     while (cursor < items.length) {
       const index = cursor;
       cursor += 1;
-      results[index] = await worker(items[index]);
+      try {
+        results[index] = await worker(items[index]);
+      } catch {
+        results[index] = undefined as R;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => run()));
@@ -790,7 +846,8 @@ async function markSaleSuccess(env: LedgerEnv, id: string) {
 }
 
 async function confirmRecorded(env: LedgerEnv, actorId: string, sale: Parameters<typeof recordLoketSale>[2], outcome: "pending" | "success" | "failed") {
-  const payload = { ...sale, outcome };
+  const priced = saleEconomics(sale);
+  const payload = { ...sale, ...priced, outcome };
   let settled = await recordLoketSale(env, actorId, payload);
   let recorded = settled.sale?.status || "";
   if (outcome === "success" && recorded !== "success") {

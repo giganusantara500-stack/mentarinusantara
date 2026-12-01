@@ -168,11 +168,38 @@ function monthOf(period: string) {
   return parts.join(", ") || period;
 }
 
-function shortPeriod(period: string) {
+const SHORT_MONTHS = ["JAN", "FEB", "MAR", "APR", "MEI", "JUN", "JUL", "AGU", "SEP", "OKT", "NOV", "DES"];
+const MONTH_INDEX: Record<string, number> = {
+  januari: 0, februari: 1, maret: 2, april: 3, mei: 4, juni: 5,
+  juli: 6, agustus: 7, september: 8, oktober: 9, november: 10, desember: 11,
+};
+
+function compactPeriod(period: string) {
   const full = monthOf(period);
   if (!full || full === "Memuat" || full === "-" || full === "Tagihan") return full;
-  const month = full.match(/[A-Za-zÀ-ÿ]+/)?.[0] || full;
-  return month.slice(0, 10);
+  const found: string[] = [];
+  const push = (label: string) => { if (label && !found.includes(label)) found.push(label); };
+  for (const match of full.matchAll(/(januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)\s+(20\d{2})/gi)) {
+    const index = MONTH_INDEX[match[1].toLowerCase()];
+    if (index != null) push(`${SHORT_MONTHS[index]}${match[2].slice(2)}`);
+  }
+  if (found.length === 0) {
+    for (const match of full.matchAll(/(20\d{2})(0[1-9]|1[0-2])/g)) push(`${SHORT_MONTHS[Number(match[2]) - 1]}${match[1].slice(2)}`);
+  }
+  if (found.length > 0) return found.join(", ");
+  return full.length > 14 ? full.slice(0, 14) : full;
+}
+
+function inquiryNote(statusText: string, message: string) {
+  const text = message.replace(/\s+/g, " ").trim();
+  const unavailable = /belum tersedia/i.test(text);
+  if (!unavailable && (statusText === "paid" || paidNotice(text))) {
+    return { status: "LUNAS" as const, note: paidNotice(text) || text || "[0088] TAGIHAN SUDAH TERBAYAR" };
+  }
+  if (statusText === "found") return { status: "BL LNS" as const, note: "" };
+  if (unavailable || statusText === "not_found") return { status: "LAINNYA" as const, note: "Tagihan belum tersedia" };
+  const detail = text || (statusText === "unavailable" ? "Biller tidak menjawab untuk ID ini." : "Jawaban untuk ID ini tidak kembali.");
+  return { status: "LAINNYA" as const, note: (/^gagal\b/i.test(detail) ? detail : `Gagal: ${detail}`).slice(0, 180) };
 }
 
 function billStatusLabel(row: GroupBill) {
@@ -693,7 +720,7 @@ export function LoketKolektifPage() {
   useEffect(() => {
     if (!active || !pendingKey) return;
     const groupId = active.id;
-    const slice = bills.filter((row) => row.period === "Memuat").slice(0, 40);
+    const slice = bills.filter((row) => row.period === "Memuat").slice(0, 8);
     let cancel = false;
     tell(`Mengecek ${slice.length} ID pelanggan ke server...`, "ok");
     void (async () => {
@@ -706,7 +733,7 @@ export function LoketKolektifPage() {
             const menu = resolveCollectiveProduct(row.product || "", row.product || "") || resolveCollectiveProduct(canonicalCategory(row.product), row.product || "");
             return { key: memberKey(row), category: menu?.category || canonicalCategory(row.product), product: menu?.product || row.product || "", customerNumber: row.number, adminFee: adminForProduct(menu?.category || row.product || "", menu?.product || row.product || "", plnAdmin) };
           }) }),
-        }, 90_000);
+        }, 75_000);
       } catch {
         if (!cancel) {
           tell("Cek tagihan kolektif tidak terhubung ke server. Saldo tidak berubah.");
@@ -744,10 +771,13 @@ export function LoketKolektifPage() {
         const providerRef = String(hit?.providerRef || "");
         const total = Number(quote.total) || 0;
         const incomingNote = String(hit?.message || "");
-        const paid = statusText === "paid" ? (paidNotice(incomingNote) || "[0088] TAGIHAN SUDAH TERBAYAR") : paidNotice(incomingNote);
-        let status = paid ? "LUNAS" as const : statusText === "found" ? "BL LNS" as const : "LAINNYA" as const;
-        if (status === "BL LNS" && total < 1000) status = "LAINNYA";
-        const note = paid || incomingNote || (statusText === "not_found" ? "Tidak ada tagihan." : status === "LAINNYA" ? "Jawaban untuk ID ini tidak kembali." : "");
+        const decided = hit ? inquiryNote(statusText, incomingNote) : { status: "LAINNYA" as const, note: "Jawaban untuk ID ini tidak kembali." };
+        let status = decided.status;
+        let note = decided.note;
+        if (status === "BL LNS" && total < 1000) {
+          status = "LAINNYA";
+          note = note || incomingNote || "Tagihan belum tersedia";
+        }
         return {
           number: member.number,
           name: preferShownName(inquired, member.name),
@@ -933,6 +963,10 @@ export function LoketKolektifPage() {
         const ref = row.providerRef && /^[A-Za-z0-9._:-]{6,80}$/.test(row.providerRef)
           ? row.providerRef
           : `kolektif${active.id.replace(/-/g, "").slice(0, 16)}${row.number.replace(/\W/g, "").slice(-12)}`.slice(0, 80);
+        const admin = row.adminFee || 0;
+        const denda = row.denda || 0;
+        const tagihan = row.tagihan && row.tagihan > 0 ? row.tagihan : Math.max(0, row.total - admin - denda);
+        const total = tagihan + denda + admin;
         let response: Response | null = null;
         try {
           response = await apiFetch("/api/loket-sales", {
@@ -947,10 +981,10 @@ export function LoketKolektifPage() {
               product: row.menuProduct || row.product || canonicalCategory(row.product),
               customerNumber: row.number,
               customerName: storedName(row.name),
-              amount: row.total,
-              tagihan: row.tagihan || row.total,
-              denda: row.denda || 0,
-              adminFee: row.adminFee || 0,
+              amount: total,
+              tagihan,
+              denda,
+              adminFee: admin,
               providerCost: row.providerCost || 0,
               period: row.period,
               loketName,
@@ -996,9 +1030,9 @@ export function LoketKolektifPage() {
           ?? (numbered.length === 1 && !(numbered[0].product || "").trim() ? numbered[0] : undefined);
         if (target) {
           target.status = "LUNAS";
-          target.total = row.total;
-          target.adminFee = row.adminFee || 0;
-          target.tagihan = row.tagihan || target.tagihan || 0;
+          target.total = total;
+          target.adminFee = admin;
+          target.tagihan = tagihan || target.tagihan || 0;
           target.note = "";
           if (!(target.product || "").trim()) target.product = row.product || "";
         }
@@ -1007,15 +1041,15 @@ export function LoketKolektifPage() {
           name: storedName(sale?.customerName || row.name) || shownCustomer(row.name),
           product: sale?.product || row.menuProduct || row.product || "",
           period: sale?.period || row.period,
-          tagihan: Number(sale?.tagihan) || row.tagihan || row.total,
-          admin: Number(sale?.adminFee) || row.adminFee || 0,
-          total: Number(sale?.amount) || row.total,
+          tagihan: Number(sale?.tagihan) || tagihan,
+          admin: Number(sale?.adminFee) || admin,
+          total: Number(sale?.amount) || total,
           sn: sale?.sn || "",
           ref: sale?.clientRef || ref,
           at: formatWaktu(sale?.createdAt || new Date().toISOString()),
         });
         paidCount += 1;
-        paidTotal += row.total;
+        paidTotal += total;
       }
       if (paidCount > 0) {
         const updated = groupsRef.current.map((group) => group.id === active.id ? { ...group, bills: next.map((bill) => ({ ...bill })) } : group);
@@ -1309,20 +1343,21 @@ export function LoketKolektifPage() {
               <col className="w-[7.25rem]" />
               <col />
               <col className="w-[7.5rem]" />
-              <col className="w-[4.75rem]" />
-              <col className="w-[5.25rem]" />
+              <col className="w-[6.5rem]" />
+              <col className="w-[6.5rem]" />
+              <col className="w-[5.75rem]" />
+              <col className="w-[7.5rem]" />
               <col className="w-[11rem]" />
-              <col className="w-[13.25rem]" />
               <col className="w-16" />
             </colgroup>
             <thead className="sticky top-0 z-10 bg-slate-100 text-slate-500">
               <tr>
                 <th className="px-1 py-1"><input type="checkbox" checked={visible.length > 0 && visible.every((row) => picked.includes(memberKey(row)))} onChange={(event) => setPicked(event.target.checked ? visible.map((row) => memberKey(row)) : [])} /></th>
-                {["No", "ID Pelanggan", "Nama Pelanggan", "Produk", "Periode", "Admin Bank", "Total Bayar", "Status", ""].map((head) => <th key={head || "aksi"} className={`whitespace-nowrap px-1 py-1 font-semibold ${head === "Admin Bank" || head === "Total Bayar" ? "text-right" : ""}`}>{head}</th>)}
+                {["No", "ID Pelanggan", "Nama Pelanggan", "Produk", "Periode", "Tagihan", "Admin Bank", "Total Bayar", "Status", ""].map((head) => <th key={head || "aksi"} className={`whitespace-nowrap px-1 py-1 font-semibold ${head === "Tagihan" || head === "Admin Bank" || head === "Total Bayar" ? "text-right" : ""}`}>{head}</th>)}
               </tr>
             </thead>
             <tbody>
-              {visible.length === 0 && active && <tr><td colSpan={10} className="px-2 py-4 text-center text-slate-500">{bills.length === 0 ? (productFilter === "semua" ? "Belum ada pelanggan pada kolektor ini." : `Belum ada data pelanggan ${productFilter} untuk kolektor ini.`) : "Tidak ada pelanggan pada filter ini."}</td></tr>}
+              {visible.length === 0 && active && <tr><td colSpan={11} className="px-2 py-4 text-center text-slate-500">{bills.length === 0 ? (productFilter === "semua" ? "Belum ada pelanggan pada kolektor ini." : `Belum ada data pelanggan ${productFilter} untuk kolektor ini.`) : "Tidak ada pelanggan pada filter ini."}</td></tr>}
               {visible.map((row, index) => (
                 <tr key={memberKey(row)} className="border-t border-slate-100 text-slate-700">
                   <td className="px-1 py-0.5"><input type="checkbox" checked={picked.includes(memberKey(row))} onChange={(event) => setPicked((rows) => event.target.checked ? [...rows, memberKey(row)] : rows.filter((item) => item !== memberKey(row)))} /></td>
@@ -1330,7 +1365,8 @@ export function LoketKolektifPage() {
                   <td className="truncate px-1 py-0.5 font-mono" title={row.number}>{row.number}</td>
                   <td className="truncate px-1 py-0.5" title={shownCustomer(row.name)}>{shownCustomer(row.name)}</td>
                   <td className="min-w-[7.5rem] whitespace-nowrap px-1 py-0.5" title={row.menuProduct || row.product || ""}>{row.menuProduct || row.product || canonicalCategory(row.product)}</td>
-                  <td className="whitespace-nowrap px-1 py-0.5" title={monthOf(row.period)}>{shortPeriod(row.period)}</td>
+                  <td className="whitespace-nowrap px-1 py-0.5" title={monthOf(row.period)}>{compactPeriod(row.period)}</td>
+                  <td className="whitespace-nowrap px-1 py-0.5 text-right tabular-nums">{row.period === "Memuat" ? "—" : formatRupiah(row.tagihan || 0)}</td>
                   <td className="whitespace-nowrap px-1 py-0.5 text-right tabular-nums">{row.period === "Memuat" ? "—" : formatRupiah(row.adminFee || 0)}</td>
                   <td className="min-w-[11rem] whitespace-nowrap px-1 py-0.5 text-right font-semibold tabular-nums">{formatRupiah(row.total)}</td>
                   <td className="whitespace-nowrap px-1 py-0.5" title={billStatusLabel(row)}>{billStatusLabel(row)}</td>

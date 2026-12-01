@@ -100,7 +100,7 @@ async function routeApi(input: {
     if (ops) return ops;
   }
   if (!caller) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
-  const deposit = await handleDepositRequest(method, pathname, body, caller, env, authorization);
+  const deposit = await handleDepositRequest(method, pathname, body, caller, env, authorization, input.search || "");
   if (!deposit) return { status: 404, body: { error: "Permintaan tidak dikenali." } };
   return deposit;
 }
