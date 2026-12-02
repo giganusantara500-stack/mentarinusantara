@@ -418,7 +418,21 @@ async function postDigi(path: string, body: Record<string, unknown>, timeoutMs =
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   });
-  const json = await response.json().catch(() => null);
+  const raw = await response.text();
+  let json: unknown = null;
+  if (raw.trim()) {
+    try {
+      json = JSON.parse(raw) as unknown;
+    } catch {
+      console.error(`[digiflazz] ${path} HTTP ${response.status} bukan JSON ${raw.replace(/\s+/g, " ").slice(0, 160)}`);
+      throw new Error(`DigiFlazz membalas bukan JSON (HTTP ${response.status}).`);
+    }
+  } else if (!response.ok) {
+    console.error(`[digiflazz] ${path} HTTP ${response.status} balasan kosong`);
+    throw new Error(`DigiFlazz membalas kosong (HTTP ${response.status}).`);
+  } else {
+    console.error(`[digiflazz] ${path} HTTP ${response.status} balasan kosong`);
+  }
   return payloadOf(json);
 }
 

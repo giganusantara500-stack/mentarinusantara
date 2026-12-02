@@ -105,6 +105,26 @@ async function routeApi(input: {
   return deposit;
 }
 
+export function sendJson(res: ServerResponse, status: number, body: unknown) {
+  let payload: string;
+  try {
+    payload = JSON.stringify(body ?? { error: "VPS tidak selesai membalas.", statusText: "failed" });
+  } catch (error) {
+    console.error(`[api] JSON gagal disusun ${error instanceof Error ? error.message : "gangguan"}`);
+    payload = JSON.stringify({ error: "VPS tidak selesai membalas. Coba lagi. Nominal tidak diubah.", statusText: "failed" });
+    status = 500;
+  }
+  if (!payload) payload = JSON.stringify({ error: "VPS membalas kosong. Nominal tidak diubah.", statusText: "failed" });
+  if (res.writableEnded) return;
+  if (!res.headersSent) {
+    res.statusCode = status;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Connection", "close");
+    res.setHeader("Content-Length", Buffer.byteLength(payload));
+  }
+  res.end(payload);
+}
+
 export async function handleNodeApi(req: IncomingMessage, res: ServerResponse, env: ApiEnv) {
   const url = new URL(req.url ?? "", "http://localhost");
   const chunks: Buffer[] = [];
@@ -115,10 +135,10 @@ export async function handleNodeApi(req: IncomingMessage, res: ServerResponse, e
   if (chunks.length > 0) {
     try {
       body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
-    } catch {
-      res.statusCode = 400;
-      res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ error: "Format data tidak valid." }));
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "bukan JSON";
+      console.error(`[api] permintaan bukan JSON ${url.pathname} ${detail.slice(0, 160)}`);
+      sendJson(res, 400, { error: "Format data tidak valid.", statusText: "failed", detail: detail.slice(0, 160) });
       return;
     }
   }
@@ -132,10 +152,5 @@ export async function handleNodeApi(req: IncomingMessage, res: ServerResponse, e
     body,
     env,
   });
-  const payload = JSON.stringify(result.body);
-  res.statusCode = result.status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Connection", "close");
-  res.setHeader("Content-Length", Buffer.byteLength(payload));
-  res.end(payload);
+  sendJson(res, result.status, result.body ?? { error: "VPS membalas kosong. Nominal tidak diubah.", statusText: "failed" });
 }

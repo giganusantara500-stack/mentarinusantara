@@ -142,12 +142,14 @@ function bodyIsJson(bytes: Uint8Array) {
   }
 }
 
-function incompleteAnswer(inquiry: boolean) {
+function incompleteAnswer(inquiry: boolean, reason: string) {
+  console.log(`[proxy] jawaban tidak utuh ${reason}`);
   return Response.json({
     error: inquiry
       ? "Jawaban VPS belum lengkap. Nominal tidak diubah."
       : "Jawaban VPS terputus. Ulangi permintaan.",
     statusText: "failed",
+    detail: reason.slice(0, 160),
   }, { status: 504 });
 }
 
@@ -163,12 +165,12 @@ function parseHttpResponse(raw: Uint8Array, inquiry = false): Response {
   const splitAt = headerEnd(message);
   if (splitAt < 0) {
     if (bodyIsJson(message)) return new Response(message, { status: 200, headers: { "content-type": "application/json; charset=utf-8" } });
-    return incompleteAnswer(inquiry);
+    return incompleteAnswer(inquiry, `tanpa header HTTP, ${message.byteLength} byte`);
   }
   const head = new TextDecoder().decode(message.subarray(0, splitAt));
   const lines = head.split("\r\n");
   const match = /^HTTP\/1\.[01] (\d{3})(?: (.*))?$/.exec(lines[0] ?? "");
-  if (!match) return incompleteAnswer(inquiry);
+  if (!match) return incompleteAnswer(inquiry, `status tidak dikenali, ${message.byteLength} byte`);
   const status = Number(match[1]);
   const statusText = match[2] ?? "";
   const headers = new Headers();
@@ -196,7 +198,10 @@ function parseHttpResponse(raw: Uint8Array, inquiry = false): Response {
   let body = message.subarray(splitAt + 4);
   if (chunked) body = decodeChunks(body);
   else if (contentLength !== null && body.byteLength >= contentLength) body = body.subarray(0, contentLength);
-  if (!framed.complete && status !== 204 && status !== 304 && !bodyIsJson(body)) return incompleteAnswer(inquiry);
+  if (!framed.complete && status !== 204 && status !== 304 && !bodyIsJson(body)) {
+    const expected = framed.contentLength == null ? "tanpa panjang" : `panjang ${framed.contentLength}`;
+    return incompleteAnswer(inquiry, `badan ${body.byteLength} byte, ${expected}, HTTP ${status}`);
+  }
   if (status === 204 || status === 304) return new Response(null, { status, statusText, headers });
   headers.set("content-length", String(body.byteLength));
   return new Response(body, { status, statusText, headers });
@@ -220,29 +225,37 @@ async function proxyApi(request: Request): Promise<Response> {
     const writer = socket.writable.getWriter();
     await writer.write(encodeRequest(method, path, request, body));
     const waitMs = method === "POST" && (incoming.pathname === "/api/loket-sales" || incoming.pathname === "/api/biller/status" || incoming.pathname === "/api/biller/sync") ? 100_000 : 180_000;
+    const inquiry = incoming.pathname === "/api/biller/inquiry" || incoming.pathname === "/api/biller/inquiry-batch";
     const raw = await Promise.race([
       pending,
       new Promise<Uint8Array>((_resolve, reject) => {
         setTimeout(() => reject(new Error("timeout")), waitMs);
       }),
     ]);
-    await writer.close();
-    return parseHttpResponse(raw, incoming.pathname === "/api/biller/inquiry" || incoming.pathname === "/api/biller/inquiry-batch");
+    try {
+      await writer.close();
+    } catch (error) {
+      console.log(`[proxy] soket sudah tertutup ${incoming.pathname} ${error instanceof Error ? error.message : "tutup"}`);
+    }
+    return parseHttpResponse(raw, inquiry);
   } catch (error) {
     const timedOut = error instanceof Error && error.message === "timeout";
+    const inquiry = incoming.pathname === "/api/biller/inquiry" || incoming.pathname === "/api/biller/inquiry-batch";
+    const detail = error instanceof Error ? error.message : "gangguan";
+    console.log(`[proxy] ${timedOut ? "waktu habis" : "sambungan putus"} ${incoming.pathname} ${detail}`);
     if (timedOut) {
-      const inquiry = incoming.pathname === "/api/biller/inquiry" || incoming.pathname === "/api/biller/inquiry-batch";
       return Response.json({
         error: inquiry
           ? "Cek tagihan belum mendapat jawaban dari VPS. Nominal tidak diubah menjadi Rp0."
           : "Pembayaran belum mendapat jawaban tepat waktu. Cek status sebelum mengulang. Saldo hanya terpotong bila status Sukses.",
         statusText: inquiry ? "failed" : "pending",
+        detail: detail.slice(0, 160),
       }, { status: 504 });
     }
-    const inquiry = incoming.pathname === "/api/biller/inquiry" || incoming.pathname === "/api/biller/inquiry-batch";
     return Response.json({
       error: inquiry ? "Jawaban VPS belum lengkap. Nominal tidak diubah." : "Jawaban VPS terputus. Ulangi permintaan.",
       statusText: "failed",
+      detail: detail.slice(0, 160),
     }, { status: 504 });
   }
 }

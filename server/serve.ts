@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
-import { apiEnvFrom, handleNodeApi } from "./handleApi";
+import { apiEnvFrom, handleNodeApi, sendJson } from "./handleApi";
 
 function loadDotEnv(file = ".env") {
   try {
@@ -28,32 +28,33 @@ const origin = process.env.API_CORS_ORIGIN || "*";
 const env = apiEnvFrom(process.env);
 
 const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
+  req.socket?.setKeepAlive(true, 10_000);
+  req.socket?.setTimeout(0);
   res.setHeader("Access-Control-Allow-Origin", origin);
   res.setHeader("Access-Control-Allow-Headers", "authorization, content-type, x-callback-secret");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Vary", "Origin");
   if (req.method === "OPTIONS") {
     res.statusCode = 204;
+    res.setHeader("Content-Length", "0");
+    res.setHeader("Connection", "close");
     res.end();
     return;
   }
   try {
     await handleNodeApi(req, res, env);
   } catch (error) {
-    console.error("[api]", error instanceof Error ? error.message : error);
+    const detail = error instanceof Error ? error.message : "gangguan";
+    console.error(`[api] ${req.url || "/"} ${detail}`);
     if (res.writableEnded) return;
-    if (res.headersSent) {
-      res.end();
-      return;
-    }
-    const payload = JSON.stringify({ error: "VPS tidak selesai membalas. Coba lagi. Nominal tidak diubah.", statusText: "failed" });
-    res.statusCode = 500;
-    res.setHeader("Content-Type", "application/json; charset=utf-8");
-    res.setHeader("Connection", "close");
-    res.setHeader("Content-Length", Buffer.byteLength(payload));
-    res.end(payload);
+    sendJson(res, 500, { error: "VPS tidak selesai membalas. Coba lagi. Nominal tidak diubah.", statusText: "failed", detail: detail.slice(0, 160) });
   }
 });
+
+server.requestTimeout = 0;
+server.headersTimeout = 65_000;
+server.timeout = 0;
+server.keepAliveTimeout = 5_000;
 
 server.listen(port, host, () => {
   console.log(`API Mentari berjalan di http://${host}:${port}`);

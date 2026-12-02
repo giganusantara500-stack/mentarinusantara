@@ -352,8 +352,12 @@ const h2hProvider: BillerProvider = {
       if (quote.outcome === "not_found") return { ...finish("not_found", quote.message || "Tidak ada tagihan."), providerRef: quote.refId, buyerSkuCode: quote.sku || sku };
       if (quote.outcome === "failed") return finish("unavailable", quote.message || "DigiFlazz menolak pengecekan.");
       return finish("unavailable", quote.message || "Harga DigiFlazz belum tersedia untuk kode produk ini.");
-    } catch {
-      return { status: "unavailable", message: "DigiFlazz tidak dapat dihubungi dari VPS. Saldo tidak berubah." };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "gangguan";
+      console.error(`[inquiry] provider gagal ${detail.replace(/\s+/g, " ").slice(0, 180)}`);
+      const timedOut = /timeout|aborted|abort/i.test(detail);
+      const provider = detail.startsWith("DigiFlazz") ? `${detail} Nominal tidak diubah.` : "";
+      return { status: "unavailable", message: timedOut ? "DigiFlazz belum menjawab tepat waktu. Nominal tidak diubah." : provider || "DigiFlazz tidak dapat dihubungi dari VPS. Saldo tidak berubah." };
     } finally {
       if (held) freeInquirySlot();
     }
@@ -599,8 +603,10 @@ export async function handleBillerRequest(method: string, pathname: string, body
       if (result.status === "paid") return { status: 200, body: { mode, statusText: "paid", message: result.message, bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode } };
       if (result.status !== "found") return { status: result.status === "not_found" ? 404 : 409, body: { error: result.message, mode, statusText: result.status } };
       return { status: 200, body: { mode, statusText: "found", bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode } };
-    } catch {
-      return { status: 504, body: { error: "Cek tagihan di VPS terputus sebelum jawaban lengkap. Nominal tidak diubah menjadi Rp0.", statusText: "failed" } };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "gangguan";
+      console.error(`[inquiry] ${category} ${product} id···${customerNumber.slice(-4)} ${detail.replace(/\s+/g, " ").slice(0, 180)}`);
+      return { status: 504, body: { error: "Cek tagihan di VPS terputus sebelum jawaban lengkap. Nominal tidak diubah menjadi Rp0.", statusText: "failed", detail: detail.slice(0, 160) } };
     }
   }
   if (pathname === "/api/biller/inquiry-batch" && method === "POST") {
