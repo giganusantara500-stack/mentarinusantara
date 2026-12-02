@@ -124,8 +124,7 @@ export function FeeAuditPage() {
     ["Transaksi sukses", String(totals.count)],
     ["Nominal", formatRupiah(totals.nominal)],
     ["Modal", formatRupiah(totals.modal)],
-    ["Fee H2H", formatRupiah(totals.h2hFee)],
-    ["Fee Mentari", formatRupiah(totals.mentariFee)],
+    ["Selisih admin", formatRupiah(totals.mentariFee)],
     ["Harga jual", formatRupiah(totals.amount)],
   ];
 
@@ -133,9 +132,9 @@ export function FeeAuditPage() {
     <PageContainer>
       <PageHeader
         title="Audit Fee"
-        description="Rincian bulanan khusus Super Admin: nominal, modal, fee penyedia H2H, dan fee internal Mentari."
+        description="Rincian bulanan khusus Super Admin. Selisih admin adalah angka yang masuk ke Saldo Utama."
       />
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
+      <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {cards.map(([label, value]) => (
           <Card key={label} className="p-4">
             <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</div>
@@ -180,13 +179,13 @@ export function FeeAuditPage() {
           <table className="w-full min-w-[1080px] text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
               <tr>
-                {["Waktu", "Loket", "Produk", "ID", "Status", "Token/SN", "Nominal", "Modal", "Fee H2H", "Fee Mentari", "Harga jual"].map((head) => (
+                {["Waktu", "Loket", "Produk", "ID", "Status", "Token/SN", "Nominal", "Modal", "Selisih admin", "Harga jual"].map((head) => (
                   <th key={head} className="px-2.5 py-2 whitespace-nowrap">{head}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {rows.length === 0 && <tr><td colSpan={11} className="px-4 py-8 text-center text-slate-500">Tidak ada transaksi pada filter ini.</td></tr>}
+              {rows.length === 0 && <tr><td colSpan={10} className="px-4 py-8 text-center text-slate-500">Tidak ada transaksi pada filter ini.</td></tr>}
               {rows.map((row) => (
                 <tr key={row.id} className="border-t border-slate-100">
                   <td className="px-2.5 py-2 whitespace-nowrap">{formatWaktu(row.at)}</td>
@@ -197,7 +196,6 @@ export function FeeAuditPage() {
                   <td className="px-2.5 py-2 font-mono text-[11px] break-all">{row.sn || "—"}</td>
                   <td className="px-2.5 py-2 whitespace-nowrap">{formatRupiah(row.nominal)}</td>
                   <td className="px-2.5 py-2 whitespace-nowrap">{formatRupiah(row.modal)}</td>
-                  <td className="px-2.5 py-2 whitespace-nowrap">{formatRupiah(row.h2hFee)}</td>
                   <td className="px-2.5 py-2 whitespace-nowrap font-semibold text-emerald-700">{formatRupiah(row.mentariFee)}</td>
                   <td className="px-2.5 py-2 whitespace-nowrap font-semibold">{formatRupiah(row.amount)}</td>
                 </tr>

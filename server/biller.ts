@@ -31,6 +31,7 @@ interface InquiryInput {
   buyerSkuCode?: string;
   kind?: string;
   refId?: string;
+  priority?: boolean;
 }
 
 interface PayInput extends InquiryInput {
@@ -317,10 +318,15 @@ const h2hProvider: BillerProvider = {
     const customerNumber = inquiryCustomer(input.category, input.product, input.customerNumber);
     if (customerNumber.length < 4) return { status: "not_found", message: "Nomor pelanggan terlalu pendek." };
     const refId = clean(input.refId) || newRefId();
-    const slot = await takeInquirySlot();
-    if (!slot) return { status: "unavailable", message: "Antrean cek tagihan di VPS sedang penuh. ID ini belum dicek dan nominal tidak diubah." };
+    const queued = input.priority !== true;
+    let held = false;
+    if (queued) {
+      const slot = await takeInquirySlot();
+      if (!slot) return { status: "unavailable", message: "Antrean cek tagihan di VPS sedang penuh. ID ini belum dicek dan nominal tidak diubah." };
+      held = true;
+    }
     try {
-      await paceInquiry();
+      if (queued) await paceInquiry();
       const ask = () => inquireDigiflazz({
         kind,
         sku,
@@ -349,7 +355,7 @@ const h2hProvider: BillerProvider = {
     } catch {
       return { status: "unavailable", message: "DigiFlazz tidak dapat dihubungi dari VPS. Saldo tidak berubah." };
     } finally {
-      freeInquirySlot();
+      if (held) freeInquirySlot();
     }
   },
   async submit(input) {
@@ -411,7 +417,7 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
   const refId = clean(input.providerRef) || input.clientRef;
   const inquiry = input.providerRef
     ? { status: "found" as const, message: "", providerRef: refId, bill: { customerName: input.customerName || "", period: input.period || "", amount: Number(input.tagihan) || Number(input.amount) || 0, denda: Number(input.denda) || 0, adminFee: input.adminFee, collfee: Number(input.collfee) || 0, total: Number(input.amount) || 0, providerCost: Number(input.providerCost) || 0 } }
-    : await h2hProvider.inquire({ ...input, refId });
+    : await h2hProvider.inquire({ ...input, refId, priority: true });
   if (inquiry.status !== "found" || !inquiry.bill || inquiry.bill.total < 1000) {
     const balance = await walletBalance(env, actorId);
     return { error: inquiry.message || "Tagihan tidak dapat dicek.", status: inquiry.status === "not_found" ? 404 : 409, balance, paymentStatus: "failed" as PaymentStatus, mode };

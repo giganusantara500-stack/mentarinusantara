@@ -5,21 +5,25 @@ import { formatRupiah } from "@/lib/format";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 
+interface ProviderBalance {
+  name: string;
+  balance: number | null;
+  error?: string;
+}
+
 interface Reconcile {
   loket: number;
   submitra: number;
   mitra: number;
   utama: number;
-  fee: number;
   users: number;
   network: number;
   outstanding: number;
   outstandingCount: number;
   outstandingReady: boolean;
   h2h: number | null;
-  h2hName: string;
   h2hError: string;
-  cover: number | null;
+  providers?: ProviderBalance[];
   gap: number | null;
   safety: "aman" | "topup" | "unknown";
 }
@@ -75,40 +79,50 @@ export function NetworkReconcileCard() {
       />
       <div className="space-y-4 p-4">
         {error && <p className="text-sm text-rose-600">{error}</p>}
-        <div>
-          <div className="text-xs text-slate-500">Total saldo seluruh jaringan</div>
-          <div className="text-2xl font-black text-slate-950">{data ? formatRupiah(data.network) : "—"}</div>
-          <p className="mt-1 text-xs text-slate-500">Loket + Sub Mitra + Mitra + Saldo Utama + fee internal.</p>
+        <div className="grid gap-3 lg:grid-cols-3">
+          <div className="rounded-xl border border-slate-200 px-3 py-3">
+            <div className="text-xs text-slate-500">Total Saldo Beredar di Jaringan</div>
+            <div className="text-2xl font-black text-slate-950">{data ? formatRupiah(data.network) : "—"}</div>
+            <p className="mt-1 text-xs text-slate-500">Loket + Sub Mitra + Mitra.</p>
+          </div>
+          <div className="rounded-xl border border-slate-200 px-3 py-3">
+            <div className="text-xs text-slate-500">Saldo Utama Super Admin</div>
+            <div className="text-2xl font-black text-slate-950">{data ? formatRupiah(data.utama) : "—"}</div>
+            <p className="mt-1 text-xs text-slate-500">Akumulasi fee / selisih admin. Mutasinya ada di riwayat Saldo Utama.</p>
+          </div>
+          <div className="rounded-xl border border-slate-200 px-3 py-3">
+            <div className="text-xs text-slate-500">Total Saldo Penyedia H2H</div>
+            <div className="text-2xl font-black text-slate-950">{money(data?.h2h ?? null)}</div>
+            <p className="mt-1 text-xs text-slate-500">{data?.h2hError || "Siap ditambah bila ada penyedia lain."}</p>
+          </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Metric label="Saldo Loket" value={data ? formatRupiah(data.loket) : "—"} />
           <Metric label="Saldo Sub Mitra" value={data ? formatRupiah(data.submitra) : "—"} />
           <Metric label="Saldo Mitra" value={data ? formatRupiah(data.mitra) : "—"} />
-          <Metric label="Saldo Utama" value={data ? formatRupiah(data.utama) : "—"} />
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <Metric label="Fee internal" value={data ? formatRupiah(data.fee) : "—"} />
           <Metric
             label="Outstanding aktif"
             value={data ? (data.outstandingReady ? formatRupiah(data.outstanding) : "Belum terbaca") : "—"}
             hint={data?.outstandingReady ? `${data.outstandingCount} transaksi pending dalam 15 menit terakhir` : "Transaksi pending belum terbaca"}
           />
-          <Metric
-            label={`Saldo H2H ${data?.h2hName || "DigiFlazz"}`}
-            value={money(data?.h2h ?? null)}
-            hint={data?.h2hError || "H2H lain belum terhubung."}
-          />
         </div>
+        {data?.providers && data.providers.length > 0 && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {data.providers.map((provider) => (
+              <Metric key={provider.name} label={`Penyedia ${provider.name}`} value={money(provider.balance)} hint={provider.error || "Saldo yang siap dipakai untuk pembayaran."} />
+            ))}
+          </div>
+        )}
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-semibold text-slate-800">Posisi keamanan</div>
+            <div className="text-sm font-semibold text-slate-800">Posisi rekonsiliasi</div>
             <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${safetyTone}`}>{safetyLabel}</span>
           </div>
           <p className="mt-2 text-sm leading-6 text-slate-700">
-            Saldo H2H + Saldo Utama {money(data?.cover ?? null)}. Saldo beredar di user {data ? formatRupiah(data.users) : "—"}. Selisih {money(data?.gap ?? null)}.
+            Saldo penyedia H2H {money(data?.h2h ?? null)}. Saldo beredar {data ? formatRupiah(data.users) : "—"}. Selisih {money(data?.gap ?? null)}.
           </p>
           <p className="mt-1 text-xs leading-5 text-slate-500">
-            Status Perlu Top-up H2H muncul bila saldo DigiFlazz lebih kecil dari saldo yang beredar di Loket, Sub Mitra, dan Mitra.
+            Selisih positif berarti saldo penyedia menutup saldo beredar. Angka negatif berarti perlu top-up penyedia sebesar selisih itu. Saldo Utama tidak dijumlahkan ke saldo beredar.
           </p>
         </div>
       </div>

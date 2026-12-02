@@ -189,67 +189,11 @@ function DistributeBalance({ ownerId, profiles, balance, mutations, onRefresh }:
   );
 }
 
-function balanceGapText(provider: number | null, pool: number, network: number, fee: number, used: number) {
-  const usedText = `Pemakaian H2H ${formatRupiah(used)} sudah mengurangi saldo DigiFlazz dan tidak ditarik lagi.`;
-  if (provider == null) return `Saldo DigiFlazz belum terbaca. ${usedText}`;
-  const gap = pool + network + fee - provider;
-  if (gap > 1000) return `Dompet jaringan ${formatRupiah(network)}. Mentari mencatat ${formatRupiah(gap)} di atas saldo DigiFlazz. Normalisasi saldo menurunkan kelebihan yang masih di Saldo Utama. Uang yang sudah di dompet loket tidak diambil kembali. ${usedText}`;
-  if (gap < -1000) return `Dompet jaringan ${formatRupiah(network)}. DigiFlazz lebih tinggi ${formatRupiah(-gap)}. Normalisasi saldo memasukkan selisih itu ke Saldo Utama satu kali. ${usedText}`;
-  return `Dompet jaringan ${formatRupiah(network)}. Saldo DigiFlazz selaras dengan Saldo Utama, dompet jaringan, dan fee internal. ${usedText}`;
-}
-
-interface NormalizationRow {
-  id: string;
-  at: string;
-  providerBalance: number;
-  pusatBefore: number;
-  pusatAfter: number;
-  direction: "credit" | "debit" | "none";
-  amount: number;
-  remaining: number;
-  note: string;
-}
-
-function normalizeConfirm(provider: number | null, pool: number) {
-  if (provider == null) return "";
-  const gap = Math.round(pool) - Math.round(provider);
-  if (Math.abs(gap) <= 1) return "";
-  if (gap > 0) return `Saldo Utama ${formatRupiah(pool)} akan menjadi ${formatRupiah(provider)} agar mengikuti DigiFlazz. Dompet loket tidak dikurangi. Lanjutkan?`;
-  return `Saldo Utama ${formatRupiah(pool)} akan naik menjadi ${formatRupiah(provider)} agar mengikuti DigiFlazz. Penambahan dicatat satu kali. Lanjutkan?`;
-}
-
-function rememberNormalizations(current: NormalizationRow[], incoming: NormalizationRow[]) {
-  return incoming.length > 0 ? incoming : current;
-}
-
 function depositCredit(ticket: Ticket) {
   const transfer = Number(ticket.transferAmount) || 0;
   const booked = Number(ticket.amount) || 0;
   if (ticket.status === "approved" || ticket.status === "reversed") return booked || transfer;
   return transfer || booked;
-}
-
-function NormalizationHistory({ rows }: { rows: NormalizationRow[] }) {
-  return (
-    <Card className="mb-4">
-      <CardHeader title="Riwayat normalisasi" subtitle="Penyesuaian Saldo Utama terhadap DigiFlazz. Angka yang sama tidak dicatat dua kali." />
-      {rows.length === 0 ? <p className="px-4 pb-4 text-sm text-slate-500">Belum ada normalisasi saldo.</p> : (
-        <div className="divide-y divide-slate-100">
-          {rows.map((row) => (
-            <div key={row.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-sm">
-              <div>
-                <div className="font-semibold text-slate-800">{row.note || "Normalisasi saldo"}</div>
-                <div className="text-xs text-slate-500">{row.at ? formatWaktu(row.at) : ""} · DigiFlazz {formatRupiah(row.providerBalance)} · Saldo Utama {formatRupiah(row.pusatBefore)} → {formatRupiah(row.pusatAfter)}{row.remaining > 0 ? ` · sisa di dompet ${formatRupiah(row.remaining)}` : ""}</div>
-              </div>
-              <div className={row.direction === "credit" ? "font-semibold text-emerald-700" : row.direction === "debit" ? "font-semibold text-rose-700" : "text-slate-500"}>
-                {row.amount > 0 ? `${row.direction === "credit" ? "+" : "−"}${formatRupiah(row.amount)}` : "Tanpa pindah"}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </Card>
-  );
 }
 
 export function ManageSetoranPage() {
@@ -258,7 +202,6 @@ export function ManageSetoranPage() {
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [mutations, setMutations] = useState<FundMutation[]>([]);
   const [status, setStatus] = useState("pending");
-  const [normalizeError, setNormalizeError] = useState("");
   const [bank, setBank] = useState("semua");
   const [date, setDate] = useState("");
   const [query, setQuery] = useState("");
@@ -270,12 +213,7 @@ export function ManageSetoranPage() {
   const [provider, setProvider] = useState<number | null>(null);
   const [providerError, setProviderError] = useState("");
   const [feeBalance, setFeeBalance] = useState(0);
-  const [networkBalance, setNetworkBalance] = useState(0);
-  const [providerUsed, setProviderUsed] = useState(0);
-  const [reconcileReady, setReconcileReady] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [aligning, setAligning] = useState(false);
-  const [normalizations, setNormalizations] = useState<NormalizationRow[]>([]);
   const [note, setNote] = useState("");
   const [detail, setDetail] = useState<Ticket | null>(null);
   const globalQueue = isSuperAdmin;
@@ -297,10 +235,6 @@ export function ManageSetoranPage() {
       setProvider(body.providerBalance == null ? null : Number(body.providerBalance));
       setProviderError(String(body.providerError || ""));
       setFeeBalance(Number(body.feeBalance) || 0);
-      setNetworkBalance(Number(body.networkBalance) || 0);
-      setProviderUsed(Number(body.providerUsed) || 0);
-      setReconcileReady(Boolean(body.reconcileReady));
-      setNormalizations((current) => rememberNormalizations(current, Array.isArray(body.normalizations) ? body.normalizations as NormalizationRow[] : []));
     }
   };
   const sync = async () => {
@@ -317,34 +251,7 @@ export function ManageSetoranPage() {
     setProvider(body.providerBalance == null ? null : Number(body.providerBalance));
     setProviderError("");
     setFeeBalance(Number(body.feeBalance) || 0);
-    setNetworkBalance(Number(body.networkBalance) || 0);
-    setProviderUsed(Number(body.providerUsed) || 0);
-    setReconcileReady(Boolean(body.reconcileReady));
     setNote(String(body.message || "Saldo Utama diperbarui dari DigiFlazz."));
-    await load();
-  };
-  const align = async () => {
-    if (aligning || syncing) return;
-    if (provider == null) { setNormalizeError("Saldo DigiFlazz belum terbaca. Muat ulang, lalu coba lagi."); return; }
-    const warning = normalizeConfirm(provider, pool);
-    if (!warning) { setNormalizeError(""); setNote("Saldo Utama sudah mengikuti DigiFlazz. Tidak ada selisih yang dipindahkan."); return; }
-    if (!window.confirm(warning)) return;
-    setAligning(true);
-    setNormalizeError("");
-    setNote("");
-    const response = await fetch("/api/wallet/normalize", { method: "POST", headers: await authHeader() });
-    const body = await response.json().catch(() => null);
-    setAligning(false);
-    if (!response.ok) { setNormalizeError(body?.error || "Normalisasi saldo gagal. Saldo Utama tidak diubah."); return; }
-    setPool(Number(body.balance) || 0);
-    setPoolReady(true);
-    setProvider(body.providerBalance == null ? null : Number(body.providerBalance));
-    setFeeBalance(Number(body.feeBalance) || 0);
-    setNetworkBalance(Number(body.networkBalance) || 0);
-    setProviderUsed(Number(body.providerUsed) || 0);
-    setReconcileReady(Boolean(body.reconcileReady));
-    setNormalizations((current) => rememberNormalizations(current, Array.isArray(body.normalizations) ? body.normalizations as NormalizationRow[] : []));
-    setNote(String(body.message || "Saldo Utama mengikuti DigiFlazz."));
     await load();
   };
   useEffect(() => {
@@ -396,7 +303,7 @@ export function ManageSetoranPage() {
 
   const accountName = (id: string) => {
     if (id === "__pusat__") return "Saldo Utama";
-    if (id === "__fee__") return "Fee internal Mentari";
+    if (id === "__fee__") return "Selisih admin (riwayat lama)";
     if (id === "__digiflazz__") return "Penanda DigiFlazz";
     const match = profiles.find((item) => item.id === id);
     return match?.full_name || match?.username || id.slice(0, 8);
@@ -419,28 +326,21 @@ export function ManageSetoranPage() {
     >
       <NetworkReconcileCard />
       <Card className="mb-4">
-        <CardHeader title="Saldo untuk menyetujui deposit" subtitle="Tarik saldo hanya memasukkan setoran baru. Normalisasi menyamakan Saldo Utama dengan DigiFlazz bila ada selisih, tanpa mengambil uang di dompet loket." />
+        <CardHeader title="Saldo untuk menyetujui deposit" subtitle="Tarik saldo hanya memasukkan setoran baru. Selisih admin transaksi tercatat sebagai mutasi Saldo Utama." />
         <div className="flex flex-wrap items-end gap-4 p-4">
           <div>
             <div className="text-xs text-slate-500">Saldo Utama</div>
             <div className="text-lg font-bold text-slate-900">{formatRupiah(pool)}</div>
+            <div className="text-xs text-slate-500">{feeBalance > 0 ? `Akumulasi fee / selisih admin. Sisa lama ${formatRupiah(feeBalance)} ikut pindah setelah migrasi database.` : "Akumulasi fee / selisih admin"}</div>
           </div>
           <div>
             <div className="text-xs text-slate-500">Saldo DigiFlazz</div>
             <div className="text-lg font-bold text-slate-900">{provider == null ? "Belum terbaca" : formatRupiah(provider)}</div>
             {providerError && <div className="text-xs text-rose-600">{providerError}</div>}
           </div>
-          <div>
-            <div className="text-xs text-slate-500">Fee internal Mentari</div>
-            <div className="text-lg font-bold text-slate-900">{formatRupiah(feeBalance)}</div>
-          </div>
-          <Button onClick={() => void sync()} disabled={syncing || aligning}>{syncing ? "Menarik..." : "Tarik saldo DigiFlazz"}</Button>
-          <Button variant="outline" onClick={() => void align()} disabled={syncing || aligning}>{aligning ? "Menormalkan..." : "Normalisasi saldo"}</Button>
+          <Button onClick={() => void sync()} disabled={syncing}>{syncing ? "Menarik..." : "Tarik saldo DigiFlazz"}</Button>
         </div>
-        <p className="px-4 pb-4 text-xs leading-5 text-slate-500">{reconcileReady ? balanceGapText(provider, pool, networkBalance, feeBalance, providerUsed) : "Angka rekonsiliasi lengkap muncul setelah migrasi saldo terbaru dijalankan. Sebelum itu, tarik saldo bisa menghitung ulang setoran yang sudah masuk."}</p>
       </Card>
-      <NormalizationHistory rows={normalizations} />
-      {normalizeError && <div className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{normalizeError}</div>}
       {decideError && <div className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{decideError}</div>}
       {error && <div className="mb-3 text-sm text-rose-600">{error}</div>}
       {note && <div className="mb-3 text-sm text-emerald-700">{note}</div>}
@@ -567,14 +467,9 @@ export function BalanceAllocationPage() {
   const [provider, setProvider] = useState<number | null>(null);
   const [providerError, setProviderError] = useState("");
   const [feeBalance, setFeeBalance] = useState(0);
-  const [networkBalance, setNetworkBalance] = useState(0);
-  const [providerUsed, setProviderUsed] = useState(0);
-  const [reconcileReady, setReconcileReady] = useState(false);
   const [loketId, setLoketId] = useState("");
   const [transferAmount, setTransferAmount] = useState("");
   const [syncing, setSyncing] = useState(false);
-  const [aligning, setAligning] = useState(false);
-  const [normalizations, setNormalizations] = useState<NormalizationRow[]>([]);
   const [sending, setSending] = useState(false);
   const sendLock = useRef(false);
   const transferKey = useRef("");
@@ -588,10 +483,6 @@ export function BalanceAllocationPage() {
     setProvider(body.providerBalance == null ? null : Number(body.providerBalance));
     setProviderError(String(body.providerError || ""));
     setFeeBalance(Number(body.feeBalance) || 0);
-    setNetworkBalance(Number(body.networkBalance) || 0);
-    setProviderUsed(Number(body.providerUsed) || 0);
-    setReconcileReady(Boolean(body.reconcileReady));
-    setNormalizations((current) => rememberNormalizations(current, Array.isArray(body.normalizations) ? body.normalizations as NormalizationRow[] : []));
   };
   useEffect(() => { void loadWallet(); }, []);
   const sync = async () => {
@@ -607,32 +498,7 @@ export function BalanceAllocationPage() {
     setProvider(body.providerBalance == null ? null : Number(body.providerBalance));
     setProviderError("");
     setFeeBalance(Number(body.feeBalance) || 0);
-    setNetworkBalance(Number(body.networkBalance) || 0);
-    setProviderUsed(Number(body.providerUsed) || 0);
-    setReconcileReady(Boolean(body.reconcileReady));
     setMessage(String(body.message || "Saldo Utama diperbarui dari DigiFlazz."));
-  };
-  const align = async () => {
-    if (aligning || syncing) return;
-    if (provider == null) { setError("Saldo DigiFlazz belum terbaca. Muat ulang, lalu coba lagi."); return; }
-    const warning = normalizeConfirm(provider, pool);
-    if (!warning) { setMessage("Saldo Utama sudah mengikuti DigiFlazz. Tidak ada selisih yang dipindahkan."); return; }
-    if (!window.confirm(warning)) return;
-    setAligning(true);
-    setError("");
-    setMessage("");
-    const response = await fetch("/api/wallet/normalize", { method: "POST", headers: await authHeader() });
-    const body = await response.json().catch(() => null);
-    setAligning(false);
-    if (!response.ok) { setError(body?.error || "Normalisasi saldo gagal. Saldo Utama tidak diubah."); return; }
-    setPool(Number(body.balance) || 0);
-    setProvider(body.providerBalance == null ? null : Number(body.providerBalance));
-    setFeeBalance(Number(body.feeBalance) || 0);
-    setNetworkBalance(Number(body.networkBalance) || 0);
-    setProviderUsed(Number(body.providerUsed) || 0);
-    setReconcileReady(Boolean(body.reconcileReady));
-    setNormalizations((current) => rememberNormalizations(current, Array.isArray(body.normalizations) ? body.normalizations as NormalizationRow[] : []));
-    setMessage(String(body.message || "Saldo Utama mengikuti DigiFlazz."));
   };
   const send = async () => {
     if (sendLock.current || sending) return;
@@ -682,27 +548,21 @@ export function BalanceAllocationPage() {
     <Shell title="Pembagian Saldo" description={`Saldo Utama ${formatRupiah(pool)} didistribusikan ke loket. Transfer memotong Saldo Utama dan menambah saldo loket dalam satu catatan.`}>
       <NetworkReconcileCard />
       <Card className="mb-4">
-        <CardHeader title="Saldo DigiFlazz, Saldo Utama, dan fee internal" subtitle="Tarik saldo hanya memasukkan setoran baru. Normalisasi menyamakan Saldo Utama dengan DigiFlazz bila ada selisih." />
+        <CardHeader title="Saldo Utama dan penyedia H2H" subtitle="Tarik saldo hanya memasukkan setoran baru. Selisih admin transaksi tercatat sebagai mutasi Saldo Utama." />
         <div className="flex flex-wrap items-end gap-3 p-4">
           <div>
             <div className="text-xs text-slate-500">Saldo Utama</div>
             <div className="text-lg font-bold text-slate-900">{formatRupiah(pool)}</div>
+            <div className="text-xs text-slate-500">{feeBalance > 0 ? `Akumulasi fee / selisih admin. Sisa lama ${formatRupiah(feeBalance)} ikut pindah setelah migrasi database.` : "Akumulasi fee / selisih admin"}</div>
           </div>
           <div>
             <div className="text-xs text-slate-500">Saldo DigiFlazz</div>
             <div className="text-lg font-bold text-slate-900">{provider == null ? "Belum terbaca" : formatRupiah(provider)}</div>
             {providerError && <div className="text-xs text-rose-600">{providerError}</div>}
           </div>
-          <div>
-            <div className="text-xs text-slate-500">Fee internal Mentari</div>
-            <div className="text-lg font-bold text-slate-900">{formatRupiah(feeBalance)}</div>
-          </div>
-          <Button onClick={() => void sync()} disabled={syncing || aligning}>{syncing ? "Menarik..." : "Tarik saldo DigiFlazz"}</Button>
-          <Button variant="outline" onClick={() => void align()} disabled={syncing || aligning}>{aligning ? "Menormalkan..." : "Normalisasi saldo"}</Button>
+          <Button onClick={() => void sync()} disabled={syncing}>{syncing ? "Menarik..." : "Tarik saldo DigiFlazz"}</Button>
         </div>
-        <p className="px-4 pb-4 text-xs leading-5 text-slate-500">{reconcileReady ? balanceGapText(provider, pool, networkBalance, feeBalance, providerUsed) : "Angka rekonsiliasi lengkap muncul setelah migrasi saldo terbaru dijalankan. Sebelum itu, tarik saldo bisa menghitung ulang setoran yang sudah masuk."}</p>
       </Card>
-      <NormalizationHistory rows={normalizations} />
       <Card className="mb-4">
         <CardHeader title="Transfer ke loket" subtitle="Nominal dipotong dari Saldo Utama dan masuk ke dompet loket. Permintaan yang sama tidak dipotong dua kali." />
         <div className="grid gap-3 p-4 sm:grid-cols-3">

@@ -107,8 +107,6 @@ export function OpsDashboardPage() {
   const [providerBalance, setProviderBalance] = useState<number | null>(null);
   const [feeBalance, setFeeBalance] = useState(0);
   const [reconciledGap, setReconciledGap] = useState<number | null>(null);
-  const [aligning, setAligning] = useState(false);
-  const [alignNote, setAlignNote] = useState("");
   const [feeChart, setFeeChart] = useState(() => buildThreeMonthSums([]));
   const role = profile ? dbRoleToAppRole(profile.role) : "pending";
   const networkView = role === "mitra" || role === "submitra";
@@ -131,7 +129,7 @@ export function OpsDashboardPage() {
       const response = await fetch(apiUrl("/api/fee-report"), { headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` } });
       const body = await response.json().catch(() => null);
       if (stop || !response.ok || !Array.isArray(body?.days)) return;
-      setFeeChart(buildThreeMonthSums((body.days as { date: string; total: number }[]).map((day) => ({ at: day.date, amount: Number(day.total) || 0 }))));
+      setFeeChart(buildThreeMonthSums((body.days as { date: string; mentari?: number; total: number }[]).map((day) => ({ at: day.date, amount: Number(day.mentari ?? day.total) || 0 }))));
     })();
     return () => { stop = true; };
   }, [role]);
@@ -223,7 +221,7 @@ export function OpsDashboardPage() {
         <div className="min-w-0">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-200">{role === "submitra" ? "Saldo" : "Saldo Utama"}</div>
           <div className="text-lg font-bold leading-none tabular-nums">{mainBalance === null ? "—" : formatRupiah(mainBalance)}</div>
-          {role === "superadmin" && <div className="mt-1 text-[11px] text-amber-100/80">{providerBalance == null ? "DigiFlazz belum terbaca" : `DigiFlazz ${formatRupiah(providerBalance)}`} · Fee internal {formatRupiah(feeBalance)}{reconciledGap == null ? "" : reconciledGap > 1000 ? ` · Kelebihan tercatat ${formatRupiah(reconciledGap)}` : reconciledGap < -1000 ? ` · Belum ditarik ${formatRupiah(-reconciledGap)}` : " · Selaras"}{alignNote ? ` · ${alignNote}` : ""}</div>}
+          {role === "superadmin" && <div className="mt-1 text-[11px] text-amber-100/80">Akumulasi selisih admin {mainBalance == null ? "—" : formatRupiah(mainBalance + feeBalance)} · {providerBalance == null ? "Saldo H2H belum terbaca" : `Saldo H2H ${formatRupiah(providerBalance)}`}{reconciledGap == null ? "" : reconciledGap < -1000 ? ` · H2H kurang ${formatRupiah(-reconciledGap)} dari saldo beredar` : reconciledGap > 1000 ? ` · H2H lebih ${formatRupiah(reconciledGap)} dari saldo beredar` : " · H2H menutup saldo beredar"}</div>}
         </div>
         {role === "mitra" && tickets.some((ticket) => ticket.loketId === profile.id) && (
           <button type="button" onClick={() => { window.location.hash = "/deposit"; }} className="hidden rounded-lg bg-white/10 px-3 py-1 text-left text-[11px] leading-snug sm:block">
@@ -237,34 +235,6 @@ export function OpsDashboardPage() {
         {role === "superadmin" && (
           <div className="ml-auto flex items-center gap-2">
             <button type="button" onClick={() => { window.location.hash = "/laporan-fee"; }} className="rounded-lg bg-white/10 px-3 py-1 text-[11px] font-bold">Laporan Fee</button>
-            <button
-              type="button"
-              disabled={aligning}
-              onClick={() => {
-                if (providerBalance == null || mainBalance == null) { setAlignNote("Saldo DigiFlazz belum terbaca."); return; }
-                const gap = Math.round(mainBalance) - Math.round(providerBalance);
-                if (Math.abs(gap) <= 1) { setAlignNote("Saldo Utama sudah mengikuti DigiFlazz."); return; }
-                const warning = gap > 0
-                  ? `Saldo Utama ${formatRupiah(mainBalance)} akan menjadi ${formatRupiah(providerBalance)} agar mengikuti DigiFlazz. Dompet loket tidak dikurangi. Lanjutkan?`
-                  : `Saldo Utama ${formatRupiah(mainBalance)} akan naik menjadi ${formatRupiah(providerBalance)} agar mengikuti DigiFlazz. Lanjutkan?`;
-                if (!window.confirm(warning)) return;
-                void (async () => {
-                  setAligning(true);
-                  setAlignNote("");
-                  const session = await supabase.auth.getSession();
-                  const response = await fetch(apiUrl("/api/wallet/normalize"), { method: "POST", headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` } });
-                  const body = await response.json().catch(() => null);
-                  setAligning(false);
-                  if (!response.ok) { setAlignNote(String(body?.error || "Penyetaraan gagal.")); return; }
-                  setMainBalance(Number(body.balance) || 0);
-                  setProviderBalance(body.providerBalance == null ? null : Number(body.providerBalance));
-                  setFeeBalance(Number(body.feeBalance) || 0);
-                  setReconciledGap(body.reconciledGap == null ? null : Number(body.reconciledGap));
-                  setAlignNote(String(body.message || "Saldo disetarakan."));
-                })();
-              }}
-              className="rounded-lg bg-amber-400 px-3 py-1 text-[11px] font-bold text-slate-950 disabled:opacity-60"
-            >{aligning ? "Menormalkan..." : "Normalisasi saldo"}</button>
           </div>
         )}
       </div>
@@ -320,7 +290,7 @@ export function OpsDashboardPage() {
               labels={feeChart.labels}
               series={feeChart.series}
               emptyText="Kurva fee menunggu transaksi sukses."
-              caption="Fee DigiFlazz + Mentari, 3 bulan berjalan"
+              caption="Selisih admin, 3 bulan berjalan"
               formatValue={(value) => formatRupiah(value)}
               axisFormat={(value) => new Intl.NumberFormat("id-ID", { notation: "compact", maximumFractionDigits: 1 }).format(value)}
               integerScale={false}

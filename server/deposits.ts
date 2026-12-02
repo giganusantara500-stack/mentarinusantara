@@ -3,7 +3,7 @@ import { LIVE_PENDING_MS } from "../src/lib/saleWindow";
 import { networkLoketIds, touchActivity } from "./accountAdmin";
 import { attachSaleReceipts, omitFeeBreakdown, requestedMode, runBillerPayment, syncOpenNetworkSales, syncPendingSales } from "./biller";
 import { digiflazzDeposit } from "./digiflazz";
-import { alignProviderDeposit, cancelOwnTicket, claimTicket, createTicket, creditWallet, decideTicket, distributeBalance, listMutations, listNetworkSales, listSimulations, listTickets, moneySnapshot, PUSAT_ACCOUNT, syncProviderDeposit, walletBalance, type DepositTicket } from "./ledger";
+import { cancelOwnTicket, claimTicket, createTicket, decideTicket, distributeBalance, listMutations, listNetworkSales, listSimulations, listTickets, moneySnapshot, PUSAT_ACCOUNT, syncProviderDeposit, walletBalance, type DepositTicket } from "./ledger";
 import { listAuthUsers, loketCodeFor, makeTransferCode } from "./loketCode";
 
 interface Env {
@@ -65,79 +65,8 @@ export async function loadCaller(authorization: string, env: Env): Promise<Calle
   return { id: callerId, role, username: profile.username ?? null };
 }
 
-async function listNormalizations(env: Env) {
-  try {
-    const response = await fetch(`${env.supabaseUrl}/rest/v1/balance_normalizations?select=id,at,provider_balance,pusat_before,pusat_after,wallets,fee,direction,amount,remaining,note&order=at.desc&limit=12`, {
-      headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
-      signal: AbortSignal.timeout(12_000),
-    });
-    const body = await readJson(response);
-    if (!response.ok || !Array.isArray(body)) return [];
-    return body.map((row: { id?: string; at?: string; provider_balance?: number; pusat_before?: number; pusat_after?: number; wallets?: number; fee?: number; direction?: string; amount?: number; remaining?: number; note?: string }) => ({
-      id: String(row.id || ""),
-      at: String(row.at || ""),
-      providerBalance: Number(row.provider_balance) || 0,
-      pusatBefore: Number(row.pusat_before) || 0,
-      pusatAfter: Number(row.pusat_after) || 0,
-      wallets: Number(row.wallets) || 0,
-      fee: Number(row.fee) || 0,
-      direction: row.direction === "credit" || row.direction === "debit" ? row.direction : "none",
-      amount: Number(row.amount) || 0,
-      remaining: Number(row.remaining) || 0,
-      note: String(row.note || ""),
-    }));
-  } catch {
-    return [];
-  }
-}
-
-let normalizeChain: Promise<void> = Promise.resolve();
-
-function queueNormalize<T>(task: () => Promise<T>) {
-  const run = normalizeChain.then(task, task);
-  normalizeChain = run.then(() => undefined, () => undefined);
-  return run;
-}
-
 function applicantWithdrew(ticket: { status?: string; decidedBy?: string | null }) {
   return ticket.status === "cancelled" && !ticket.decidedBy;
-}
-
-async function recordNormalization(env: Env, row: { actorId: string; providerBalance: number; pusatBefore: number; pusatAfter: number; wallets: number; fee: number; direction: string; amount: number; note: string; key: string }) {
-  try {
-    const response = await fetch(`${env.supabaseUrl}/rest/v1/balance_normalizations`, {
-      method: "POST",
-      headers: {
-        apikey: env.serviceRoleKey,
-        Authorization: `Bearer ${env.serviceRoleKey}`,
-        "Content-Type": "application/json",
-        Prefer: "resolution=ignore-duplicates,return=minimal",
-      },
-      body: JSON.stringify({
-        actor_id: row.actorId,
-        provider_balance: row.providerBalance,
-        pusat_before: row.pusatBefore,
-        pusat_after: row.pusatAfter,
-        wallets: row.wallets,
-        fee: row.fee,
-        direction: row.direction,
-        amount: row.amount,
-        remaining: 0,
-        note: row.note,
-        idempotency_key: row.key,
-      }),
-      signal: AbortSignal.timeout(12_000),
-    });
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      console.log(`[normalisasi] riwayat gagal ${response.status} ${text.replace(/\s+/g, " ").slice(0, 240)}`);
-      return false;
-    }
-    return true;
-  } catch (error) {
-    console.log(`[normalisasi] riwayat gagal ${error instanceof Error ? error.message : "jaringan"}`);
-    return false;
-  }
 }
 
 function accountFor(bank: string) {
@@ -214,24 +143,27 @@ export async function networkReconcile(env: Env, fresh = false) {
   for (const row of pending ?? []) outstanding += Math.round(Number(row.amount) || 0);
   const users = tiers.loket + tiers.submitra + tiers.mitra;
   const h2h = provider.balance == null ? null : Math.round(provider.balance);
-  const cover = h2h == null ? null : h2h + utama;
-  const gap = cover == null ? null : cover - users;
-  const safety = h2h == null ? "unknown" : h2h < users ? "topup" : "aman";
+  const providers = [{ name: "DigiFlazz", balance: h2h, error: provider.error || "" }];
+  const h2hTotal = h2h;
+  const feePool = utama + fee;
+  const gap = h2hTotal == null ? null : h2hTotal - users;
+  const safety = h2hTotal == null ? "unknown" : h2hTotal + 1000 < users ? "topup" : "aman";
   return {
     loket: tiers.loket,
     submitra: tiers.submitra,
     mitra: tiers.mitra,
-    utama,
+    utama: feePool,
     fee,
     users,
-    network: users + utama + fee,
+    network: users,
     outstanding,
     outstandingCount: pending?.length ?? 0,
     outstandingReady: pending != null,
-    h2h,
-    h2hName: "DigiFlazz",
+    h2h: h2hTotal,
+    h2hName: providers.map((item) => item.name).join(", "),
     h2hError: provider.error || "",
-    cover,
+    providers,
+    cover: h2hTotal,
     gap,
     safety,
   };
@@ -388,11 +320,9 @@ export async function handleDepositRequest(method: string, pathname: string, bod
     const networkBalance = snapshot?.wallets ?? 0;
     const providerUsed = snapshot?.providerUsed ?? 0;
     const liveProvider = provider.balance;
-    const reconciledGap = snapshot && liveProvider != null
-      ? mainBalance + networkBalance + feeBalance - liveProvider
-      : null;
-    const normalizations = caller.role === "super_admin" ? await listNormalizations(env) : [];
-    return { status: 200, body: { balance: caller.role === "super_admin" ? mainBalance : own, mainBalance, loketCode, providerBalance: provider.balance, providerError: provider.error, feeBalance, networkBalance, providerUsed, reconciledGap, reconcileReady: Boolean(snapshot), normalizations } };
+    const circulating = snapshot?.wallets ?? 0;
+    const reconciledGap = liveProvider == null ? null : Math.round(liveProvider) - circulating;
+    return { status: 200, body: { balance: caller.role === "super_admin" ? mainBalance : own, mainBalance, loketCode, providerBalance: provider.balance, providerError: provider.error, feeBalance, feePool: mainBalance + feeBalance, networkBalance: circulating, providerUsed, reconciledGap, reconcileReady: Boolean(snapshot) } };
   }
 
   if (pathname === "/api/wallet/sync" && method === "POST") {
@@ -407,87 +337,13 @@ export async function handleDepositRequest(method: string, pathname: string, bod
     const note = credited > 0
       ? `Setoran baru ${rupiah(credited)} masuk ke Saldo Utama. Tarikan berhenti di batas saldo DigiFlazz.`
       : synced.capped
-        ? "Saldo Utama sudah mencapai saldo DigiFlazz. Setoran tidak ditambahkan. Gunakan Normalisasi saldo bila angkanya masih selisih."
-        : "Tidak ada setoran baru. Saldo yang sudah ditarik atau sudah ada di dompet loket tidak ditarik ulang.";
+        ? "Saldo Utama sudah mencapai saldo penyedia. Setoran baru tidak ditambahkan."
+        : "Tidak ada setoran baru. Saldo yang sudah ditarik tidak ditarik ulang.";
     const snapshot = await moneySnapshot(env, caller.id);
     const networkBalance = snapshot?.wallets ?? 0;
     const providerUsed = snapshot?.providerUsed ?? 0;
-    const reconciledGap = snapshot && provider.balance != null ? Number(synced.balance) + networkBalance + (snapshot.fee ?? 0) - provider.balance : null;
-    return { status: 200, body: { balance: synced.balance, providerBalance: provider.balance, credited, consumed, networkBalance, providerUsed, reconciledGap, feeBalance: snapshot?.fee ?? 0, reconcileReady: Boolean(snapshot), message: note } };
-  }
-
-  if ((pathname === "/api/wallet/align" || pathname === "/api/wallet/normalize") && method === "POST") {
-    if (caller.role !== "super_admin") return { status: 403, body: { error: "Hanya Super Admin yang dapat menormalkan saldo." } };
-    return queueNormalize(async () => {
-      const provider = await digiflazzDeposit(true).catch(() => ({ balance: null as number | null, error: "Saldo DigiFlazz tidak dapat dihubungi." }));
-      if (provider.balance == null) return { status: 502, body: { error: provider.error || "Saldo DigiFlazz tidak terbaca. Normalisasi tidak dijalankan." } };
-      const target = Math.round(provider.balance);
-      const rupiah = (value: number) => `Rp${Math.round(value).toLocaleString("id-ID")}`;
-      const before = await walletBalance(env, caller.id, PUSAT_ACCOUNT);
-      console.log(`[normalisasi] mulai saldoUtama=${before} digiflazz=${target} actor=${caller.id}`);
-      const aligned = await alignProviderDeposit(env, caller.id, target);
-      if (aligned.error) console.log(`[normalisasi] fungsi ${aligned.error}`);
-      let balance = Number.isFinite(Number(aligned.balance)) ? Number(aligned.balance) : before;
-      if (Math.abs(balance - target) > 1) {
-        const current = await walletBalance(env, caller.id, PUSAT_ACCOUNT);
-        const delta = target - Math.round(current);
-        if (delta !== 0) {
-          const moved = await creditWallet(env, caller.id, PUSAT_ACCOUNT, delta, "Normalisasi saldo mengikuti DigiFlazz");
-          if (moved.error || moved.balance === undefined) {
-            console.log(`[normalisasi] gagal ${moved.error || "saldo tidak kembali"}`);
-            return { status: moved.status || 500, body: { error: moved.error || "Saldo Utama gagal disamakan dengan DigiFlazz." } };
-          }
-          balance = Number(moved.balance);
-        } else {
-          balance = current;
-        }
-      }
-      if (Math.abs(balance - target) > 1) {
-        const message = `Saldo Utama masih ${rupiah(balance)} dan belum mengikuti DigiFlazz ${rupiah(target)}.`;
-        console.log(`[normalisasi] gagal ${message}`);
-        return { status: 409, body: { error: message } };
-      }
-      const delta = balance - before;
-      const direction = delta > 0 ? "credit" : delta < 0 ? "debit" : "none";
-      const amount = Math.abs(delta);
-      const snapshot = await moneySnapshot(env, caller.id);
-      const note = amount > 0
-        ? `Saldo Utama ${delta > 0 ? "naik" : "turun"} ${rupiah(amount)} menjadi ${rupiah(balance)}, mengikuti DigiFlazz. Dompet loket tidak diubah.`
-        : "Saldo Utama sudah mengikuti DigiFlazz. Tidak ada selisih yang dipindahkan.";
-      if (amount > 0) {
-        await recordNormalization(env, {
-          actorId: caller.id,
-          providerBalance: target,
-          pusatBefore: before,
-          pusatAfter: balance,
-          wallets: snapshot?.wallets ?? 0,
-          fee: snapshot?.fee ?? 0,
-          direction,
-          amount,
-          note,
-          key: `digiflazz-normalize:${before}:${target}:${target}`,
-        });
-      }
-      const stored = await listNormalizations(env);
-      const entry = amount > 0 ? {
-        id: `digiflazz-normalize:${before}:${target}:${target}`,
-        at: new Date().toISOString(),
-        providerBalance: target,
-        pusatBefore: before,
-        pusatAfter: balance,
-        direction,
-        amount,
-        remaining: 0,
-        note,
-      } : null;
-      const normalizations = entry && !stored.some((row) => row.pusatBefore === before && row.pusatAfter === balance && row.amount === amount)
-        ? [entry, ...stored]
-        : stored;
-      console.log(`[normalisasi] selesai saldoUtama=${balance} digiflazz=${target} selisih=${delta}`);
-      const networkBalance = snapshot?.wallets ?? 0;
-      const reconciledGap = snapshot ? balance + networkBalance + (snapshot.fee ?? 0) - target : null;
-      return { status: 200, body: { balance, providerBalance: target, reduced: delta < 0 ? amount : 0, added: delta > 0 ? amount : 0, remaining: 0, shortfall: 0, direction, networkBalance, providerUsed: snapshot?.providerUsed ?? 0, feeBalance: snapshot?.fee ?? 0, reconciledGap, reconcileReady: Boolean(snapshot), normalizations, message: note } };
-    });
+    const reconciledGap = provider.balance == null ? null : Math.round(provider.balance) - networkBalance;
+    return { status: 200, body: { balance: synced.balance, providerBalance: provider.balance, credited, consumed, networkBalance, providerUsed, reconciledGap, feeBalance: snapshot?.fee ?? 0, feePool: Number(synced.balance) + (snapshot?.fee ?? 0), reconcileReady: Boolean(snapshot), message: note } };
   }
 
   if (pathname === "/api/deposits" && method === "POST") {
