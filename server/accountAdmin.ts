@@ -206,7 +206,7 @@ export async function listAccounts(authorization: string, env: Env) {
       ...profile,
       role,
       email: meta.contact_email || user?.email || "",
-      full_name: profile.username === "giganusantara" ? "Aris Purwanto" : (meta.full_name || profile.username || ""),
+      full_name: profile.username === "giganusantara" ? "Giga Mentari Nusantara" : (meta.full_name || profile.username || ""),
       phone: meta.phone || null,
       business_name: meta.business_name || null,
       address: meta.address || null,

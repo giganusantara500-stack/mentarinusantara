@@ -47,7 +47,7 @@ export function DepositApprovalPage() {
 
   return (
     <PageContainer>
-      <PageHeader title="Persetujuan Deposit" description="Aris Purwanto meninjau seluruh tiket setoran dari loket." />
+      <PageHeader title="Persetujuan Deposit" description="Giga Mentari Nusantara meninjau seluruh tiket setoran dari loket." />
       {error && <div className="mb-4 text-sm text-rose-600">{error}</div>}
       <Card>
         <CardHeader title="Pantauan Setoran" subtitle={`${tickets.length} tiket`} />

@@ -81,7 +81,7 @@ export function useSuperAdminDashboard(start: string, end: string, root: string 
         .map((row) => ({
           ...row,
           role: row.role === "sub_mitra" ? "submitra" : row.role,
-          name: row.username === "giganusantara" ? "Aris Purwanto" : (row.username || "Tanpa nama"),
+          name: row.username === "giganusantara" ? "Giga Mentari Nusantara" : (row.username || "Tanpa nama"),
           active: row.is_active !== false && row.status !== "suspended",
         }));
       const accounts = profiles.filter((row) => row.role === "mitra" || row.role === "submitra" || row.role === "loket");

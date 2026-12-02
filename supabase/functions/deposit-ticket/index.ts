@@ -15,8 +15,8 @@ function corsHeaders(req?: Request) {
 
 const DEPOSIT_ACCOUNT = {
   bank: "BRI",
-  accountNumber: "686601009504534",
-  holder: "Aris Purwanto",
+  accountNumber: "055901001164561",
+  holder: "Giga Mentari Nusantara",
 };
 
 function json(obj: unknown, status = 200, req?: Request) {

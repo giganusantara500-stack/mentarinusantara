@@ -949,7 +949,7 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
               </div>
               <Field label="Alamat"><Textarea rows={2} value={addForm[0].address} onChange={(e) => addForm[1]({ ...addForm[0], address: e.target.value })} placeholder="Alamat lengkap usaha" /></Field>
               <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-                Username mengikuti nama, misalnya Aris menjadi aris. Nama yang sama menjadi aris1, aris2, dan seterusnya. Password sementara selalu 6 digit angka.
+                Username mengikuti nama, misalnya Budi menjadi budi. Nama yang sama menjadi budi1, budi2, dan seterusnya. Password sementara selalu 6 digit angka.
               </p>
             </>
           )}

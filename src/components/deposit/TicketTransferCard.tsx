@@ -72,7 +72,7 @@ export function TicketTransferCard({
         {ticket.status === "pending" && <div className="text-xs text-white/70">{remain === 0 ? "Waktu pembayaran habis." : "Bayar sebelum waktu ini habis."}</div>}
       </div>
       <div className="space-y-3 text-sm text-slate-700">
-        <div>{ticket.bank} · a.n. {ticket.accountHolder || "Mentari Nusantara"}</div>
+        <div>{ticket.bank} · a.n. {ticket.accountHolder || "Giga Mentari Nusantara"}</div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-xs text-slate-500">Nomor rekening</div>

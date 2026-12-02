@@ -65,7 +65,7 @@ function withAccountMetadata(profile: Profile, metadata: User["user_metadata"] |
   const fullName = metadataText(metadata, "full_name");
   return {
     ...profile,
-    full_name: profile.username === "giganusantara" ? "Aris Purwanto" : (fullName || profile.full_name),
+    full_name: profile.username === "giganusantara" ? "Giga Mentari Nusantara" : (fullName || profile.full_name),
     phone: metadataText(metadata, "phone") || profile.phone,
     business_name: metadataText(metadata, "business_name") || profile.business_name,
     address: metadataText(metadata, "address") || profile.address,
@@ -87,7 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const fromRow = (row: { id: string; username?: string | null; role?: string | null; is_active?: boolean | null; created_at?: string; updated_at?: string; email?: string; full_name?: string | null; city?: string | null; phone?: string | null; business_name?: string | null; address?: string | null; must_change_password?: boolean | null }) => withAccountMetadata({
       id: row.id,
       email: row.email || email,
-      full_name: row.username === "giganusantara" ? "Aris Purwanto" : (row.full_name || row.username || ""),
+      full_name: row.username === "giganusantara" ? "Giga Mentari Nusantara" : (row.full_name || row.username || ""),
       username: row.username ?? null,
       phone: row.phone ?? null,
       business_name: row.business_name ?? null,

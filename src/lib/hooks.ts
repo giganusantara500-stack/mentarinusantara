@@ -129,7 +129,7 @@ function mapProfileRow(row: Record<string, unknown>): Profile {
   return {
     id: String(row.id),
     email: String(row.email ?? ""),
-    full_name: username === "giganusantara" ? "Aris Purwanto" : String(row.full_name || username || ""),
+    full_name: username === "giganusantara" ? "Giga Mentari Nusantara" : String(row.full_name || username || ""),
     username,
     phone: (row.phone as string | null) ?? null,
     business_name: (row.business_name as string | null) ?? null,
