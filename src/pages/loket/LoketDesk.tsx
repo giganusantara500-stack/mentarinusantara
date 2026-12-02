@@ -283,23 +283,27 @@ function applyDeskAdmin(row: GroupBill, plnChoice: number): GroupBill {
 }
 
 const SHEET_CSS = `
-.sheet{font-family:"Segoe UI",Arial,sans-serif;font-size:10pt;line-height:1.35;color:#0f172a}
-.sheet h1{margin:0;font-size:14pt;letter-spacing:.04em}
-.sheet h2{margin:2px 0 10px;font-size:12pt}
-.sheet .meta{margin:0 0 8px}
-.sheet .meta p{margin:1px 0}
+.sheet{font-family:"Segoe UI",Arial,sans-serif;font-size:10pt;line-height:1.3;color:#0f172a}
+.sheet h1{margin:0;font-size:13pt;letter-spacing:.03em}
+.sheet h2{margin:1px 0 6px;font-size:11pt}
+.sheet .meta{margin:0 0 6px}
+.sheet .meta p{margin:0}
 .sheet table{width:100%;border-collapse:collapse;table-layout:fixed}
-.sheet th,.sheet td{border:1px solid #0f172a;padding:3px 4px;vertical-align:top;overflow-wrap:anywhere}
+.sheet th,.sheet td{border:1px solid #0f172a;vertical-align:middle}
 .sheet th{background:#e2e8f0;font-weight:700;text-align:center}
-.sheet td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-.sheet th.num{text-align:right}
+.sheet table.list{font-family:"Arial Narrow","Liberation Sans Narrow",Arial,"Segoe UI",sans-serif;font-size:10pt;line-height:1.15}
+.sheet table.list th,.sheet table.list td{padding:1px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;word-break:keep-all;overflow-wrap:normal;hyphens:manual;line-height:1.15}
+.sheet table.list tr{break-inside:avoid;page-break-inside:avoid}
+.sheet table.list thead{display:table-header-group}
+.sheet td.num,.sheet th.num{text-align:right;font-variant-numeric:tabular-nums}
 .sheet tr.total td{font-weight:700;background:#f8fafc}
-.sheet .recap{margin-top:12px}
-.sheet .signs{display:flex;justify-content:space-between;margin-top:28px;page-break-inside:avoid}
+.sheet .recap{margin-top:8px;font-size:10pt}
+.sheet .recap th,.sheet .recap td{padding:2px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.2}
+.sheet .signs{display:flex;justify-content:space-between;margin-top:18px;page-break-inside:avoid}
 .sheet .signs section{width:42%;text-align:center}
-.sheet .signs .space{height:56px}
-.sheet .signs .line{border-top:1px solid #0f172a;margin:0 18px;padding-top:4px}
-@page{size:A4 portrait;margin:8mm}
+.sheet .signs .space{height:42px}
+.sheet .signs .line{border-top:1px solid #0f172a;margin:0 18px;padding-top:3px}
+@page{size:A4 portrait;margin:6mm}
 @media print{
   .kolektif-toolbar{display:none !important}
   .kolektif-zoom{zoom:1 !important}
@@ -391,7 +395,7 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-4 py-6">
         <div className="kolektif-zoom mx-auto" style={{ width: "210mm", zoom }}>
-          <article id="kolektif-print" className="sheet bg-white shadow-xl" style={{ width: "210mm", minHeight: "297mm", padding: "8mm", boxSizing: "border-box" }}>
+          <article id="kolektif-print" className="sheet bg-white shadow-xl" style={{ width: "210mm", minHeight: "297mm", padding: "6mm", boxSizing: "border-box" }}>
             <h1>MENTARI NUSANTARA</h1>
             <h2>DAFTAR TAGIHAN PELANGGAN</h2>
             <div className="meta">
@@ -400,17 +404,17 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
               <p>Nama Daftar : {group.collector || group.name}</p>
               <p>Tanggal Cetak : {new Date().toLocaleString("id-ID")}</p>
             </div>
-            <table>
+            <table className="list">
               <colgroup>
-                <col style={{ width: "4%" }} />
-                <col style={{ width: "13%" }} />
-                <col style={{ width: "14%" }} />
-                <col style={{ width: "8%" }} />
-                <col style={{ width: "9%" }} />
-                <col style={{ width: "13%" }} />
-                <col style={{ width: "12%" }} />
-                <col style={{ width: "14%" }} />
-                <col style={{ width: "13%" }} />
+                <col style={{ width: "3.3%" }} />
+                <col style={{ width: "12.5%" }} />
+                <col style={{ width: "18.9%" }} />
+                <col style={{ width: "10.6%" }} />
+                <col style={{ width: "11.5%" }} />
+                <col style={{ width: "9.3%" }} />
+                <col style={{ width: "10.7%" }} />
+                <col style={{ width: "9.6%" }} />
+                <col style={{ width: "13.6%" }} />
               </colgroup>
               <thead>
                 <tr>
@@ -429,14 +433,14 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
                 {group.bills.map((bill, index) => (
                   <tr key={`${bill.number}-${index}`}>
                     <td className="num">{index + 1}</td>
-                    <td>{bill.number}</td>
-                    <td>{bill.name || "—"}</td>
-                    <td>{compactPeriod(bill.period)}</td>
-                    <td>{bill.stand || "-"}</td>
+                    <td title={bill.number}>{bill.number}</td>
+                    <td title={bill.name || "—"}>{bill.name || "—"}</td>
+                    <td title={compactPeriod(bill.period)}>{compactPeriod(bill.period)}</td>
+                    <td title={bill.stand || "-"}>{bill.stand || "-"}</td>
                     <td className="num">{formatRupiah(bill.tagihan || 0)}</td>
                     <td className="num">{formatRupiah(bill.adminFee || 0)}</td>
                     <td className="num">{formatRupiah(bill.total)}</td>
-                    <td className="status">{billStatusLabel(bill)}</td>
+                    <td title={billStatusLabel(bill)}>{billStatusLabel(bill)}</td>
                   </tr>
                 ))}
                 <tr className="total">
