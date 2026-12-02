@@ -41,6 +41,22 @@ const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
     res.end();
     return;
   }
+  const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+  const streamInquiry = req.method === "POST" && (pathname === "/api/biller/inquiry" || pathname === "/api/biller/inquiry-batch");
+  let pulse: ReturnType<typeof setInterval> | undefined;
+  if (streamInquiry) {
+    res.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Transfer-Encoding": "chunked",
+      Connection: "close",
+    });
+    res.write("\n");
+    pulse = setInterval(() => {
+      if (!res.writableEnded) res.write("\n");
+    }, 3000);
+    pulse.unref?.();
+  }
+  const started = Date.now();
   try {
     await handleNodeApi(req, res, env);
   } catch (error) {
@@ -48,6 +64,9 @@ const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
     console.error(`[api] ${req.url || "/"} ${detail}`);
     if (res.writableEnded) return;
     sendJson(res, 500, { error: "VPS tidak selesai membalas. Coba lagi. Nominal tidak diubah.", statusText: "failed", detail: detail.slice(0, 160) });
+  } finally {
+    if (pulse) clearInterval(pulse);
+    if (streamInquiry) console.log(`[inquiry-http] ${pathname} ${Date.now() - started}ms`);
   }
 });
 

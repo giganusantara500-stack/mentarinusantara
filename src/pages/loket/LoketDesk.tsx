@@ -231,8 +231,7 @@ function inquiryFailure(message: string) {
   const text = message.replace(/\s+/g, " ").trim();
   if (/belum tersedia/i.test(text)) return "Tagihan belum tersedia";
   if (!text) return "Jawaban VPS kosong. Nominal tidak diubah.";
-  if (transportInquiry(text)) return "Jawaban VPS belum lengkap. Nominal tidak diubah.";
-  const full = /^gagal\b/i.test(text) ? text : `Gagal: ${text}`;
+  const full = (transportInquiry(text) || /^gagal\b/i.test(text)) ? text : `Gagal: ${text}`;
   if (full.length <= 160) return full;
   const cut = full.slice(0, 157);
   const space = cut.lastIndexOf(" ");
@@ -1082,16 +1081,20 @@ export function LoketKolektifPage() {
               }
               const { response, body, chosenAdmin } = result;
               const quote = body.bill && typeof body.bill === "object" ? body.bill as Record<string, unknown> : {};
-              const message = String(body.message || body.error || "");
-              const statusText = String(body.statusText || (response.ok ? "found" : "failed"));
+              const detail = String(body.detail || "").trim();
+              const reported = String(body.message || body.error || "");
+              const message = detail && !reported.includes(detail) ? `${reported} (${detail})`.trim() : reported;
+              const httpStatus = Number(body.httpStatus) || response.status;
+              const ok = httpStatus < 300 && !body.error;
+              const statusText = String(body.statusText || (ok ? "found" : "failed"));
               const money = quotedBill(quote, chosenAdmin);
               const tagihan = money.tagihan;
               const denda = money.denda;
               const admin = money.admin || (money.total >= 1000 ? chosenAdmin : 0);
               const principal = tagihan >= 1000 ? tagihan : 0;
               const paid = alreadyPaid(message, statusText);
-              const transport = transportInquiry(message) || (!response.ok && principal < 1000 && !message);
-              const unavailable = !transport && !paid && (billUnavailable(message) || (principal < 1000 && response.ok && !hardInquiryFailure(message)));
+              const transport = transportInquiry(message) || (!ok && principal < 1000 && !message);
+              const unavailable = !transport && !paid && (billUnavailable(message) || (principal < 1000 && ok && !hardInquiryFailure(message)));
               const due = !paid && !unavailable && principal >= 1000;
               const dueAdmin = due ? (admin || chosenAdmin) : 0;
               const dueTotal = due ? principal + denda + dueAdmin : 0;

@@ -72,7 +72,7 @@ function responseFraming(raw: Uint8Array) {
   const body = raw.subarray(splitAt + 4);
   const byLength = contentLength !== null && body.byteLength >= contentLength;
   const chunkDone = chunked && /(?:^|\r\n)0\r\n\r\n\s*$/.test(new TextDecoder().decode(body));
-  return { splitAt, chunked, contentLength, complete: byLength || chunkDone };
+  return { splitAt, chunked, contentLength, complete: chunked ? chunkDone : byLength };
 }
 
 function responseReady(raw: Uint8Array) {
@@ -146,7 +146,7 @@ function incompleteAnswer(inquiry: boolean, reason: string) {
   console.log(`[proxy] jawaban tidak utuh ${reason}`);
   return Response.json({
     error: inquiry
-      ? "Jawaban VPS belum lengkap. Nominal tidak diubah."
+      ? `Jawaban VPS belum lengkap (${reason}). Nominal tidak diubah.`
       : "Jawaban VPS terputus. Ulangi permintaan.",
     statusText: "failed",
     detail: reason.slice(0, 160),
@@ -226,10 +226,11 @@ async function proxyApi(request: Request): Promise<Response> {
     await writer.write(encodeRequest(method, path, request, body));
     const waitMs = method === "POST" && (incoming.pathname === "/api/loket-sales" || incoming.pathname === "/api/biller/status" || incoming.pathname === "/api/biller/sync") ? 100_000 : 180_000;
     const inquiry = incoming.pathname === "/api/biller/inquiry" || incoming.pathname === "/api/biller/inquiry-batch";
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const raw = await Promise.race([
-      pending,
+      pending.finally(() => { if (timer) clearTimeout(timer); }),
       new Promise<Uint8Array>((_resolve, reject) => {
-        setTimeout(() => reject(new Error("timeout")), waitMs);
+        timer = setTimeout(() => reject(new Error("timeout")), waitMs);
       }),
     ]);
     try {

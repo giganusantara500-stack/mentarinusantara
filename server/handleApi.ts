@@ -116,12 +116,21 @@ export function sendJson(res: ServerResponse, status: number, body: unknown) {
   }
   if (!payload) payload = JSON.stringify({ error: "VPS membalas kosong. Nominal tidak diubah.", statusText: "failed" });
   if (res.writableEnded) return;
-  if (!res.headersSent) {
-    res.statusCode = status;
-    res.setHeader("Content-Type", "application/json; charset=utf-8");
-    res.setHeader("Connection", "close");
-    res.setHeader("Content-Length", Buffer.byteLength(payload));
+  if (res.headersSent) {
+    let outgoing = payload;
+    try {
+      const parsed = JSON.parse(payload) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object") outgoing = JSON.stringify({ ...parsed, httpStatus: status });
+    } catch {
+      outgoing = payload;
+    }
+    res.end(outgoing);
+    return;
   }
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Connection", "close");
+  res.setHeader("Content-Length", Buffer.byteLength(payload));
   res.end(payload);
 }
 
