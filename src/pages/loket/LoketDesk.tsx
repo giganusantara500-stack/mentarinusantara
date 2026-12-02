@@ -64,7 +64,7 @@ interface Bill {
 }
 
 interface Member { number: string; name: string; product?: string }
-interface GroupBill { number: string; name: string; product?: string; period: string; total: number; status: "LUNAS" | "BL LNS" | "LAINNYA"; note?: string; sku?: string; providerRef?: string; menuCategory?: string; menuProduct?: string; tagihan?: number; denda?: number; adminFee?: number; providerCost?: number; stand?: string }
+interface GroupBill { number: string; name: string; product?: string; period: string; total: number; status: "LUNAS" | "BL LNS" | "LAINNYA"; note?: string; sku?: string; providerRef?: string; menuCategory?: string; menuProduct?: string; tagihan?: number; denda?: number; adminFee?: number; providerCost?: number; stand?: string; checkedAt?: number }
 interface Group {
   id: string;
   name: string;
@@ -227,7 +227,29 @@ function inquiryFailure(message: string) {
   const text = message.replace(/\s+/g, " ").trim();
   if (/belum tersedia/i.test(text)) return "Tagihan belum tersedia";
   if (!text) return "Gagal menghubungi biller.";
-  return (/^gagal\b/i.test(text) ? text : `Gagal: ${text}`).slice(0, 180);
+  const full = /^gagal\b/i.test(text) ? text : `Gagal: ${text}`;
+  if (full.length <= 160) return full;
+  const cut = full.slice(0, 157);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > 80 ? cut.slice(0, space) : cut).trim()}...`;
+}
+
+function transientInquiry(status: number, message: string) {
+  return status === 429 || status >= 500 || /antrean|terputus|tidak lengkap|membalas kosong|tidak terjangkau|waktu cek|belum mendapat jawaban/i.test(message);
+}
+
+async function readInquiryBody(response: Response) {
+  const text = await response.text();
+  const trimmed = text.replace(/^\uFEFF/, "").trim();
+  if (!trimmed) {
+    return { error: "VPS membalas kosong. Tagihan ID ini tidak diubah menjadi Rp0.", statusText: "failed" } as Record<string, unknown>;
+  }
+  try {
+    const body = JSON.parse(trimmed) as Record<string, unknown>;
+    return body && typeof body === "object" ? body : { error: "Jawaban VPS tidak dikenali. Tagihan ID ini tidak diubah menjadi Rp0.", statusText: "failed" };
+  } catch {
+    return { error: "Jawaban VPS terputus di tengah. Tagihan ID ini tidak diubah menjadi Rp0.", statusText: "failed" };
+  }
 }
 
 function rupiahValue(value: unknown) {
@@ -529,6 +551,7 @@ function normalizeBill(bill: Partial<GroupBill>): GroupBill {
     adminFee: Number(bill.adminFee) || 0,
     providerCost: Number(bill.providerCost) || 0,
     stand: bill.stand ? String(bill.stand) : "",
+    checkedAt: Number(bill.checkedAt) || 0,
   };
 }
 
@@ -685,13 +708,24 @@ function quoteSettled(bill: GroupBill | undefined) {
   return (bill.total || 0) >= 1000 || (bill.tagihan || 0) >= 1000;
 }
 
+const QUOTE_TTL_MS = 15 * 60 * 1000;
+const QUOTE_RETRY_TTL_MS = 2 * 60 * 1000;
+
+function quoteFresh(bill: GroupBill) {
+  const at = bill.checkedAt || 0;
+  if (!at || bill.period === "Memuat") return false;
+  const transient = transientInquiry(0, bill.note || "");
+  return Date.now() - at < (transient ? QUOTE_RETRY_TTL_MS : QUOTE_TTL_MS);
+}
+
 function reopenEmptyBills(rows: Group[]) {
   return rows.map((group) => ({
     ...group,
     bills: group.bills.map((bill) => {
       if (bill.status === "LUNAS") return bill;
       if ((bill.total || 0) >= 1000 || (bill.tagihan || 0) >= 1000) return bill;
-      return { ...bill, period: "Memuat", total: 0, tagihan: 0, adminFee: 0, status: "BL LNS" as const, providerRef: "", sku: "", note: "" };
+      if (quoteFresh(bill)) return bill;
+      return { ...bill, period: "Memuat", total: 0, tagihan: 0, adminFee: 0, status: "BL LNS" as const, providerRef: "", sku: "", note: "", checkedAt: 0 };
     }),
   }));
 }
@@ -818,8 +852,10 @@ export function LoketKolektifPage() {
   const [notice, setNotice] = useState("");
   const [noticeTone, setNoticeTone] = useState<"error" | "ok">("error");
   const [paying, setPaying] = useState(false);
+  const [inquiryTick, setInquiryTick] = useState(0);
   const payingLock = useRef(false);
   const inquiryFlight = useRef(new Set<string>());
+  const inquiryBusy = useRef(false);
   const loketName = profile?.full_name || profile?.username || "Loket";
   const userId = profile?.id ?? "";
   const fileRef = useRef<HTMLInputElement>(null);
@@ -969,21 +1005,21 @@ export function LoketKolektifPage() {
   const listTotal = bills.filter((row) => row.status !== "LUNAS").reduce((sum, row) => sum + row.total, 0);
   const pendingKey = bills.filter((row) => row.period === "Memuat").map((row) => memberKey(row)).join("|");
   useEffect(() => {
-    if (!active || !pendingKey) return;
+    if (!active || !pendingKey || inquiryBusy.current) return;
     const groupId = active.id;
     const groupCategory = active.category;
-    const slice = bills.filter((row) => row.period === "Memuat" && !inquiryFlight.current.has(`${groupId}:${memberKey(row)}`)).slice(0, 8);
+    const slice = bills.filter((row) => row.period === "Memuat" && !inquiryFlight.current.has(`${groupId}:${memberKey(row)}`)).slice(0, 4);
     if (slice.length === 0) return;
+    inquiryBusy.current = true;
     slice.forEach((row) => inquiryFlight.current.add(`${groupId}:${memberKey(row)}`));
-    tell(`Mengecek ${slice.length} ID pelanggan ke server...`, "ok");
+    const waiting = pendingKey.split("|").filter(Boolean).length;
+    tell(waiting > slice.length ? `Mengecek ${slice.length} ID. ${waiting - slice.length} ID lain menunggu antrean.` : `Mengecek ${slice.length} ID pelanggan ke server...`, "ok");
     void (async () => {
       const answers = new Map<string, GroupBill>();
-      let cursor = 0;
-      const worker = async () => {
-        while (cursor < slice.length) {
-          const row = slice[cursor];
-          cursor += 1;
-          if (cursor > 1) await new Promise((resolve) => window.setTimeout(resolve, 400));
+      try {
+        for (let index = 0; index < slice.length; index += 1) {
+          const row = slice[index];
+          if (index > 0) await new Promise((resolve) => window.setTimeout(resolve, 800));
           const key = memberKey(row);
           const flightKey = `${groupId}:${key}`;
           const menu = menuForMember(row.product || "", groupCategory);
@@ -998,9 +1034,10 @@ export function LoketKolektifPage() {
             total: 0,
             status: "LAINNYA",
             note: menu ? "Gagal menghubungi biller." : "Produk kolektif belum terpetakan ke DigiFlazz.",
+            checkedAt: Date.now(),
           };
           if (menu) {
-            try {
+            const ask = async () => {
               const chosenAdmin = adminForProduct(category, product, plnAdmin);
               const response = await apiFetch("/api/biller/inquiry", {
                 method: "POST",
@@ -1014,8 +1051,24 @@ export function LoketKolektifPage() {
                   buyerSkuCode: catalog?.sku || "",
                   kind: catalog?.kind || "",
                 }),
-              }, 90_000);
-              const body = await response.json().catch(() => ({} as Record<string, unknown>));
+              }, 55_000);
+              const body = await readInquiryBody(response);
+              return { response, body, chosenAdmin };
+            };
+            try {
+              let result: Awaited<ReturnType<typeof ask>>;
+              try {
+                result = await ask();
+              } catch {
+                await new Promise((resolve) => window.setTimeout(resolve, 1500));
+                result = await ask();
+              }
+              const firstMessage = String(result.body.message || result.body.error || "");
+              if (!result.response.ok && transientInquiry(result.response.status, firstMessage)) {
+                await new Promise((resolve) => window.setTimeout(resolve, 1500));
+                result = await ask();
+              }
+              const { response, body, chosenAdmin } = result;
               const quote = body.bill && typeof body.bill === "object" ? body.bill as Record<string, unknown> : {};
               const message = String(body.message || body.error || "");
               const statusText = String(body.statusText || (response.ok ? "found" : "failed"));
@@ -1046,37 +1099,41 @@ export function LoketKolektifPage() {
                 denda: due ? denda : 0,
                 adminFee: dueAdmin,
                 providerCost: due ? rupiahValue(quote.providerCost) : 0,
+                checkedAt: Date.now(),
               };
             } catch {
-              bill = { ...bill, note: "Cek tagihan untuk ID ini terputus. ID lain tetap dilanjutkan." };
+              bill = { ...bill, note: "Waktu cek tagihan habis. ID ini belum berubah menjadi Rp0.", checkedAt: Date.now() };
             }
           }
           answers.set(key, bill);
           inquiryFlight.current.delete(flightKey);
         }
-      };
-      await Promise.all([worker(), worker()]);
-      const current = groupsRef.current.find((group) => group.id === groupId);
-      if (!current) return;
-      const billsNext = current.members.map((member) => {
-        const hit = answers.get(memberKey(member));
-        if (hit) return hit;
-        const previous = findBill(current.bills, member, current.members);
-        return previous && quoteSettled(previous) ? previous : { number: member.number, name: storedName(member.name), product: member.product || "", period: "Memuat", total: 0, status: "BL LNS" as const };
-      });
-      const members = current.members.map((member) => {
-        const bill = billsNext.find((item) => memberKey(item) === memberKey(member));
-        return bill?.name ? { ...member, name: bill.name } : member;
-      });
-      const answered = [...answers.values()];
-      const readable = answered.filter((item) => billKind(item) === "due").length;
-      const settledCount = answered.filter((item) => billKind(item) === "paid").length;
-      const missing = answered.filter((item) => billKind(item) === "unavailable").length;
-      const review = answered.filter((item) => billKind(item) === "failed").length;
-      tell(`${readable} tagihan terbaca, ${settledCount} sudah lunas, ${missing} belum tersedia, ${review} perlu diperiksa.`, review > 0 && readable === 0 && settledCount === 0 ? "error" : "ok");
-      commitLocal(groupsRef.current.map((group) => group.id === groupId ? { ...group, members, bills: billsNext } : group));
+        const current = groupsRef.current.find((group) => group.id === groupId);
+        if (!current) return;
+        const billsNext = current.members.map((member) => {
+          const hit = answers.get(memberKey(member));
+          if (hit) return hit;
+          const previous = findBill(current.bills, member, current.members);
+          return previous && quoteSettled(previous) ? previous : { number: member.number, name: storedName(member.name), product: member.product || "", period: "Memuat", total: 0, status: "BL LNS" as const };
+        });
+        const members = current.members.map((member) => {
+          const bill = billsNext.find((item) => memberKey(item) === memberKey(member));
+          return bill?.name ? { ...member, name: bill.name } : member;
+        });
+        const answered = [...answers.values()];
+        const readable = answered.filter((item) => billKind(item) === "due").length;
+        const settledCount = answered.filter((item) => billKind(item) === "paid").length;
+        const missing = answered.filter((item) => billKind(item) === "unavailable").length;
+        const review = answered.filter((item) => billKind(item) === "failed").length;
+        tell(`${readable} tagihan terbaca, ${settledCount} sudah lunas, ${missing} belum tersedia, ${review} perlu diperiksa.`, review > 0 && readable === 0 && settledCount === 0 ? "error" : "ok");
+        commitLocal(groupsRef.current.map((group) => group.id === groupId ? { ...group, members, bills: billsNext } : group));
+      } finally {
+        slice.forEach((row) => inquiryFlight.current.delete(`${groupId}:${memberKey(row)}`));
+        inquiryBusy.current = false;
+        setInquiryTick((value) => value + 1);
+      }
     })();
-  }, [active?.id, pendingKey]);
+  }, [active?.id, pendingKey, inquiryTick]);
   const nextBatch = payable.slice(0, 10);
   const nextBatchTotal = nextBatch.reduce((sum, row) => sum + row.total, 0);
   const remainder = payable.slice(10);
@@ -1392,13 +1449,34 @@ export function LoketKolektifPage() {
     commitLocal(groupsRef.current.map((item) => item.id === group.id ? { ...item, members, bills } : item), `${changed} pelanggan memakai ${product}. Tagihan dicek ulang.`, group.id);
   };
 
-  const recheckBills = () => {
+  const queueRecheck = (keys: Set<string> | null, message: string) => {
     if (!active || paying) return;
+    let changed = 0;
     const next = groupsRef.current.map((group) => group.id !== active.id ? group : {
       ...group,
-      bills: group.bills.map((bill) => bill.status === "LUNAS" ? bill : { ...bill, period: "Memuat", total: 0, status: "BL LNS" as const, providerRef: "", sku: "", note: "" }),
+      bills: group.bills.map((bill) => {
+        if (bill.status === "LUNAS" || bill.period === "Memuat") return bill;
+        const key = memberKey(bill);
+        if (keys && !keys.has(key)) return bill;
+        const kind = billKind(bill);
+        if (kind === "due") return bill;
+        changed += 1;
+        return { ...bill, period: "Memuat", total: 0, tagihan: 0, denda: 0, adminFee: 0, status: "BL LNS" as const, providerRef: "", sku: "", note: "", checkedAt: 0 };
+      }),
     });
-    commitLocal(next, "Tagihan dicek ulang ke server.", active.id);
+    if (changed === 0) {
+      tell("Tidak ada tagihan gagal untuk dicek ulang. Tagihan yang sudah terbaca tidak diubah.");
+      return;
+    }
+    commitLocal(next, message, active.id);
+  };
+
+  const recheckBills = () => {
+    queueRecheck(null, "Tagihan yang gagal dicek ulang. Tagihan yang sudah terbaca tidak diubah.");
+  };
+
+  const recheckOne = (key: string) => {
+    queueRecheck(new Set([key]), "ID ini dicek ulang. Baris lain tidak diubah.");
   };
 
   const addCollector = () => {
@@ -1615,7 +1693,7 @@ export function LoketKolektifPage() {
               <col className="w-[5.75rem]" />
               <col className="w-[7.5rem]" />
               <col className="w-[11rem]" />
-              <col className="w-16" />
+              <col className="w-28" />
             </colgroup>
             <thead className="sticky top-0 z-10 bg-slate-100 text-slate-500">
               <tr>
@@ -1637,7 +1715,10 @@ export function LoketKolektifPage() {
                   <td className="whitespace-nowrap px-1 py-0.5 text-right tabular-nums">{row.period === "Memuat" ? "—" : formatRupiah(row.adminFee || 0)}</td>
                   <td className="min-w-[11rem] whitespace-nowrap px-1 py-0.5 text-right font-semibold tabular-nums">{formatRupiah(row.total)}</td>
                   <td className="whitespace-nowrap px-1 py-0.5" title={billStatusLabel(row)}>{billStatusLabel(row)}</td>
-                  <td className="px-1 py-0.5 text-right"><button type="button" onClick={() => releaseCustomer(memberKey(row))} className="text-[11px] font-semibold leading-4 text-rose-600">Keluarkan</button></td>
+                  <td className="px-1 py-0.5 text-right whitespace-nowrap">
+                    {(billKind(row) === "failed" || billKind(row) === "unavailable") && <button type="button" onClick={() => recheckOne(memberKey(row))} disabled={paying} className="mr-1 text-[11px] font-semibold leading-4 text-sky-700 disabled:opacity-40">Cek</button>}
+                    <button type="button" onClick={() => releaseCustomer(memberKey(row))} className="text-[11px] font-semibold leading-4 text-rose-600">Keluarkan</button>
+                  </td>
                 </tr>
               ))}
             </tbody>

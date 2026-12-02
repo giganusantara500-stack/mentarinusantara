@@ -40,13 +40,18 @@ const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
   try {
     await handleNodeApi(req, res, env);
   } catch (error) {
-    const message = error instanceof Error ? error.message : "API VPS gagal diproses.";
+    console.error("[api]", error instanceof Error ? error.message : error);
     if (res.writableEnded) return;
-    if (!res.headersSent) {
-      res.statusCode = 500;
-      res.setHeader("Content-Type", "application/json");
+    if (res.headersSent) {
+      res.end();
+      return;
     }
-    res.end(JSON.stringify({ error: message }));
+    const payload = JSON.stringify({ error: "VPS tidak selesai membalas. Coba lagi. Nominal tidak diubah.", statusText: "failed" });
+    res.statusCode = 500;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Connection", "close");
+    res.setHeader("Content-Length", Buffer.byteLength(payload));
+    res.end(payload);
   }
 });
 

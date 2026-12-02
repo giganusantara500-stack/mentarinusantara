@@ -273,6 +273,41 @@ function billFromQuote(quote: DigiQuote, adminFee: number): BillQuote {
   };
 }
 
+const inquiryGate = { active: 0, queue: [] as Array<() => void> };
+let nextInquiryAt = 0;
+
+function takeInquirySlot() {
+  if (inquiryGate.active < 3) {
+    inquiryGate.active += 1;
+    return Promise.resolve(true);
+  }
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => {
+      const index = inquiryGate.queue.indexOf(grant);
+      if (index >= 0) inquiryGate.queue.splice(index, 1);
+      resolve(false);
+    }, 20_000);
+    const grant = () => {
+      clearTimeout(timer);
+      inquiryGate.active += 1;
+      resolve(true);
+    };
+    inquiryGate.queue.push(grant);
+  });
+}
+
+function freeInquirySlot() {
+  inquiryGate.active = Math.max(0, inquiryGate.active - 1);
+  const next = inquiryGate.queue.shift();
+  if (next) next();
+}
+
+async function paceInquiry() {
+  const wait = Math.max(0, nextInquiryAt - Date.now());
+  nextInquiryAt = Date.now() + wait + 300;
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+}
+
 const h2hProvider: BillerProvider = {
   async inquire(input) {
     if (!digiflazzReady()) return { status: "unavailable", message: "Username atau API key DigiFlazz belum diisi di server VPS. Saldo tidak berubah." };
@@ -282,7 +317,10 @@ const h2hProvider: BillerProvider = {
     const customerNumber = inquiryCustomer(input.category, input.product, input.customerNumber);
     if (customerNumber.length < 4) return { status: "not_found", message: "Nomor pelanggan terlalu pendek." };
     const refId = clean(input.refId) || newRefId();
+    const slot = await takeInquirySlot();
+    if (!slot) return { status: "unavailable", message: "Antrean cek tagihan di VPS sedang penuh. ID ini belum dicek dan nominal tidak diubah." };
     try {
+      await paceInquiry();
       const ask = () => inquireDigiflazz({
         kind,
         sku,
@@ -310,6 +348,8 @@ const h2hProvider: BillerProvider = {
       return finish("unavailable", quote.message || "Harga DigiFlazz belum tersedia untuk kode produk ini.");
     } catch {
       return { status: "unavailable", message: "DigiFlazz tidak dapat dihubungi dari VPS. Saldo tidak berubah." };
+    } finally {
+      freeInquirySlot();
     }
   },
   async submit(input) {
@@ -530,32 +570,39 @@ export async function handleBillerRequest(method: string, pathname: string, body
     const mode = requestedMode(body.mode ?? body.channel);
     const category = clean(body.category);
     const product = clean(body.product);
-    const result = await inquireBill(mode, {
-      category,
-      product,
-      customerNumber: inquiryCustomer(category, product, clean(body.customerNumber)),
-      adminFee: Number(body.adminFee) || 0,
-      months: clean(body.months),
-      taxYear: clean(body.taxYear),
-      buyerSkuCode: clean(body.buyerSkuCode),
-      kind: clean(body.kind),
-      refId: clean(body.refId),
-    });
-    const customerNumber = clean(body.customerNumber);
-    const providerName = result.bill?.customerName || "";
-    const remembered = result.bill && !sentCustomerName(providerName) ? await directorySoon(env, actorId) : null;
-    const bill = result.bill && remembered ? withRememberedName(result.bill, customerNumber, remembered) : result.bill;
-    if (result.bill) noteInquiryName(customerNumber, providerName, bill?.customerName || "");
-    if (result.status === "paid") return { status: 200, body: { mode, statusText: "paid", message: result.message, bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode } };
-    if (result.status !== "found") return { status: result.status === "not_found" ? 404 : 409, body: { error: result.message, mode, statusText: result.status } };
-    return { status: 200, body: { mode, statusText: "found", bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode } };
+    const customerNumber = inquiryCustomer(category, product, clean(body.customerNumber));
+    if (!category || !product) return { status: 400, body: { error: "Kategori atau produk tagihan kosong.", statusText: "failed" } };
+    if (customerNumber.length < 4) return { status: 400, body: { error: "Nomor pelanggan terlalu pendek.", statusText: "failed" } };
+    const adminFee = Number(body.adminFee);
+    try {
+      const result = await inquireBill(mode, {
+        category,
+        product,
+        customerNumber,
+        adminFee: Number.isFinite(adminFee) && adminFee > 0 ? Math.round(adminFee) : 0,
+        months: clean(body.months),
+        taxYear: clean(body.taxYear),
+        buyerSkuCode: clean(body.buyerSkuCode),
+        kind: clean(body.kind),
+        refId: clean(body.refId),
+      });
+      const providerName = result.bill?.customerName || "";
+      const remembered = result.bill && !sentCustomerName(providerName) ? await directorySoon(env, actorId) : null;
+      const bill = result.bill && remembered ? withRememberedName(result.bill, customerNumber, remembered) : result.bill;
+      if (result.bill) noteInquiryName(customerNumber, providerName, bill?.customerName || "");
+      if (result.status === "paid") return { status: 200, body: { mode, statusText: "paid", message: result.message, bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode } };
+      if (result.status !== "found") return { status: result.status === "not_found" ? 404 : 409, body: { error: result.message, mode, statusText: result.status } };
+      return { status: 200, body: { mode, statusText: "found", bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode } };
+    } catch {
+      return { status: 504, body: { error: "Cek tagihan di VPS terputus sebelum jawaban lengkap. Nominal tidak diubah menjadi Rp0.", statusText: "failed" } };
+    }
   }
   if (pathname === "/api/biller/inquiry-batch" && method === "POST") {
     const items = Array.isArray(body.items) ? body.items.slice(0, 40) : [];
     if (items.length === 0) return { status: 400, body: { error: "Daftar nomor pelanggan kosong." } };
     let pace = Promise.resolve();
     let paced = false;
-    const results = await mapPool(items, 2, async (item) => {
+    const results = await mapPool(items, 1, async (item) => {
       const ticket = pace.then(async () => {
         if (paced) await new Promise((resolve) => setTimeout(resolve, 400));
         paced = true;

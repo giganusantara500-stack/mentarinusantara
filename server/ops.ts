@@ -23,6 +23,7 @@ interface Bill {
   adminFee?: number;
   providerCost?: number;
   stand?: string;
+  checkedAt?: number;
 }
 interface Collective {
   id: string;
@@ -347,6 +348,7 @@ export async function handleOpsRequest(
         adminFee: Number(bill.adminFee) || 0,
         providerCost: Number(bill.providerCost) || 0,
         stand: String(bill.stand ?? ""),
+        checkedAt: Number(bill.checkedAt) || 0,
       }));
       if (body.paid === true) {
         const paid = row.bills.filter((bill) => bill.status === "LUNAS");
