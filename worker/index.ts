@@ -70,10 +70,9 @@ function responseFraming(raw: Uint8Array) {
     }
   }
   const body = raw.subarray(splitAt + 4);
-  const complete = chunked
-    ? /\r\n0\r\n\r\n$/.test(new TextDecoder().decode(body))
-    : contentLength !== null && body.byteLength >= contentLength;
-  return { splitAt, chunked, contentLength, complete };
+  const byLength = contentLength !== null && body.byteLength >= contentLength;
+  const chunkDone = chunked && /(?:^|\r\n)0\r\n\r\n\s*$/.test(new TextDecoder().decode(body));
+  return { splitAt, chunked, contentLength, complete: byLength || chunkDone };
 }
 
 function responseReady(raw: Uint8Array) {
@@ -132,17 +131,44 @@ function decodeChunks(body: Uint8Array) {
   return out;
 }
 
-function parseHttpResponse(raw: Uint8Array): Response {
-  const splitAt = headerEnd(raw);
-  if (splitAt < 0) {
-    return Response.json({ error: "Backend VPS membalas data yang tidak lengkap." }, { status: 502 });
+function bodyIsJson(bytes: Uint8Array) {
+  const text = new TextDecoder().decode(bytes).replace(/^\uFEFF/, "").trim();
+  if (!text.startsWith("{") && !text.startsWith("[")) return false;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return parsed !== null && typeof parsed === "object";
+  } catch {
+    return false;
   }
-  const head = new TextDecoder().decode(raw.subarray(0, splitAt));
+}
+
+function incompleteAnswer(inquiry: boolean) {
+  return Response.json({
+    error: inquiry
+      ? "Jawaban VPS belum lengkap. Nominal tidak diubah."
+      : "Jawaban VPS terputus. Ulangi permintaan.",
+    statusText: "failed",
+  }, { status: 504 });
+}
+
+function httpStart(raw: Uint8Array) {
+  for (let i = 0; i + 5 < raw.length; i += 1) {
+    if (raw[i] === 72 && raw[i + 1] === 84 && raw[i + 2] === 84 && raw[i + 3] === 80 && raw[i + 4] === 47) return i;
+  }
+  return 0;
+}
+
+function parseHttpResponse(raw: Uint8Array, inquiry = false): Response {
+  const message = raw.subarray(httpStart(raw));
+  const splitAt = headerEnd(message);
+  if (splitAt < 0) {
+    if (bodyIsJson(message)) return new Response(message, { status: 200, headers: { "content-type": "application/json; charset=utf-8" } });
+    return incompleteAnswer(inquiry);
+  }
+  const head = new TextDecoder().decode(message.subarray(0, splitAt));
   const lines = head.split("\r\n");
   const match = /^HTTP\/1\.[01] (\d{3})(?: (.*))?$/.exec(lines[0] ?? "");
-  if (!match) {
-    return Response.json({ error: "Backend VPS membalas status yang tidak dikenali." }, { status: 502 });
-  }
+  if (!match) return incompleteAnswer(inquiry);
   const status = Number(match[1]);
   const statusText = match[2] ?? "";
   const headers = new Headers();
@@ -166,13 +192,11 @@ function parseHttpResponse(raw: Uint8Array): Response {
     }
     headers.append(name, value);
   }
-  const framed = responseFraming(raw);
-  if ((framed.chunked || framed.contentLength !== null) && !framed.complete && status !== 204 && status !== 304) {
-    return Response.json({ error: "Backend VPS membalas data yang tidak lengkap.", statusText: "failed" }, { status: 502 });
-  }
-  let body = raw.subarray(splitAt + 4);
+  const framed = responseFraming(message);
+  let body = message.subarray(splitAt + 4);
   if (chunked) body = decodeChunks(body);
-  else if (contentLength !== null) body = body.subarray(0, contentLength);
+  else if (contentLength !== null && body.byteLength >= contentLength) body = body.subarray(0, contentLength);
+  if (!framed.complete && status !== 204 && status !== 304 && !bodyIsJson(body)) return incompleteAnswer(inquiry);
   if (status === 204 || status === 304) return new Response(null, { status, statusText, headers });
   headers.set("content-length", String(body.byteLength));
   return new Response(body, { status, statusText, headers });
@@ -203,7 +227,7 @@ async function proxyApi(request: Request): Promise<Response> {
       }),
     ]);
     await writer.close();
-    return parseHttpResponse(raw);
+    return parseHttpResponse(raw, incoming.pathname === "/api/biller/inquiry" || incoming.pathname === "/api/biller/inquiry-batch");
   } catch (error) {
     const timedOut = error instanceof Error && error.message === "timeout";
     if (timedOut) {
@@ -215,7 +239,11 @@ async function proxyApi(request: Request): Promise<Response> {
         statusText: inquiry ? "failed" : "pending",
       }, { status: 504 });
     }
-    return Response.json({ error: "Backend VPS tidak terjangkau." }, { status: 502 });
+    const inquiry = incoming.pathname === "/api/biller/inquiry" || incoming.pathname === "/api/biller/inquiry-batch";
+    return Response.json({
+      error: inquiry ? "Jawaban VPS belum lengkap. Nominal tidak diubah." : "Jawaban VPS terputus. Ulangi permintaan.",
+      statusText: "failed",
+    }, { status: 504 });
   }
 }
 

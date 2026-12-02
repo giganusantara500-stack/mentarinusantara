@@ -165,6 +165,10 @@ function hardInquiryFailure(message: string) {
   return /gagal|gangguan|invalid|salah|tidak ditemukan|cutoff|produk|terputus|tidak dapat dihubungi|belum terpetakan/i.test(message);
 }
 
+function transportInquiry(message: string) {
+  return /backend vps|tidak lengkap|belum lengkap|membalas kosong|jawaban vps|belum mendapat jawaban|tidak terjangkau|terputus di tengah|nominal tidak diubah|tidak dikenali|waktu cek/i.test(message);
+}
+
 type BillKind = "loading" | "paid" | "due" | "unavailable" | "failed";
 
 function billKind(row: GroupBill): BillKind {
@@ -226,7 +230,8 @@ function customerDigits(category: string, number: string) {
 function inquiryFailure(message: string) {
   const text = message.replace(/\s+/g, " ").trim();
   if (/belum tersedia/i.test(text)) return "Tagihan belum tersedia";
-  if (!text) return "Gagal menghubungi biller.";
+  if (!text) return "Jawaban VPS kosong. Nominal tidak diubah.";
+  if (transportInquiry(text)) return "Jawaban VPS belum lengkap. Nominal tidak diubah.";
   const full = /^gagal\b/i.test(text) ? text : `Gagal: ${text}`;
   if (full.length <= 160) return full;
   const cut = full.slice(0, 157);
@@ -235,7 +240,7 @@ function inquiryFailure(message: string) {
 }
 
 function transientInquiry(status: number, message: string) {
-  return status === 429 || status >= 500 || /antrean|terputus|tidak lengkap|membalas kosong|tidak terjangkau|waktu cek|belum mendapat jawaban/i.test(message);
+  return status === 429 || status >= 500 || /antrean|terputus|tidak lengkap|belum lengkap|membalas kosong|jawaban vps|tidak terjangkau|waktu cek|belum mendapat jawaban|nominal tidak diubah/i.test(message);
 }
 
 async function readInquiryBody(response: Response) {
@@ -285,7 +290,14 @@ function billStatusLabel(row: GroupBill) {
   if (kind === "paid") return "LUNAS";
   if (kind === "unavailable") return "BELUM TERSEDIA";
   if (kind === "due") return "BL LUNAS";
-  return row.note || "Perlu Diperiksa";
+  if (transportInquiry(row.note || "")) return "CEK ULANG";
+  return "GAGAL";
+}
+
+function billStatusDetail(row: GroupBill) {
+  const label = billStatusLabel(row);
+  const note = (row.note || "").replace(/\s+/g, " ").trim();
+  return note && note !== label ? note : label;
 }
 
 function presentCollectiveBill(row: GroupBill): GroupBill {
@@ -462,7 +474,7 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
                     <td className="num">{formatRupiah(bill.tagihan || 0)}</td>
                     <td className="num">{formatRupiah(bill.adminFee || 0)}</td>
                     <td className="num">{formatRupiah(bill.total)}</td>
-                    <td title={billStatusLabel(bill)}>{billStatusLabel(bill)}</td>
+                    <td title={billStatusDetail(bill)}>{billStatusLabel(bill)}</td>
                   </tr>
                 ))}
                 <tr className="total">
@@ -1078,7 +1090,8 @@ export function LoketKolektifPage() {
               const admin = money.admin || (money.total >= 1000 ? chosenAdmin : 0);
               const principal = tagihan >= 1000 ? tagihan : 0;
               const paid = alreadyPaid(message, statusText);
-              const unavailable = !paid && (billUnavailable(message) || (principal < 1000 && response.ok && !hardInquiryFailure(message)));
+              const transport = transportInquiry(message) || (!response.ok && principal < 1000 && !message);
+              const unavailable = !transport && !paid && (billUnavailable(message) || (principal < 1000 && response.ok && !hardInquiryFailure(message)));
               const due = !paid && !unavailable && principal >= 1000;
               const dueAdmin = due ? (admin || chosenAdmin) : 0;
               const dueTotal = due ? principal + denda + dueAdmin : 0;
@@ -1714,7 +1727,10 @@ export function LoketKolektifPage() {
                   <td className="whitespace-nowrap px-1 py-0.5 text-right tabular-nums">{row.period === "Memuat" ? "—" : formatRupiah(row.tagihan || 0)}</td>
                   <td className="whitespace-nowrap px-1 py-0.5 text-right tabular-nums">{row.period === "Memuat" ? "—" : formatRupiah(row.adminFee || 0)}</td>
                   <td className="min-w-[11rem] whitespace-nowrap px-1 py-0.5 text-right font-semibold tabular-nums">{formatRupiah(row.total)}</td>
-                  <td className="whitespace-nowrap px-1 py-0.5" title={billStatusLabel(row)}>{billStatusLabel(row)}</td>
+                  <td className="overflow-hidden px-1 py-0.5 align-middle" title={billStatusDetail(row)}>
+                    <div className="truncate text-[11px] font-semibold leading-4">{billStatusLabel(row)}</div>
+                    {billStatusDetail(row) !== billStatusLabel(row) && <div className="truncate text-[10px] leading-4 text-slate-500">{billStatusDetail(row)}</div>}
+                  </td>
                   <td className="px-1 py-0.5 text-right whitespace-nowrap">
                     {(billKind(row) === "failed" || billKind(row) === "unavailable") && <button type="button" onClick={() => recheckOne(memberKey(row))} disabled={paying} className="mr-1 text-[11px] font-semibold leading-4 text-sky-700 disabled:opacity-40">Cek</button>}
                     <button type="button" onClick={() => releaseCustomer(memberKey(row))} className="text-[11px] font-semibold leading-4 text-rose-600">Keluarkan</button>
