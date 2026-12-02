@@ -138,22 +138,8 @@ function printBill(title: string, lines: string[]) {
   popup.print();
 }
 
-function printSheet(text: string) {
-  const popup = window.open("", "kolektif-cetak", "width=980,height=760");
-  if (!popup) return;
-  const body = text.replace(/</g, "&lt;");
-  const closeScript = "</" + "script>";
-  popup.document.write(`<!doctype html><html><head><title>Daftar Tagihan Kolektif</title><style>@page{size:A4 portrait;margin:7mm}body{margin:0}pre{font-family:"Courier New",Consolas,monospace;font-size:10pt;line-height:1.25;white-space:pre;color:#0f172a}</style></head><body><pre>${body}</pre><script>window.onload=function(){window.print()}${closeScript}</body></html>`);
-  popup.document.close();
-  popup.focus();
-}
-
 function identityLine(code: string, name: string) {
   return code ? `${code} - ${name}` : name;
-}
-
-function clip(value: string, width: number) {
-  return value.length > width ? value.slice(0, width) : value.padEnd(width);
 }
 
 function paidNotice(message: string) {
@@ -296,47 +282,211 @@ function applyDeskAdmin(row: GroupBill, plnChoice: number): GroupBill {
   return { ...row, tagihan, adminFee: admin, total: tagihan + denda + admin };
 }
 
-function rupiahCol(value: number, width: number) {
-  const text = formatRupiah(value);
-  return text.length > width ? text.slice(0, width) : text.padStart(width);
+const SHEET_CSS = `
+.sheet{font-family:"Segoe UI",Arial,sans-serif;font-size:10pt;line-height:1.35;color:#0f172a}
+.sheet h1{margin:0;font-size:14pt;letter-spacing:.04em}
+.sheet h2{margin:2px 0 10px;font-size:12pt}
+.sheet .meta{margin:0 0 8px}
+.sheet .meta p{margin:1px 0}
+.sheet table{width:100%;border-collapse:collapse;table-layout:fixed}
+.sheet th,.sheet td{border:1px solid #0f172a;padding:3px 4px;vertical-align:top;overflow-wrap:anywhere}
+.sheet th{background:#e2e8f0;font-weight:700;text-align:center}
+.sheet td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.sheet th.num{text-align:right}
+.sheet tr.total td{font-weight:700;background:#f8fafc}
+.sheet .recap{margin-top:12px}
+.sheet .signs{display:flex;justify-content:space-between;margin-top:28px;page-break-inside:avoid}
+.sheet .signs section{width:42%;text-align:center}
+.sheet .signs .space{height:56px}
+.sheet .signs .line{border-top:1px solid #0f172a;margin:0 18px;padding-top:4px}
+@page{size:A4 portrait;margin:8mm}
+@media print{
+  .kolektif-toolbar{display:none !important}
+  .kolektif-zoom{zoom:1 !important}
+  #kolektif-print{width:auto !important;min-height:0 !important;padding:0 !important;box-shadow:none !important}
+}
+`;
+
+function sheetMoney(rows: GroupBill[]) {
+  return {
+    count: rows.length,
+    tagihan: rows.reduce((sum, row) => sum + (row.tagihan || 0), 0),
+    admin: rows.reduce((sum, row) => sum + (row.adminFee || 0), 0),
+    total: rows.reduce((sum, row) => sum + (row.total || 0), 0),
+  };
 }
 
-function sheetText(group: Group, code: string, loketName: string) {
-  const period = group.bills.map((bill) => monthOf(bill.period)).find((item) => item && item !== "Memuat" && item !== "-" && item !== "Tagihan") || new Date().toLocaleDateString("id-ID", { month: "long", year: "numeric" });
-  const width = 92;
-  const rule = "=".repeat(width);
-  const line = "-".repeat(width);
-  const header = `${clip("NO", 3)} ${clip("ID PELANGGAN", 12)} ${clip("NAMA", 11)} ${clip("PERIODE", 7)} ${clip("STAND", 8)} ${"TAGIHAN".padStart(10)} ${"ADMIN".padStart(8)} ${"RP.TOTAL".padStart(11)} ${clip("STATUS", 14)}`;
-  const lines = [
-    rule,
-    "MENTARI NUSANTARA",
-    "DAFTAR TAGIHAN PELANGGAN",
-    rule,
-    `Bulan Tagihan : ${period}`,
-    `IDPP          : ${identityLine(group.loketCode || code, loketName)}`,
-    `Nama Daftar   : ${group.collector || group.name}`,
-    `Tanggal Cetak : ${new Date().toLocaleString("id-ID")}`,
-    line,
-    header,
-    line,
-  ];
-  const rowLine = (index: number, bill: GroupBill) => `${clip(String(index), 3)} ${clip(bill.number, 12)} ${clip(bill.name || "—", 11)} ${clip(compactPeriod(bill.period), 7)} ${clip(bill.stand || "-", 8)} ${rupiahCol(bill.tagihan || 0, 10)} ${rupiahCol(bill.adminFee || 0, 8)} ${rupiahCol(bill.total, 11)} ${clip(billStatusLabel(bill), 14)}`;
-  group.bills.forEach((bill, index) => lines.push(rowLine(index + 1, bill)));
-  const money = (rows: GroupBill[]) => rows.reduce((total, bill) => total + bill.total, 0);
-  const due = group.bills.filter((bill) => billKind(bill) === "due");
-  const paid = group.bills.filter((bill) => billKind(bill) === "paid");
-  const missing = group.bills.filter((bill) => billKind(bill) === "unavailable");
-  const failed = group.bills.filter((bill) => billKind(bill) === "failed");
-  const summary = (label: string, rows: GroupBill[]) => `SUBTOTAL ${label.padEnd(16)}: ${String(rows.length).padStart(4)} lembar    ${formatRupiah(money(rows))}`;
-  lines.push(line);
-  lines.push(summary("BL LUNAS", due));
-  lines.push(summary("LUNAS", paid));
-  lines.push(summary("BELUM TERSEDIA", missing));
-  lines.push(summary("GAGAL", failed));
-  lines.push(line);
-  lines.push(`RP.TOTAL ${formatRupiah(money(group.bills))}    ${group.bills.length} pelanggan`);
-  lines.push(rule);
-  return lines.join("\n");
+function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Group; code: string; loketName: string; onClose: () => void }) {
+  const [zoom, setZoom] = useState(1);
+  const period = group.bills.map((bill) => monthOf(bill.period)).find((item) => item && item !== "Memuat" && item !== "-" && item !== "Tagihan" && item !== "Lunas") || new Date().toLocaleDateString("id-ID", { month: "long", year: "numeric" });
+  const due = sheetMoney(group.bills.filter((bill) => billKind(bill) === "due"));
+  const paid = sheetMoney(group.bills.filter((bill) => billKind(bill) === "paid"));
+  const missing = sheetMoney(group.bills.filter((bill) => billKind(bill) === "unavailable"));
+  const failed = sheetMoney(group.bills.filter((bill) => billKind(bill) === "failed"));
+  const all = sheetMoney(group.bills);
+  const recap = [
+    ["BELUM LUNAS", due],
+    ["LUNAS", paid],
+    ["BELUM TERSEDIA", missing],
+    ["GAGAL", failed],
+    ["TOTAL", all],
+  ] as const;
+  const saveCopy = () => {
+    const paper = document.getElementById("kolektif-print");
+    if (!paper) return;
+    const html = `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Daftar Tagihan Kolektif</title><style>${SHEET_CSS}</style></head><body>${paper.outerHTML}</body></html>`;
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    const link = document.createElement("a");
+    const safe = (group.collector || group.name || "kolektif").replace(/[^\w.-]+/g, "-").replace(/^-|-$/g, "") || "kolektif";
+    link.href = url;
+    link.download = `daftar-tagihan-${safe}.html`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+  useEffect(() => {
+    const style = document.createElement("style");
+    style.textContent = `@media print{body.printing-kolektif > *:not(#kolektif-print-host){display:none !important}#kolektif-print-host{display:block !important}.kolektif-toolbar{display:none !important}}`;
+    document.head.appendChild(style);
+    let host: HTMLDivElement | null = null;
+    const prepare = () => {
+      if (host) return;
+      const paper = document.getElementById("kolektif-print");
+      if (!paper) return;
+      host = document.createElement("div");
+      host.id = "kolektif-print-host";
+      host.innerHTML = `<style>${SHEET_CSS}</style>${paper.outerHTML}`;
+      document.body.appendChild(host);
+      document.body.classList.add("printing-kolektif");
+    };
+    const finish = () => {
+      document.body.classList.remove("printing-kolektif");
+      host?.remove();
+      host = null;
+    };
+    window.addEventListener("beforeprint", prepare);
+    window.addEventListener("afterprint", finish);
+    return () => {
+      window.removeEventListener("beforeprint", prepare);
+      window.removeEventListener("afterprint", finish);
+      finish();
+      style.remove();
+    };
+  }, []);
+  return (
+    <div className="kolektif-preview fixed inset-0 z-50 flex flex-col bg-slate-300">
+      <style>{`${SHEET_CSS}
+@media print{
+  body *{visibility:hidden}
+  #kolektif-print-host,#kolektif-print-host *,#kolektif-print,#kolektif-print *{visibility:visible}
+}`}</style>
+      <div className="kolektif-toolbar flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-300 bg-white px-3 py-2 shadow-sm">
+        <button type="button" onClick={() => window.print()} className="rounded-md bg-amber-500 px-3 py-1.5 text-sm font-bold text-slate-950">Cetak</button>
+        <button type="button" onClick={saveCopy} className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-800">Simpan</button>
+        <div className="ml-1 flex items-center gap-1">
+          <button type="button" onClick={() => setZoom((value) => Math.max(0.6, Math.round((value - 0.1) * 10) / 10))} className="rounded-md border border-slate-300 px-2 py-1.5 text-sm font-bold text-slate-800">−</button>
+          <button type="button" onClick={() => setZoom(1)} className="min-w-16 rounded-md border border-slate-300 px-2 py-1.5 text-sm font-semibold text-slate-800">{Math.round(zoom * 100)}%</button>
+          <button type="button" onClick={() => setZoom((value) => Math.min(1.6, Math.round((value + 0.1) * 10) / 10))} className="rounded-md border border-slate-300 px-2 py-1.5 text-sm font-bold text-slate-800">+</button>
+        </div>
+        <button type="button" onClick={onClose} className="ml-auto rounded-md border border-slate-300 px-3 py-1.5 text-sm font-semibold text-slate-800">Tutup</button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto px-4 py-6">
+        <div className="kolektif-zoom mx-auto" style={{ width: "210mm", zoom }}>
+          <article id="kolektif-print" className="sheet bg-white shadow-xl" style={{ width: "210mm", minHeight: "297mm", padding: "8mm", boxSizing: "border-box" }}>
+            <h1>MENTARI NUSANTARA</h1>
+            <h2>DAFTAR TAGIHAN PELANGGAN</h2>
+            <div className="meta">
+              <p>Bulan Tagihan : {period}</p>
+              <p>IDPP : {identityLine(group.loketCode || code, loketName)}</p>
+              <p>Nama Daftar : {group.collector || group.name}</p>
+              <p>Tanggal Cetak : {new Date().toLocaleString("id-ID")}</p>
+            </div>
+            <table>
+              <colgroup>
+                <col style={{ width: "4%" }} />
+                <col style={{ width: "13%" }} />
+                <col style={{ width: "14%" }} />
+                <col style={{ width: "8%" }} />
+                <col style={{ width: "9%" }} />
+                <col style={{ width: "13%" }} />
+                <col style={{ width: "12%" }} />
+                <col style={{ width: "14%" }} />
+                <col style={{ width: "13%" }} />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>NO</th>
+                  <th>ID PELANGGAN</th>
+                  <th>NAMA PELANGGAN</th>
+                  <th>PERIODE</th>
+                  <th>STAND METER</th>
+                  <th className="num">TAGIHAN</th>
+                  <th className="num">ADMIN BANK</th>
+                  <th className="num">RP.TOTAL</th>
+                  <th>STATUS</th>
+                </tr>
+              </thead>
+              <tbody>
+                {group.bills.map((bill, index) => (
+                  <tr key={`${bill.number}-${index}`}>
+                    <td className="num">{index + 1}</td>
+                    <td>{bill.number}</td>
+                    <td>{bill.name || "—"}</td>
+                    <td>{compactPeriod(bill.period)}</td>
+                    <td>{bill.stand || "-"}</td>
+                    <td className="num">{formatRupiah(bill.tagihan || 0)}</td>
+                    <td className="num">{formatRupiah(bill.adminFee || 0)}</td>
+                    <td className="num">{formatRupiah(bill.total)}</td>
+                    <td className="status">{billStatusLabel(bill)}</td>
+                  </tr>
+                ))}
+                <tr className="total">
+                  <td colSpan={5}>TOTAL SELURUHNYA</td>
+                  <td className="num">{formatRupiah(all.tagihan)}</td>
+                  <td className="num">{formatRupiah(all.admin)}</td>
+                  <td className="num">{formatRupiah(all.total)}</td>
+                  <td>{all.count} pelanggan</td>
+                </tr>
+              </tbody>
+            </table>
+            <table className="recap">
+              <thead>
+                <tr>
+                  <th>REKAP</th>
+                  <th className="num">LEMBAR</th>
+                  <th className="num">RP TAGIHAN</th>
+                  <th className="num">RP ADMIN</th>
+                  <th className="num">RP TOTAL</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recap.map(([label, row]) => (
+                  <tr key={label} className={label === "TOTAL" ? "total" : undefined}>
+                    <td>{label}</td>
+                    <td className="num">{row.count}</td>
+                    <td className="num">{formatRupiah(row.tagihan)}</td>
+                    <td className="num">{formatRupiah(row.admin)}</td>
+                    <td className="num">{formatRupiah(row.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="signs">
+              <section>
+                <div>Dibuat Oleh</div>
+                <div className="space" />
+                <div className="line">(........................)</div>
+              </section>
+              <section>
+                <div>Diperiksa Oleh</div>
+                <div className="space" />
+                <div className="line">(........................)</div>
+              </section>
+            </div>
+          </article>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function cacheKey(userId: string) {
@@ -1496,15 +1646,7 @@ export function LoketKolektifPage() {
       </section>
     </div>
       {sheetOpen && active && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="max-h-[85vh] w-full max-w-6xl overflow-auto rounded-2xl bg-white p-4 shadow-xl">
-            <pre className="overflow-x-auto whitespace-pre font-mono text-[11px] leading-5 text-slate-800">{sheetText({ ...active, bills }, loketCode, loketName)}</pre>
-            <div className="mt-4 flex justify-end gap-2">
-              <Button onClick={() => printSheet(sheetText({ ...active, bills }, loketCode, loketName))}>CETAK</Button>
-              <Button variant="outline" onClick={() => setSheetOpen(false)}>Selesai</Button>
-            </div>
-          </div>
-        </div>
+        <CollectiveSheetPreview group={{ ...active, bills }} code={loketCode} loketName={loketName} onClose={() => setSheetOpen(false)} />
       )}
       {historyOpen && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4" onClick={() => setHistoryOpen(false)}>
