@@ -143,9 +143,35 @@ export function importLedgerSnapshot(env: LedgerEnv, snapshot: Record<string, un
   return ledgerApi(env, "import", "00000000-0000-0000-0000-000000000000", snapshot);
 }
 
-export async function walletBalance(env: LedgerEnv, actorId: string, userId = actorId) {
+export interface BalanceRead {
+  balance: number | null;
+  unavailable: boolean;
+  error?: string;
+  status: number;
+}
+
+export function balancePayload(balance: number | null): { balance?: number; balanceUnavailable?: true } {
+  if (typeof balance === "number" && Number.isFinite(balance)) return { balance };
+  return { balanceUnavailable: true };
+}
+
+export async function readWalletBalance(env: LedgerEnv, actorId: string, userId = actorId): Promise<BalanceRead> {
   const result = await ledgerApi(env, "balance", actorId, { userId });
-  return result.balance ?? 0;
+  const balance = result.balance;
+  if (result.error || (result.status && result.status >= 400) || typeof balance !== "number" || !Number.isFinite(balance)) {
+    return {
+      balance: null,
+      unavailable: true,
+      error: result.error || "Saldo belum terbaca. Angka sebelumnya tidak diubah.",
+      status: result.status && result.status >= 400 ? result.status : 503,
+    };
+  }
+  return { balance, unavailable: false, status: 200 };
+}
+
+export async function walletBalance(env: LedgerEnv, actorId: string, userId = actorId) {
+  const read = await readWalletBalance(env, actorId, userId);
+  return read.balance;
 }
 
 export async function listWalletBalances(env: LedgerEnv, actorId: string) {
@@ -158,9 +184,17 @@ export async function latestLedgerActivity(env: LedgerEnv, actorId: string) {
   return new Map(Object.entries(result.marks ?? {}).map(([id, at]) => [id, Number(at)]));
 }
 
-export async function listTickets(env: LedgerEnv, actorId: string) {
+export async function readTickets(env: LedgerEnv, actorId: string): Promise<{ tickets: DepositTicket[] | null; error?: string; status: number }> {
   const result = await ledgerApi(env, "tickets", actorId);
-  return result.tickets ?? [];
+  if (result.error || (result.status && result.status >= 400)) {
+    return { tickets: null, error: result.error || "Daftar tiket belum terbaca.", status: result.status && result.status >= 400 ? result.status : 503 };
+  }
+  return { tickets: result.tickets ?? [], status: 200 };
+}
+
+export async function listTickets(env: LedgerEnv, actorId: string) {
+  const read = await readTickets(env, actorId);
+  return read.tickets ?? [];
 }
 
 export async function listMutations(env: LedgerEnv, actorId: string) {
@@ -168,9 +202,17 @@ export async function listMutations(env: LedgerEnv, actorId: string) {
   return result.mutations ?? [];
 }
 
-export async function listNetworkSales(env: LedgerEnv, actorId: string) {
+export async function readNetworkSales(env: LedgerEnv, actorId: string): Promise<{ sales: LoketSale[] | null; error?: string; status: number }> {
   const result = await ledgerApi(env, "sales", actorId);
-  return result.sales ?? [];
+  if (result.error || (result.status && result.status >= 400)) {
+    return { sales: null, error: result.error || "Transaksi belum terbaca.", status: result.status && result.status >= 400 ? result.status : 503 };
+  }
+  return { sales: result.sales ?? [], status: 200 };
+}
+
+export async function listNetworkSales(env: LedgerEnv, actorId: string) {
+  const read = await readNetworkSales(env, actorId);
+  return read.sales ?? [];
 }
 
 export async function listSimulations(env: LedgerEnv, actorId: string) {

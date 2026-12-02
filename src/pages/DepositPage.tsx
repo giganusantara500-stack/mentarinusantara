@@ -7,7 +7,7 @@ import { Card, CardHeader } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/Form";
 import { Badge } from "@/components/ui/Badge";
-import { formatRupiah, formatWaktu } from "@/lib/format";
+import { formatRupiah, formatWaktu, knownMoney } from "@/lib/format";
 import { CopyChip } from "@/components/deposit/CopyChip";
 import { depositErrorText, depositRequest } from "@/lib/depositApi";
 import { openDepositTicket, ticketPhase } from "@/lib/depositStatus";
@@ -147,7 +147,8 @@ function DepositPanel({ onClose, tick, requestRefresh, page = false }: { onClose
   const role = profile ? dbRoleToAppRole(profile.role) : "loket";
   const canCreate = role === "loket" || role === "mitra" || role === "submitra";
   const [tab, setTab] = useState<"request" | "history" | "mutasi" | "pantauan">("request");
-  const [balance, setBalance] = useState(0);
+  const [balance, setBalance] = useState<number | null>(null);
+  const [balanceStale, setBalanceStale] = useState(false);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [mutations, setMutations] = useState<MutationRow[]>([]);
   const [amount, setAmount] = useState("");
@@ -166,14 +167,26 @@ function DepositPanel({ onClose, tick, requestRefresh, page = false }: { onClose
     try {
       const session = await supabase.auth.getSession();
       const token = session.data.session?.access_token ?? "";
-      if (!token) return;
+      if (!token) return null;
       const result = await depositRequest("/api/deposits", "GET", token);
-      if (!result.ok) return;
-      setBalance(Number(result.body.balance ?? 0));
-      setMutations((result.body.mutations ?? []) as MutationRow[]);
-      setTickets(((result.body.tickets ?? []) as Ticket[]).map(normalizeTicket));
+      if (!result.ok || result.body.balanceUnavailable === true && !Array.isArray(result.body.tickets)) {
+        setBalanceStale(true);
+        return null;
+      }
+      const money = result.body.balanceUnavailable === true ? null : knownMoney(result.body.balance);
+      if (money == null) setBalanceStale(true);
+      else {
+        setBalance(money);
+        setBalanceStale(false);
+      }
+      if (Array.isArray(result.body.mutations)) setMutations(result.body.mutations as MutationRow[]);
+      if (!Array.isArray(result.body.tickets)) return null;
+      const next = (result.body.tickets as Ticket[]).map(normalizeTicket);
+      setTickets(next);
+      return next;
     } catch {
-      /* daftar lama tetap tampil bila penyegaran gagal */
+      setBalanceStale(true);
+      return null;
     }
   };
 
@@ -218,12 +231,18 @@ function DepositPanel({ onClose, tick, requestRefresh, page = false }: { onClose
         setError("Sesi login berakhir. Masuk kembali, lalu buat tiket.");
         return;
       }
-      const result = await depositRequest("/api/deposits", "POST", token, { amount: Number(amount), bank, route: "pusat" });
+      const clientRef = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}`;
+      const result = await depositRequest("/api/deposits", "POST", token, { amount: Number(amount), bank, route: "pusat", clientRef });
       const rawTicket = result.body.ticket as (Ticket & { unique_code?: string }) | undefined;
       const ticket = rawTicket ? normalizeTicket(rawTicket) : null;
       if (!result.ok || !ticket?.id || !ticket.uniqueCode || ticket.uniqueCode === "000") {
-        if (ticket?.id) await load();
-        setError(publicNote(depositErrorText(result.status, result.body, "Tiket gagal dibuat."), role));
+        const listed = await load();
+        const stillOpen = listed?.find((item) => item.status === "pending" && (!item.expiresAt || new Date(item.expiresAt).getTime() > Date.now()));
+        if (stillOpen) {
+          setError("");
+          return;
+        }
+        setError(publicNote(depositErrorText(result.status, result.body, "Tiket belum terkonfirmasi. Muat ulang daftar sebelum membuat ulang."), role));
         return;
       }
       setTickets((current) => [ticket, ...current.filter((item) => item.id !== ticket.id)]);
@@ -300,7 +319,7 @@ function DepositPanel({ onClose, tick, requestRefresh, page = false }: { onClose
       <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3 sm:px-[1.5cm]">
         <div>
           <div className="text-sm font-semibold text-slate-900">Deposit</div>
-          <div className="text-xs text-slate-500">Saldo {formatRupiah(balance)} · {scopeText(role)}</div>
+          <div className="text-xs text-slate-500">Saldo {balance == null ? "belum terbaca" : formatRupiah(balance)}{balanceStale && balance != null ? " · pembaruan tertunda" : ""} · {scopeText(role)}</div>
         </div>
         <button onClick={onClose} className="rounded-full px-3 py-1 text-xs font-semibold text-slate-500">{page ? "Kembali" : "Tutup"}</button>
       </div>

@@ -1,10 +1,10 @@
 import { DEPOSIT_ACCOUNTS } from "../src/lib/banks";
 import { LIVE_PENDING_MS } from "../src/lib/saleWindow";
 import { networkLoketIds, touchActivity } from "./accountAdmin";
-import { attachSaleReceipts, omitFeeBreakdown, requestedMode, runBillerPayment, syncOpenNetworkSales, syncPendingSales } from "./biller";
+import { attachSaleReceipts, omitFeeBreakdown, requestedMode, runBillerPayment, syncPendingSales } from "./biller";
 import { digiflazzDeposit } from "./digiflazz";
-import { cancelOwnTicket, claimTicket, createTicket, decideTicket, distributeBalance, listMutations, listNetworkSales, listSimulations, listTickets, moneySnapshot, PUSAT_ACCOUNT, syncProviderDeposit, walletBalance, type DepositTicket } from "./ledger";
-import { listAuthUsers, loketCodeFor, makeTransferCode } from "./loketCode";
+import { balancePayload, cancelOwnTicket, claimTicket, createTicket, decideTicket, distributeBalance, listMutations, listSimulations, moneySnapshot, PUSAT_ACCOUNT, readNetworkSales, readTickets, readWalletBalance, syncProviderDeposit, walletBalance, type DepositTicket, type LoketSale } from "./ledger";
+import { loketCodeFor } from "./loketCode";
 
 interface Env {
   supabaseUrl: string;
@@ -41,9 +41,23 @@ async function readJson(response: Response) {
   }
 }
 
+const callerCache = new Map<string, { at: number; caller: Caller }>();
+const CALLER_TTL_MS = 45_000;
+const CALLER_CACHE_MAX = 20_000;
+
 export async function loadCaller(authorization: string, env: Env): Promise<Caller | null> {
   const token = authorization.replace(/^Bearer\s+/i, "");
   if (!token) return null;
+  const cached = callerCache.get(token);
+  if (cached && Date.now() - cached.at < CALLER_TTL_MS) return cached.caller;
+  const caller = await loadCallerUncached(token, env);
+  if (!caller) return null;
+  if (callerCache.size >= CALLER_CACHE_MAX) callerCache.clear();
+  callerCache.set(token, { at: Date.now(), caller });
+  return caller;
+}
+
+async function loadCallerUncached(token: string, env: Env): Promise<Caller | null> {
   const callerResponse = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
     headers: { apikey: env.anonKey, Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(12_000),
@@ -81,6 +95,58 @@ async function profileRow(env: Env, id: string) {
   });
   const rows = await readJson(response);
   return Array.isArray(rows) ? rows[0] as { role?: string; parent_id?: string | null; mitra_id?: string | null; created_by?: string | null } : null;
+}
+
+function isUuid(value: string) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+async function accountIdentity(env: Env, id: string) {
+  if (!isUuid(id)) return null;
+  const response = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${id}&select=id,role,parent_id,full_name,username,loket_code`, {
+    headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
+    signal: AbortSignal.timeout(12_000),
+  });
+  const rows = await readJson(response);
+  if (!Array.isArray(rows)) return null;
+  return (rows[0] ?? null) as { id?: string; role?: string; parent_id?: string | null; full_name?: string; username?: string; loket_code?: string } | null;
+}
+
+function jakartaDayStartIso(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  return `${parts}T00:00:00+07:00`;
+}
+
+async function amountsFor(env: Env, filter: string) {
+  let total = 0;
+  let count = 0;
+  for (let offset = 0; offset < 20000; offset += 1000) {
+    let response: Response;
+    try {
+      response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?${filter}&select=amount&limit=1000&offset=${offset}`, {
+        headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
+        signal: AbortSignal.timeout(12_000),
+      });
+    } catch {
+      return null;
+    }
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !Array.isArray(body)) return null;
+    for (const row of body) {
+      const amount = Math.round(Number(row?.amount) || 0);
+      if (amount > 0) total += amount;
+      count += 1;
+    }
+    if (body.length < 1000) break;
+  }
+  return { total, count };
+}
+
+function openOwnTicket(tickets: DepositTicket[], actorId: string) {
+  return tickets.find((ticket) => {
+    const expired = Boolean(ticket.expiresAt) && new Date(ticket.expiresAt as string).getTime() <= Date.now();
+    return ticket.loketId === actorId && ticket.status === "pending" && !expired && (ticket.route === "jaringan" ? "jaringan" : "pusat") === "pusat";
+  }) ?? null;
 }
 
 async function readPages(env: Env, path: string) {
@@ -172,12 +238,16 @@ export async function networkReconcile(env: Env, fresh = false) {
 export async function handleDepositRequest(method: string, pathname: string, body: Record<string, unknown>, caller: Caller, env: Env, authorization = "", search = "") {
   if (pathname === "/api/deposits" && method === "GET") {
     const loketCode = caller.role === "loket" ? await loketCodeFor(env, caller.id).catch(() => "") : "";
-    const [tickets, mutations, balance] = await Promise.all([
-      listTickets(env, caller.id),
+    const [ticketRead, mutations, balanceRead] = await Promise.all([
+      readTickets(env, caller.id),
       listMutations(env, caller.id),
-      walletBalance(env, caller.id),
+      readWalletBalance(env, caller.id),
     ]);
-    const visibleTickets = caller.role === "super_admin"
+    if (!ticketRead.tickets && balanceRead.unavailable) {
+      return { status: 503, body: { error: "Data deposit belum terbaca. Saldo dan tiket di layar tidak diubah menjadi Rp0.", balanceUnavailable: true, retryable: true } };
+    }
+    const tickets = ticketRead.tickets;
+    const visibleTickets = !tickets ? null : caller.role === "super_admin"
       ? tickets.filter((ticket) => !applicantWithdrew(ticket))
       : tickets.filter((ticket) => ticket.loketId === caller.id || ticket.status !== "pending");
     const visibleMutations = caller.role === "super_admin"
@@ -185,23 +255,74 @@ export async function handleDepositRequest(method: string, pathname: string, bod
       : mutations
         .filter((row) => row.accountId === caller.id)
         .map((row) => ({ ...row, note: String(row.note ?? "").replace(/super\s*admin/gi, "pusat") }));
-    return { status: 200, body: { tickets: visibleTickets, mutations: visibleMutations, accounts: DEPOSIT_ACCOUNTS, balance, loketCode } };
+    return {
+      status: 200,
+      body: {
+        ...(visibleTickets ? { tickets: visibleTickets } : { ticketsUnavailable: true }),
+        mutations: visibleMutations,
+        accounts: DEPOSIT_ACCOUNTS,
+        ...balancePayload(balanceRead.balance),
+        loketCode,
+      },
+    };
+  }
+
+  if (pathname === "/api/desk-stats" && method === "GET") {
+    if (!isUuid(caller.id)) return { status: 400, body: { error: "Akun tidak valid.", balanceUnavailable: true } };
+    const dayStart = encodeURIComponent(jakartaDayStartIso());
+    const pendingSince = encodeURIComponent(new Date(Date.now() - LIVE_PENDING_MS).toISOString());
+    const owner = `user_id=eq.${caller.id}&channel=eq.production`;
+    const [balanceRead, today, pending, identity] = await Promise.all([
+      readWalletBalance(env, caller.id),
+      amountsFor(env, `${owner}&status=eq.success&created_at=gte.${dayStart}`),
+      amountsFor(env, `${owner}&status=eq.pending&created_at=gte.${pendingSince}`),
+      caller.role === "loket" ? accountIdentity(env, caller.id) : Promise.resolve(null),
+    ]);
+    const salesReady = today != null && pending != null;
+    if (balanceRead.unavailable && !salesReady) {
+      return { status: 503, body: { error: "Saldo dan transaksi hari ini belum terbaca. Angka di layar tidak diubah menjadi Rp0.", balanceUnavailable: true, salesUnavailable: true, retryable: true } };
+    }
+    const code = typeof identity?.loket_code === "string" && /^\d{7}$/.test(identity.loket_code) ? identity.loket_code : "";
+    return {
+      status: 200,
+      body: {
+        ...balancePayload(balanceRead.balance),
+        ...(salesReady
+          ? { todayCount: today.count, todayAmount: today.total, outstanding: pending.total }
+          : { salesUnavailable: true }),
+        loketCode: code,
+      },
+    };
   }
 
   if (pathname === "/api/loket-sales" && method === "GET") {
     if (!["loket", "super_admin", "mitra", "submitra"].includes(caller.role)) {
       return { status: 403, body: { error: "Anda tidak dapat melihat transaksi loket." } };
     }
-    const [listed, simulations, balance] = await Promise.all([
-      listNetworkSales(env, caller.id),
-      listSimulations(env, caller.id),
-      walletBalance(env, caller.id),
+    const sync = new URLSearchParams(search).get("sync") === "1";
+    if (sync && caller.role === "loket") void syncPendingSales(env, caller.id).catch(() => undefined);
+    const [listed, simulations, balanceRead] = await Promise.all([
+      readNetworkSales(env, caller.id),
+      caller.role === "loket" ? Promise.resolve([] as Awaited<ReturnType<typeof listSimulations>>) : listSimulations(env, caller.id),
+      readWalletBalance(env, caller.id),
     ]);
-    if (caller.role === "loket") await syncPendingSales(env, caller.id).catch(() => undefined);
-    else await syncOpenNetworkSales(env).catch(() => undefined);
-    const sales = (await attachSaleReceipts(env, listed).catch(() => listed)).map((sale) => caller.role === "super_admin" ? sale : omitFeeBreakdown(sale));
+    const rows = listed.sales;
+    if (!rows && balanceRead.unavailable) {
+      return { status: 503, body: { error: "Transaksi dan saldo belum terbaca. Angka OS, transaksi hari ini, dan saldo tidak diubah menjadi Rp0.", balanceUnavailable: true, salesUnavailable: true, retryable: true } };
+    }
+    const sales = rows
+      ? (await attachSaleReceipts(env, rows).catch(() => rows)).map((sale) => caller.role === "super_admin" ? sale : omitFeeBreakdown(sale))
+      : null;
     const loketCode = caller.role === "loket" ? await loketCodeFor(env, caller.id).catch(() => "") : "";
-    return { status: 200, body: { sales, simulations: caller.role === "loket" ? [] : simulations, balance, loketCode } };
+    return {
+      status: 200,
+      body: {
+        ...(sales ? { sales } : { salesUnavailable: true }),
+        simulations: caller.role === "loket" ? [] : simulations,
+        ...balancePayload(balanceRead.balance),
+        loketCode,
+      },
+    };
   }
 
   if (pathname === "/api/loket-sales/cleanup" && method === "POST") {
@@ -231,7 +352,7 @@ export async function handleDepositRequest(method: string, pathname: string, bod
       body: {
         removedSimulations: Array.isArray(removed) ? removed.length : 0,
         closedPending: Array.isArray(closed) ? closed.length : 0,
-        balance,
+        ...balancePayload(balance),
         message: "Percobaan simulasi dihapus dan pending yang menggantung ditutup tanpa memotong saldo. Transaksi Sukses tetap tersimpan.",
       },
     };
@@ -272,29 +393,29 @@ export async function handleDepositRequest(method: string, pathname: string, bod
       kind: clean(body.kind),
       providerRef: clean(body.providerRef),
     });
-    let balance = Number(result.balance);
-    if (!Number.isFinite(balance)) balance = await walletBalance(env, caller.id);
-    if (!Number.isFinite(balance)) balance = 0;
+    let balance = typeof result.balance === "number" && Number.isFinite(result.balance) ? result.balance : null;
+    if (balance == null) balance = await walletBalance(env, caller.id);
     const providerSn = "sn" in result && typeof result.sn === "string" ? result.sn : "";
     const recordedStatus = "sale" in result && result.sale ? result.sale.status : "";
     const statusText = ("paymentStatus" in result && result.paymentStatus) || recordedStatus || "failed";
     const failed = statusText === "failed" || statusText === "refunded";
     console.log(`[bayar] ${result.sale ? (failed ? "gagal" : statusText) : "berhenti"} ref···${tail}${result.error ? ` ${String(result.error).replace(/\s+/g, " ").slice(0, 160)}` : ""}`);
     if (!result.sale) {
-      return { status: result.status || 409, body: { error: result.error || "Pembayaran gagal. Saldo tidak dipotong.", balance, statusText } };
+      return { status: result.status || 409, body: { error: result.error || "Pembayaran gagal. Saldo tidak dipotong.", ...balancePayload(balance), statusText } };
     }
-    const enriched = (await attachSaleReceipts(env, [result.sale]).catch(() => [result.sale]))[0] ?? result.sale;
+    const recorded = result.sale as LoketSale;
+    const enriched = (await attachSaleReceipts(env, [recorded]).catch(() => [recorded]))[0] ?? recorded;
     const sale = omitFeeBreakdown({ ...enriched, sn: enriched.sn || providerSn });
     await touchActivity(caller.id, env).catch(() => undefined);
     const inFlight = Boolean(result.error) && !failed && statusText !== "success" && statusText !== "simulated";
     if (inFlight) {
-      return { status: result.status || 409, body: { error: result.error, sale, balance, statusText, channel: sale.channel } };
+      return { status: result.status || 409, body: { error: result.error, sale, ...balancePayload(balance), statusText, channel: sale.channel } };
     }
     return {
       status: failed ? 409 : 200,
       body: {
         sale,
-        balance,
+        ...balancePayload(balance),
         channel: sale.channel,
         statusText,
         ...(failed ? { error: result.error || "Pembayaran gagal. Saldo tidak dipotong." } : {}),
@@ -312,17 +433,39 @@ export async function handleDepositRequest(method: string, pathname: string, bod
 
   if (pathname === "/api/wallet" && method === "GET") {
     const loketCode = caller.role === "loket" ? await loketCodeFor(env, caller.id).catch(() => "") : "";
-    const own = await walletBalance(env, caller.id);
-    const mainBalance = caller.role === "super_admin" ? await walletBalance(env, caller.id, PUSAT_ACCOUNT) : own;
+    const ownRead = await readWalletBalance(env, caller.id);
+    const mainRead = caller.role === "super_admin" ? await readWalletBalance(env, caller.id, PUSAT_ACCOUNT) : ownRead;
+    if (ownRead.unavailable && mainRead.unavailable) {
+      return { status: 503, body: { error: ownRead.error || "Saldo belum terbaca. Angka di layar tidak diubah menjadi Rp0.", balanceUnavailable: true, retryable: true } };
+    }
+    const own = ownRead.balance;
+    const mainBalance = mainRead.balance;
+    const shown = caller.role === "super_admin" ? mainBalance : own;
     const provider = caller.role === "super_admin" ? await digiflazzDeposit().catch(() => ({ balance: null as number | null, error: "Saldo DigiFlazz tidak dapat dihubungi." })) : { balance: null as number | null, error: "" };
-    const feeBalance = caller.role === "super_admin" ? await walletBalance(env, caller.id, "__fee__") : 0;
+    const feeRead = caller.role === "super_admin" ? await readWalletBalance(env, caller.id, "__fee__") : { balance: 0, unavailable: false, status: 200 };
+    const feeBalance = feeRead.balance;
     const snapshot = caller.role === "super_admin" ? await moneySnapshot(env, caller.id) : null;
     const networkBalance = snapshot?.wallets ?? 0;
     const providerUsed = snapshot?.providerUsed ?? 0;
     const liveProvider = provider.balance;
     const circulating = snapshot?.wallets ?? 0;
     const reconciledGap = liveProvider == null ? null : Math.round(liveProvider) - circulating;
-    return { status: 200, body: { balance: caller.role === "super_admin" ? mainBalance : own, mainBalance, loketCode, providerBalance: provider.balance, providerError: provider.error, feeBalance, feePool: mainBalance + feeBalance, networkBalance: circulating, providerUsed, reconciledGap, reconcileReady: Boolean(snapshot) } };
+    return {
+      status: 200,
+      body: {
+        ...balancePayload(shown),
+        ...(mainBalance == null ? { mainBalanceUnavailable: true } : { mainBalance }),
+        loketCode,
+        providerBalance: provider.balance,
+        providerError: provider.error,
+        ...(feeBalance == null ? {} : { feeBalance }),
+        ...(feeBalance != null && mainBalance != null ? { feePool: mainBalance + feeBalance } : {}),
+        networkBalance: circulating,
+        providerUsed,
+        reconciledGap,
+        reconcileReady: Boolean(snapshot),
+      },
+    };
   }
 
   if (pathname === "/api/wallet/sync" && method === "POST") {
@@ -352,36 +495,38 @@ export async function handleDepositRequest(method: string, pathname: string, bod
     const requested = "pusat";
     if (clean(body.route) === "jaringan") return { status: 400, body: { error: "Setoran deposit hanya ke rekening pusat. Saldo loket diisi langsung oleh Mitra." } };
     if (!Number.isFinite(amount) || amount < 10000) return { status: 400, body: { error: "Nominal deposit minimal Rp10.000." } };
-    const open = (await listTickets(env, caller.id)).find((ticket) => {
-      const expired = Boolean(ticket.expiresAt) && new Date(ticket.expiresAt as string).getTime() <= Date.now();
-      return ticket.loketId === caller.id && ticket.status === "pending" && !expired && (ticket.route === "jaringan" ? "jaringan" : "pusat") === requested;
-    });
-    if (open) return { status: 409, body: { error: "Masih ada tiket pada jalur yang sama yang menunggu keputusan." } };
-    const users = await listAuthUsers(env).catch(() => []);
-    const self = users.find((user) => user.id === caller.id);
-    const meta = (self?.user_metadata ?? {}) as Record<string, unknown>;
-    const selfProfile = await profileRow(env, caller.id);
-    const parentId = (typeof meta.parent_id === "string" && meta.parent_id) || selfProfile?.parent_id || "";
-    const parent = users.find((user) => user.id === parentId);
-    const parentMeta = (parent?.user_metadata ?? {}) as Record<string, unknown>;
-    const parentProfile = await profileRow(env, parentId);
-    const parentRole = canonRole(parentMeta.role) || canonRole(parentProfile?.role);
+    const listed = await readTickets(env, caller.id);
+    if (!listed.tickets) {
+      return { status: 503, body: { error: "Daftar tiket belum terbaca. Tiket baru tidak dibuat dan saldo tidak berubah.", balanceUnavailable: true, retryable: true } };
+    }
+    const open = openOwnTicket(listed.tickets, caller.id);
+    if (open) return { status: 200, body: { ticket: open, duplicate: true } };
+    const selfProfile = await accountIdentity(env, caller.id) ?? await profileRow(env, caller.id);
+    const parentId = selfProfile && "parent_id" in selfProfile ? (selfProfile.parent_id || "") : "";
+    const parentProfile = parentId ? await accountIdentity(env, parentId) ?? await profileRow(env, parentId) : null;
+    const parentRole = canonRole(parentProfile && "role" in parentProfile ? parentProfile.role : "");
     const bank = clean(body.bank);
     const account = accountFor(bank || DEPOSIT_ACCOUNTS[0].bank);
     if (!account) return { status: 400, body: { error: "Pilih rekening tujuan." } };
     const createdAt = new Date();
-    const uniqueCode = makeTransferCode(new Set((await listTickets(env, caller.id)).filter((ticket) => ticket.status === "pending" && ticket.uniqueCode).map((ticket) => ticket.uniqueCode as string)));
-    const loketCode = caller.role === "loket" ? await loketCodeFor(env, caller.id).catch(() => "") : "";
+    const selfName = selfProfile && "full_name" in selfProfile ? clean(selfProfile.full_name) : "";
+    const selfUser = selfProfile && "username" in selfProfile ? clean(selfProfile.username) : "";
+    const parentName = parentProfile && "full_name" in parentProfile ? clean(parentProfile.full_name) : "";
+    const parentUser = parentProfile && "username" in parentProfile ? clean(parentProfile.username) : "";
+    const storedCode = selfProfile && "loket_code" in selfProfile && typeof selfProfile.loket_code === "string" ? selfProfile.loket_code : "";
+    const loketCode = caller.role === "loket" ? (storedCode || await loketCodeFor(env, caller.id).catch(() => "")) : "";
     const baseAmount = Math.round(amount);
+    const clientRef = clean(body.clientRef).replace(/[^A-Za-z0-9:_-]/g, "").slice(0, 80);
+    if (clientRef) console.log(`[deposit] buat ${caller.id} ref ${clientRef.slice(0, 12)}`);
     const ticket: DepositTicket = {
-      id: globalThis.crypto?.randomUUID?.() ?? `${createdAt.getTime()}-${uniqueCode}`,
+      id: globalThis.crypto?.randomUUID?.() ?? `${createdAt.getTime()}`,
       loketId: caller.id,
-      loketName: clean(meta.full_name) || caller.username || (caller.role === "loket" ? "Loket" : "Mitra"),
+      loketName: selfName || selfUser || caller.username || (caller.role === "loket" ? "Loket" : "Mitra"),
       loketCode,
       amount: baseAmount,
       baseAmount,
-      uniqueCode,
-      transferAmount: baseAmount + Number(uniqueCode),
+      uniqueCode: "000",
+      transferAmount: baseAmount,
       bank: account.bank,
       accountNumber: account.accountNumber,
       accountHolder: account.holder,
@@ -391,18 +536,35 @@ export async function handleDepositRequest(method: string, pathname: string, bod
       route: requested,
       approverId: null,
       applicantRole: caller.role,
-      uplineName: parentId ? (clean(parentMeta.full_name) || clean(parentMeta.username) || "Upline") : "Pusat",
+      uplineName: parentId ? (parentName || parentUser || "Upline") : "Pusat",
       uplineRole: parentRole || "super_admin",
       createdAt: createdAt.toISOString(),
       decidedAt: null,
     };
     try {
       const created = await createTicket(env, caller.id, ticket);
-      if (created.error || !created.ticket?.id) return { status: created.status || 500, body: { error: created.error || "Database tidak mengembalikan tiket deposit." } };
-      await touchActivity(caller.id, env).catch(() => undefined);
-      return { status: 200, body: { ticket: created.ticket } };
+      if (created.ticket?.id) {
+        await touchActivity(caller.id, env).catch(() => undefined);
+        return { status: 200, body: { ticket: created.ticket } };
+      }
+      const again = await readTickets(env, caller.id);
+      const raced = again.tickets ? openOwnTicket(again.tickets, caller.id) : null;
+      if (raced) return { status: 200, body: { ticket: raced, duplicate: true } };
+      const collided = /kode unik|unique|23505|duplicate/i.test(created.error || "");
+      return {
+        status: created.status || 500,
+        body: {
+          error: collided
+            ? "Kode unik transfer bentrok dengan tiket lain. Ulangi sekali. Saldo tidak berubah."
+            : (created.error || "Database tidak mengembalikan tiket deposit. Saldo tidak berubah."),
+          retryable: true,
+        },
+      };
     } catch {
-      return { status: 500, body: { error: "Tiket gagal disimpan." } };
+      const again = await readTickets(env, caller.id);
+      const raced = again.tickets ? openOwnTicket(again.tickets, caller.id) : null;
+      if (raced) return { status: 200, body: { ticket: raced, duplicate: true } };
+      return { status: 503, body: { error: "Tiket belum terkonfirmasi. Muat ulang daftar sebelum membuat ulang. Saldo tidak berubah.", retryable: true, balanceUnavailable: true } };
     }
   }
 
@@ -415,9 +577,8 @@ export async function handleDepositRequest(method: string, pathname: string, bod
     if (scope && !scope.includes(loketId)) return { status: 403, body: { error: "Loket ini tidak berada di jaringan Anda." } };
     const target = await profileRow(env, loketId);
     if (canonRole(target?.role) !== "loket") return { status: 403, body: { error: "Saldo hanya dapat dikirim ke loket." } };
-    const users = await listAuthUsers(env);
-    const loketUser = users.find((user) => user.id === loketId);
-    const loketName = clean(loketUser?.user_metadata?.full_name) || clean(loketUser?.user_metadata?.username) || "Loket";
+    const named = await accountIdentity(env, loketId);
+    const loketName = clean(named?.full_name) || clean(named?.username) || "Loket";
     const rawRef = clean(body.clientRef);
     const clientRef = /^[A-Za-z0-9:_-]{8,80}$/.test(rawRef) ? rawRef : "";
     const result = await distributeBalance(env, caller.id, loketId, amount, loketName, clientRef);

@@ -1,6 +1,6 @@
 import { foldLabel, resolveCollectiveProduct } from "../src/lib/billerCatalog";
 import { billIsPaid, callbackKeys, digiflazzReady, displayToken, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, quoteFrom, resolveBuyerSku, sameSecret, statusDigiflazz, type DigiKind, type DigiQuote } from "./digiflazz";
-import { listNetworkSales, listSimulations, recordLoketSale, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
+import { balancePayload, listNetworkSales, listSimulations, readNetworkSales, recordLoketSale, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
 import { stampSaleBook } from "./reporting";
 import { ownerCollectives } from "./ops";
 
@@ -692,7 +692,7 @@ export async function handleBillerRequest(method: string, pathname: string, body
       if (row.status === "success" && !displayToken(sale.sn || "")) {
         try {
           const applied = await applyDigiflazzStatus(env, row);
-          const sn = displayToken(applied.body.sale?.sn || "");
+          const sn = displayToken(("sale" in applied.body ? applied.body.sale?.sn : "") || "");
           if (sn) sale = { ...sale, sn, status: "success" };
         } catch {
           /* struk tetap memakai data lokal */
@@ -705,11 +705,15 @@ export async function handleBillerRequest(method: string, pathname: string, body
   if (pathname === "/api/biller/sync" && method === "POST") {
     const changed = await syncPendingSales(env, actorId, true);
     const [listed, balance] = await Promise.all([
-      listNetworkSales(env, actorId),
+      readNetworkSales(env, actorId),
       walletBalance(env, actorId),
     ]);
-    const sales = (await attachSaleReceipts(env, listed).catch(() => listed)).map(omitFeeBreakdown);
-    return { status: 200, body: { sales, balance, checked: changed } };
+    const rows = listed.sales;
+    if (!rows) {
+      return { status: 503, body: { error: "Transaksi belum terbaca. Daftar di layar tidak dikosongkan dan saldo tidak diubah menjadi Rp0.", salesUnavailable: true, ...balancePayload(balance), checked: changed } };
+    }
+    const sales = (await attachSaleReceipts(env, rows).catch(() => rows)).map(omitFeeBreakdown);
+    return { status: 200, body: { sales, ...balancePayload(balance), checked: changed } };
   }
   return null;
 }
@@ -1034,7 +1038,7 @@ async function settleDigiflazzQuote(env: LedgerEnv, row: StoredDigiSale, quote: 
   return { status: 200, body: { sale, balance, statusText: recorded || outcome, message: ready.message } };
 }
 
-function paymentFromStatus(applied: { status: number; body: { error?: string; statusText?: string; balance?: number; sale?: { sn?: string } } }, mode: BillerMode, refId: string) {
+function paymentFromStatus(applied: { status: number; body: { error?: string; statusText?: string; balance?: number | null; sale?: { sn?: string } } }, mode: BillerMode, refId: string) {
   const statusText = applied.body.statusText || "pending";
   const sn = applied.body.sale?.sn || "";
   return {
@@ -1136,10 +1140,12 @@ async function runSync(env: LedgerEnv, actorId: string, limit: number) {
   return changed;
 }
 
+const MAX_SYNC_JOBS = 32;
+
 export function syncPendingSales(env: LedgerEnv, actorId: string, force = false) {
   const current = syncJobs.get(actorId);
   if (current) return current;
-  if (!force && Date.now() - (syncAt.get(actorId) || 0) < 20_000) return Promise.resolve(0);
+  if (!force && (Date.now() - (syncAt.get(actorId) || 0) < 60_000 || syncJobs.size >= MAX_SYNC_JOBS)) return Promise.resolve(0);
   const job = runSync(env, actorId, force ? 20 : 8).finally(() => {
     syncJobs.delete(actorId);
     syncAt.set(actorId, Date.now());

@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Modal } from "@/components/ui/Modal";
 import { Field, Input, Select } from "@/components/ui/Form";
-import { formatRupiah, formatWaktu } from "@/lib/format";
+import { formatRupiah, formatWaktu, knownMoney } from "@/lib/format";
 import { depositErrorText, depositRequest } from "@/lib/depositApi";
 import { ticketPhase } from "@/lib/depositStatus";
 import { ROLE_LABELS } from "@/lib/nav";
@@ -225,13 +225,16 @@ export function ManageSetoranPage() {
     const result = await depositRequest("/api/deposits", "GET", session.data.session?.access_token ?? "");
     if (!result.ok) { setError(depositErrorText(result.status, result.body, "Daftar setoran gagal dimuat.")); return; }
     setError("");
-    setTickets((result.body.tickets ?? []) as Ticket[]);
-    setMutations((result.body.mutations ?? []) as FundMutation[]);
+    if (Array.isArray(result.body.tickets)) setTickets(result.body.tickets as Ticket[]);
+    if (Array.isArray(result.body.mutations)) setMutations(result.body.mutations as FundMutation[]);
     const wallet = await fetch("/api/wallet", { headers });
     if (wallet.ok) {
       const body = await wallet.json();
-      setPool(Number(body.balance) || 0);
-      setPoolReady(true);
+      const poolMoney = body?.balanceUnavailable ? null : knownMoney(body?.balance);
+      if (poolMoney != null) {
+        setPool(poolMoney);
+        setPoolReady(true);
+      }
       setProvider(body.providerBalance == null ? null : Number(body.providerBalance));
       setProviderError(String(body.providerError || ""));
       setFeeBalance(Number(body.feeBalance) || 0);
@@ -246,8 +249,11 @@ export function ManageSetoranPage() {
     const body = await response.json().catch(() => null);
     setSyncing(false);
     if (!response.ok) { setError(body?.error || "Saldo DigiFlazz gagal ditarik."); return; }
-    setPool(Number(body.balance) || 0);
-    setPoolReady(true);
+    const poolMoney = body?.balanceUnavailable ? null : knownMoney(body?.balance);
+    if (poolMoney != null) {
+      setPool(poolMoney);
+      setPoolReady(true);
+    }
     setProvider(body.providerBalance == null ? null : Number(body.providerBalance));
     setProviderError("");
     setFeeBalance(Number(body.feeBalance) || 0);
@@ -479,7 +485,8 @@ export function BalanceAllocationPage() {
     const response = await fetch("/api/wallet", { headers: await authHeader() });
     if (!response.ok) return;
     const body = await response.json();
-    setPool(Number(body.balance) || 0);
+    const poolMoney = body?.balanceUnavailable ? null : knownMoney(body?.balance);
+    if (poolMoney != null) setPool(poolMoney);
     setProvider(body.providerBalance == null ? null : Number(body.providerBalance));
     setProviderError(String(body.providerError || ""));
     setFeeBalance(Number(body.feeBalance) || 0);
@@ -494,7 +501,8 @@ export function BalanceAllocationPage() {
     const body = await response.json().catch(() => null);
     setSyncing(false);
     if (!response.ok) { setError(body?.error || "Saldo DigiFlazz gagal ditarik."); return; }
-    setPool(Number(body.balance) || 0);
+    const poolMoney = body?.balanceUnavailable ? null : knownMoney(body?.balance);
+    if (poolMoney != null) setPool(poolMoney);
     setProvider(body.providerBalance == null ? null : Number(body.providerBalance));
     setProviderError("");
     setFeeBalance(Number(body.feeBalance) || 0);
@@ -527,7 +535,8 @@ export function BalanceAllocationPage() {
     if (!response.ok) { setError(body?.error || "Saldo gagal dikirim ke loket."); return; }
     transferKey.current = "";
     setTransferAmount("");
-    setPool(Number(body.balance) || 0);
+    const poolMoney = body?.balanceUnavailable ? null : knownMoney(body?.balance);
+    if (poolMoney != null) setPool(poolMoney);
     const loket = lokets.find((item) => item.id === loketId);
     setMessage(`Terkirim ke ${loket ? profileLabel(loket) : "loket"}. Saldo Utama ${formatRupiah(Number(body.balance))}. Saldo loket ${formatRupiah(Number(body.loketBalance))}.`);
   };

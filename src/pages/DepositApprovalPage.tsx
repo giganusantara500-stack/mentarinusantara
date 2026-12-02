@@ -30,7 +30,7 @@ export function DepositApprovalPage() {
     const session = await supabase.auth.getSession();
     const result = await depositRequest("/api/deposits", "GET", session.data.session?.access_token ?? "");
     if (!result.ok) { setError(depositErrorText(result.status, result.body, "Daftar setoran gagal dimuat.")); return; }
-    setTickets((result.body.tickets ?? []) as Ticket[]);
+    if (Array.isArray(result.body.tickets)) setTickets(result.body.tickets as Ticket[]);
   };
 
   useEffect(() => { load(); }, []);

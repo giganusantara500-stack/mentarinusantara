@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { knownMoney } from "./format";
 import { supabase } from "./supabase";
 import { useAuth } from "./auth";
 import { accountInNetwork, networkAccountIds } from "./network";
@@ -342,14 +343,23 @@ export function useMyWallet() {
     const response = await fetch("/api/wallet", {
       headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` },
     });
-    const body = response.ok ? await response.json() : null;
-    setWallet(body ? {
+    if (!response.ok) {
+      setLoading(false);
+      return;
+    }
+    const body = await response.json();
+    const money = body?.balanceUnavailable ? null : knownMoney(body?.balance);
+    if (money == null) {
+      setLoading(false);
+      return;
+    }
+    setWallet({
       id: user.id,
       user_id: user.id,
-      balance: Number(body.balance ?? 0),
+      balance: money,
       pending_balance: 0,
       status: "active",
-    } : null);
+    });
     setLoading(false);
   }, [user]);
 
@@ -561,8 +571,9 @@ export function useNetworkLoketSales() {
       const response = await fetch("/api/loket-sales", {
         headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` },
       });
-      const body = response.ok ? await response.json() : { sales: [], simulations: [] };
-      if (stop) return;
+      if (!response.ok) return;
+      const body = await response.json();
+      if (stop || body?.salesUnavailable || !Array.isArray(body?.sales)) return;
       const role = canonicalRole(profile.role);
       const merged = new Map<string, TransactionRow>();
       for (const sale of [...(body.simulations ?? []), ...(body.sales ?? [])] as SaleWire[]) {
@@ -572,7 +583,7 @@ export function useNetworkLoketSales() {
       setRows([...merged.values()]);
     };
     load();
-    const timer = window.setInterval(load, 8000);
+    const timer = window.setInterval(load, 20_000);
     return () => { stop = true; window.clearInterval(timer); };
   }, [profile]);
 

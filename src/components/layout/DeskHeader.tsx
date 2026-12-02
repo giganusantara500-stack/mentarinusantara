@@ -3,84 +3,72 @@ import { BadgeAlert, Landmark, LogOut, Receipt, RefreshCw, RotateCw, Store, SunM
 import { WindowCaptionButtons } from "@/components/layout/WindowCaption";
 import { useAuth } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
-import { finiteNumber, formatRupiah } from "@/lib/format";
+import { knownMoney, formatRupiah } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { apiUrl } from "@/lib/apiBase";
-import { isLivePending, isProductionSuccess } from "@/lib/saleWindow";
 
 export function useDeskStats(tick: number) {
   const { profile } = useAuth();
-  const [balance, setBalance] = useState(0);
-  const [todayCount, setTodayCount] = useState(0);
-  const [todayAmount, setTodayAmount] = useState(0);
-  const [outstanding, setOutstanding] = useState(0);
+  const [balance, setBalance] = useState<number | null>(null);
+  const [todayCount, setTodayCount] = useState<number | null>(null);
+  const [todayAmount, setTodayAmount] = useState<number | null>(null);
+  const [outstanding, setOutstanding] = useState<number | null>(null);
+  const [stale, setStale] = useState(false);
   const [loketCode, setLoketCode] = useState("");
   const [runText, setRunText] = useState("");
 
   useEffect(() => {
     if (!profile) return;
     let active = true;
-    (async () => {
-      const session = await supabase.auth.getSession();
-      const headers = { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` };
-      const [walletRes, salesRes, runRes] = await Promise.all([
-        fetch(apiUrl("/api/wallet"), { headers }),
-        fetch(apiUrl("/api/loket-sales"), { headers }),
-        fetch("/api/runtext", { headers }),
-      ]);
-      const wallet = walletRes.ok ? await walletRes.json() : null;
-      const salesBody = salesRes.ok ? await salesRes.json() : { sales: [] };
-      const sales = (salesBody.sales ?? []) as { amount: number; createdAt: string; status: string }[];
-      const today = new Date().toDateString();
-      const todaySales = sales.filter((sale) => isProductionSuccess(sale.status) && new Date(sale.createdAt).toDateString() === today);
-      const pending = sales.filter((sale) => isLivePending(sale.status, sale.createdAt)).reduce((sum, sale) => sum + finiteNumber(sale.amount), 0);
-      if (!active) return;
-      setBalance(finiteNumber(wallet?.balance ?? salesBody.balance));
-      setTodayCount(todaySales.length);
-      setTodayAmount(todaySales.reduce((sum, sale) => sum + finiteNumber(sale.amount), 0));
-      setOutstanding(pending);
-      setLoketCode(String(wallet?.loketCode || salesBody.loketCode || profile.loket_code || ""));
-      const runBody = runRes.ok ? await runRes.json() : null;
-      setRunText(String(runBody?.text ?? ""));
-    })();
-    return () => { active = false; };
-  }, [profile, tick]);
-
-  useEffect(() => {
-    if (!profile) return;
-    const timer = window.setInterval(() => {
-      void (async () => {
+    let flight = false;
+    const pull = async () => {
+      if (flight) return;
+      flight = true;
+      try {
         const session = await supabase.auth.getSession();
         const headers = { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` };
-        const [walletRes, salesRes, runRes] = await Promise.all([
-          fetch(apiUrl("/api/wallet"), { headers }),
-          fetch(apiUrl("/api/loket-sales"), { headers }),
+        const [statsRes, runRes] = await Promise.all([
+          fetch(apiUrl("/api/desk-stats"), { headers }),
           fetch("/api/runtext", { headers }),
         ]);
-        if (walletRes.ok) {
-          const wallet = await walletRes.json();
-          setBalance(finiteNumber(wallet.balance));
-          if (wallet.loketCode) setLoketCode(String(wallet.loketCode));
+        if (!active) return;
+        let balanceSeen = false;
+        let salesSeen = false;
+        if (statsRes.ok) {
+          const body = await statsRes.json() as { balance?: unknown; balanceUnavailable?: boolean; salesUnavailable?: boolean; todayCount?: unknown; todayAmount?: unknown; outstanding?: unknown; loketCode?: unknown };
+          const money = body.balanceUnavailable ? null : knownMoney(body.balance);
+          if (money != null) {
+            setBalance(money);
+            balanceSeen = true;
+          }
+          if (body.salesUnavailable !== true && knownMoney(body.todayCount) != null && knownMoney(body.todayAmount) != null && knownMoney(body.outstanding) != null) {
+            setTodayCount(knownMoney(body.todayCount));
+            setTodayAmount(knownMoney(body.todayAmount));
+            setOutstanding(knownMoney(body.outstanding));
+            salesSeen = true;
+          }
+          if (body.loketCode) setLoketCode(String(body.loketCode));
         }
         if (runRes.ok) {
           const runBody = await runRes.json();
           setRunText(String(runBody?.text ?? ""));
         }
-        if (salesRes.ok) {
-          const body = await salesRes.json();
-          const sales = (body.sales ?? []) as { amount: number; createdAt: string; status?: string }[];
-          const today = new Date().toDateString();
-          const todaySales = sales.filter((sale) => isProductionSuccess(sale.status) && new Date(sale.createdAt).toDateString() === today);
-          setTodayCount(todaySales.length);
-          setTodayAmount(todaySales.reduce((sum, sale) => sum + finiteNumber(sale.amount), 0));
-          setOutstanding(sales.filter((sale) => isLivePending(sale.status, sale.createdAt)).reduce((sum, sale) => sum + finiteNumber(sale.amount), 0));
-        }
-      })();
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [profile]);
+        setStale(!balanceSeen || !salesSeen);
+      } catch {
+        if (active) setStale(true);
+      } finally {
+        flight = false;
+      }
+    };
+    void pull();
+    const timer = window.setInterval(() => void pull(), 12_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [profile, tick]);
 
-  return { balance, todayCount, todayAmount, outstanding, loketCode, runText };
+  return { balance, todayCount, todayAmount, outstanding, stale, loketCode, runText };
 }
 
 interface HeaderProps {
@@ -134,9 +122,9 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
       </div>
       {showStats && (
         <div className="flex w-full items-stretch justify-start gap-2 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2 text-slate-900">
-          <Stat icon={Wallet} tone="bg-cyan-400 text-sky-950" label="Saldo" value={formatRupiah(stats.balance)} className="w-[220px]" />
-          <Stat icon={BadgeAlert} tone="bg-yellow-300 text-amber-950" label="OS" value={formatRupiah(stats.outstanding)} className="w-[190px]" />
-          <Stat icon={Receipt} tone="bg-lime-400 text-green-950" label="Trx Hari Ini" value={`${stats.todayCount} · ${formatRupiah(stats.todayAmount)}`} className="w-[190px]" />
+          <Stat icon={Wallet} tone="bg-cyan-400 text-sky-950" label={stats.stale && stats.balance != null ? "Saldo · tertunda" : "Saldo"} value={stats.balance == null ? "Belum terbaca" : formatRupiah(stats.balance)} className="w-[220px]" />
+          <Stat icon={BadgeAlert} tone="bg-yellow-300 text-amber-950" label={stats.stale && stats.outstanding != null ? "OS · tertunda" : "OS"} value={stats.outstanding == null ? "Belum terbaca" : formatRupiah(stats.outstanding)} className="w-[190px]" />
+          <Stat icon={Receipt} tone="bg-lime-400 text-green-950" label={stats.stale && stats.todayCount != null ? "Trx Hari Ini · tertunda" : "Trx Hari Ini"} value={stats.todayCount == null || stats.todayAmount == null ? "Belum terbaca" : `${stats.todayCount} · ${formatRupiah(stats.todayAmount)}`} className="w-[210px]" />
           <Stat icon={Store} tone="bg-sky-950 text-white" label="Loket" value={identity} hint={profile.username || deskName} wrap className="min-w-[300px] max-w-[380px]" />
         </div>
       )}

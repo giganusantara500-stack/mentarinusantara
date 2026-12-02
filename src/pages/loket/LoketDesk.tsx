@@ -2122,9 +2122,13 @@ export function LoketReportPage() {
         fetch("/api/loket-sales", { headers: { Authorization: `Bearer ${token}` } }),
         depositRequest("/api/deposits", "GET", token),
       ]);
-      const salesBody = salesRes.ok ? await salesRes.json() : { sales: [], simulations: [] };
-      setSales(((salesBody.sales ?? []) as Sale[]).filter((sale) => isProductionSuccess(sale.status)));
-      setTickets(depositRes.ok ? (depositRes.body.tickets ?? []) as typeof tickets : []);
+      if (salesRes.ok) {
+        const salesBody = await salesRes.json();
+        if (!salesBody?.salesUnavailable && Array.isArray(salesBody?.sales)) {
+          setSales((salesBody.sales as Sale[]).filter((sale) => isProductionSuccess(sale.status)));
+        }
+      }
+      if (depositRes.ok && Array.isArray(depositRes.body.tickets)) setTickets(depositRes.body.tickets as typeof tickets);
     })();
   }, [tick]);
 

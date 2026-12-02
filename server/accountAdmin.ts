@@ -1,4 +1,4 @@
-import { creditWallet, latestLedgerActivity, walletBalance } from "./ledger";
+import { creditWallet, latestLedgerActivity, readWalletBalance } from "./ledger";
 import { assignMissingLoketCodes } from "./loketCode";
 
 interface Env {
@@ -308,7 +308,7 @@ export async function getUserDetail(authorization: string, userId: string, env: 
   const grandparent = parent ? rows.find((row) => row.id === parent.parent_id) ?? null : null;
   const children = rows.filter((row) => row.parent_id === userId);
   const caller = await loadCaller(authorization, env);
-  const balance = caller ? await walletBalance(env, caller.id, userId) : 0;
+  const balanceRead = caller ? await readWalletBalance(env, caller.id, userId) : { balance: null, unavailable: true, status: 503 };
   return {
     status: 200,
     body: {
@@ -321,8 +321,10 @@ export async function getUserDetail(authorization: string, userId: string, env: 
       },
       parent,
       grandparent,
-      wallet: { id: userId, balance, pending_balance: 0, status: "active" },
-      total_deposit: balance,
+      wallet: balanceRead.unavailable
+        ? { id: userId, balance: null, pending_balance: 0, status: "unknown", balanceUnavailable: true }
+        : { id: userId, balance: balanceRead.balance, pending_balance: 0, status: "active" },
+      total_deposit: balanceRead.balance,
       total_tx_count: 0,
       total_tx_volume: 0,
       total_cms: 0,

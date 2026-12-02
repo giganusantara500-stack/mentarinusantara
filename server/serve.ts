@@ -25,7 +25,9 @@ loadDotEnv();
 const port = Number(process.env.API_PORT || 8787);
 const host = process.env.API_HOST || "0.0.0.0";
 const origin = process.env.API_CORS_ORIGIN || "*";
+const maxActive = Number(process.env.API_MAX_ACTIVE || 512);
 const env = apiEnvFrom(process.env);
+let active = 0;
 
 const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
   req.socket?.setKeepAlive(true, 10_000);
@@ -42,6 +44,16 @@ const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
     return;
   }
   const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+  if (active >= maxActive) {
+    sendJson(res, 503, {
+      error: "Server sedang melayani banyak loket. Saldo dan tiket tidak diubah menjadi Rp0. Ulangi sesaat lagi.",
+      balanceUnavailable: true,
+      salesUnavailable: true,
+      retryable: true,
+      statusText: "failed",
+    });
+    return;
+  }
   const streamInquiry = req.method === "POST" && (pathname === "/api/biller/inquiry" || pathname === "/api/biller/inquiry-batch");
   let pulse: ReturnType<typeof setInterval> | undefined;
   if (streamInquiry) {
@@ -56,6 +68,7 @@ const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
     }, 3000);
     pulse.unref?.();
   }
+  active += 1;
   const started = Date.now();
   try {
     await handleNodeApi(req, res, env);
@@ -65,6 +78,7 @@ const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
     if (res.writableEnded) return;
     sendJson(res, 500, { error: "VPS tidak selesai membalas. Coba lagi. Nominal tidak diubah.", statusText: "failed", detail: detail.slice(0, 160) });
   } finally {
+    active = Math.max(0, active - 1);
     if (pulse) clearInterval(pulse);
     if (streamInquiry) console.log(`[inquiry-http] ${pathname} ${Date.now() - started}ms`);
   }

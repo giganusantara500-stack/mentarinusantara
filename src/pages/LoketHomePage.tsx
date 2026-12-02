@@ -21,11 +21,13 @@ export function LoketHomePage() {
       const response = await fetch("/api/loket-sales", {
         headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` },
       });
-      const body = response.ok ? await response.json() : { sales: [], simulations: [] };
-      if (!stop) setSales(body.sales ?? []);
+      if (!response.ok) return;
+      const body = await response.json();
+      if (stop || body?.salesUnavailable || !Array.isArray(body?.sales)) return;
+      setSales(body.sales);
     };
     load();
-    const timer = window.setInterval(load, 5000);
+    const timer = window.setInterval(load, 20_000);
     return () => { stop = true; window.clearInterval(timer); };
   }, [tick]);
 

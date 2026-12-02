@@ -6,7 +6,7 @@ import { PageContainer } from "@/components/PageContainer";
 import { CapaianChart } from "@/components/dashboard/CapaianChart";
 import { WelcomeGreeting } from "@/components/dashboard/WelcomeGreeting";
 import { isLivePending } from "@/lib/saleWindow";
-import { formatRupiah } from "@/lib/format";
+import { formatRupiah, knownMoney } from "@/lib/format";
 import { apiUrl } from "@/lib/apiBase";
 import { buildThreeMonthSheets, buildThreeMonthSums, isCountedSale } from "@/lib/sheetChart";
 import { depositRequest } from "@/lib/depositApi";
@@ -150,8 +150,9 @@ export function OpsDashboardPage() {
       const body = depositRes.ok ? depositRes.body : null;
       const wallet = walletRes.ok ? await walletRes.json() : null;
       if (stop) return;
-      setTickets((body?.tickets ?? []) as CmsTicket[]);
-      setMainBalance(Number(wallet?.mainBalance ?? wallet?.balance ?? 0));
+      if (Array.isArray(body?.tickets)) setTickets(body.tickets as CmsTicket[]);
+      const money = !wallet || wallet.balanceUnavailable ? null : knownMoney(wallet.mainBalance ?? wallet.balance);
+      if (money != null) setMainBalance(money);
       setProviderBalance(wallet?.providerBalance == null ? null : Number(wallet.providerBalance));
       setFeeBalance(Number(wallet?.feeBalance) || 0);
       setReconciledGap(wallet?.reconciledGap == null ? null : Number(wallet.reconciledGap));
@@ -171,7 +172,8 @@ export function OpsDashboardPage() {
         ]);
         if (walletRes.ok) {
           const wallet = await walletRes.json();
-          setMainBalance(Number(wallet?.mainBalance ?? wallet?.balance ?? 0));
+          const money = wallet.balanceUnavailable ? null : knownMoney(wallet.mainBalance ?? wallet.balance);
+          if (money != null) setMainBalance(money);
           setProviderBalance(wallet?.providerBalance == null ? null : Number(wallet.providerBalance));
           setFeeBalance(Number(wallet?.feeBalance) || 0);
           setReconciledGap(wallet?.reconciledGap == null ? null : Number(wallet.reconciledGap));
@@ -264,8 +266,9 @@ export function OpsDashboardPage() {
           ]);
           const body = depositRes.ok ? depositRes.body : null;
           const wallet = walletRes.ok ? await walletRes.json() : null;
-          setTickets((body?.tickets ?? []) as CmsTicket[]);
-          setMainBalance(Number(wallet?.mainBalance ?? wallet?.balance ?? 0));
+          if (Array.isArray(body?.tickets)) setTickets(body.tickets as CmsTicket[]);
+          const money = !wallet || wallet.balanceUnavailable ? null : knownMoney(wallet.mainBalance ?? wallet.balance);
+          if (money != null) setMainBalance(money);
           setProviderBalance(wallet?.providerBalance == null ? null : Number(wallet.providerBalance));
           setFeeBalance(Number(wallet?.feeBalance) || 0);
           setReconciledGap(wallet?.reconciledGap == null ? null : Number(wallet.reconciledGap));

@@ -3,6 +3,16 @@ export function finiteNumber(value: unknown, fallback = 0): number {
   return Number.isFinite(numeric) ? numeric : fallback;
 }
 
+/** Angka yang benar-benar ada di respons. Kosong, null, dan NaN bukan saldo Rp0. */
+export function knownMoney(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : null;
+  }
+  return null;
+}
+
 export function formatRupiah(amount: number): string {
   const safe = finiteNumber(amount, 0);
   const sign = safe < 0 ? "-" : "";

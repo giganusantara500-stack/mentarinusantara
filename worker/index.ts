@@ -207,6 +207,108 @@ function parseHttpResponse(raw: Uint8Array, inquiry = false): Response {
   return new Response(body, { status, statusText, headers });
 }
 
+type ProxyKind = "read" | "deposit" | "inquiry" | "payment" | "write";
+
+function requestKind(method: string, pathname: string): ProxyKind {
+  if (pathname === "/api/biller/inquiry" || pathname === "/api/biller/inquiry-batch") return "inquiry";
+  if (method === "GET" || method === "HEAD") return "read";
+  if (method === "POST" && pathname === "/api/deposits") return "deposit";
+  if (method === "POST" && (pathname === "/api/loket-sales" || pathname.startsWith("/api/biller/"))) return "payment";
+  return "write";
+}
+
+function waitBudget(kind: ProxyKind) {
+  if (kind === "payment" || kind === "inquiry") return 100_000;
+  if (kind === "deposit") return 45_000;
+  return 30_000;
+}
+
+function transportFailure(kind: ProxyKind, timedOut: boolean, detail: string) {
+  const clipped = detail.slice(0, 160);
+  if (kind === "inquiry") {
+    return Response.json({
+      error: timedOut
+        ? "Cek tagihan belum mendapat jawaban dari VPS. Nominal tidak diubah menjadi Rp0."
+        : "Jawaban VPS belum lengkap. Nominal tidak diubah.",
+      statusText: "failed",
+      balanceUnavailable: true,
+      detail: clipped,
+    }, { status: 504 });
+  }
+  if (kind === "read") {
+    return Response.json({
+      error: timedOut
+        ? "Saldo dan transaksi belum terbaca tepat waktu. Angka di layar tidak diubah menjadi Rp0."
+        : "Sambungan ke server terputus saat membaca saldo. Angka di layar tidak diubah menjadi Rp0.",
+      statusText: "failed",
+      balanceUnavailable: true,
+      salesUnavailable: true,
+      retryable: !timedOut,
+      detail: clipped,
+    }, { status: 504 });
+  }
+  if (kind === "deposit") {
+    return Response.json({
+      error: "Server belum mengonfirmasi tiket deposit. Daftar tiket dimuat ulang. Tiket yang sama tidak dibuat ganda dan saldo tidak berubah.",
+      statusText: "failed",
+      balanceUnavailable: true,
+      uncertain: true,
+      retryable: false,
+      detail: clipped,
+    }, { status: 504 });
+  }
+  if (kind === "payment") {
+    return Response.json({
+      error: timedOut
+        ? "Pembayaran belum mendapat jawaban tepat waktu. Cek status sebelum mengulang. Saldo hanya terpotong bila status Sukses."
+        : "Jawaban pembayaran terputus. Cek status sebelum mengulang. Saldo tidak diubah menjadi Rp0.",
+      statusText: timedOut ? "pending" : "failed",
+      balanceUnavailable: true,
+      uncertain: true,
+      detail: clipped,
+    }, { status: 504 });
+  }
+  return Response.json({
+    error: timedOut
+      ? "Server belum selesai menjawab. Data saldo tidak diubah menjadi Rp0."
+      : "Sambungan ke server terputus. Data saldo tidak diubah menjadi Rp0.",
+    statusText: "failed",
+    balanceUnavailable: true,
+    uncertain: true,
+    detail: clipped,
+  }, { status: 504 });
+}
+
+async function exchange(method: string, path: string, request: Request, body: Uint8Array | null, waitMs: number) {
+  const socket = connect({ hostname: UPSTREAM_HOST, port: UPSTREAM_PORT }, { secureTransport: "off", allowHalfOpen: true });
+  const pending = readHttpMessage(socket.readable);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await socket.opened;
+    const writer = socket.writable.getWriter();
+    await writer.write(encodeRequest(method, path, request, body));
+    try {
+      await writer.close();
+    } catch (error) {
+      console.log(`[proxy] tulis selesai ${error instanceof Error ? error.message : "tutup"}`);
+    }
+    return await Promise.race([
+      pending,
+      new Promise<Uint8Array>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("timeout")), waitMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    pending.catch(() => undefined);
+    try {
+      await socket.close();
+    } catch {
+      /* soket sudah tertutup */
+    }
+  }
+}
+
 async function proxyApi(request: Request): Promise<Response> {
   const incoming = new URL(request.url);
   const method = request.method.toUpperCase();
@@ -217,48 +319,32 @@ async function proxyApi(request: Request): Promise<Response> {
 
   const hasBody = method !== "GET" && method !== "HEAD";
   const body = hasBody ? new Uint8Array(await request.arrayBuffer()) : null;
+  const kind = requestKind(method, incoming.pathname);
+  const inquiry = kind === "inquiry";
+  const attempts = kind === "read" || kind === "deposit" ? 2 : 1;
+  let lastError: unknown;
 
-  try {
-    const socket = connect({ hostname: UPSTREAM_HOST, port: UPSTREAM_PORT }, { secureTransport: "off" });
-    await socket.opened;
-    const pending = readHttpMessage(socket.readable);
-    const writer = socket.writable.getWriter();
-    await writer.write(encodeRequest(method, path, request, body));
-    const waitMs = method === "POST" && (incoming.pathname === "/api/loket-sales" || incoming.pathname === "/api/biller/status" || incoming.pathname === "/api/biller/sync") ? 100_000 : 180_000;
-    const inquiry = incoming.pathname === "/api/biller/inquiry" || incoming.pathname === "/api/biller/inquiry-batch";
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const raw = await Promise.race([
-      pending.finally(() => { if (timer) clearTimeout(timer); }),
-      new Promise<Uint8Array>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error("timeout")), waitMs);
-      }),
-    ]);
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      await writer.close();
+      const raw = await exchange(method, path, request, body, waitBudget(kind));
+      const response = parseHttpResponse(raw, inquiry);
+      if (attempt < attempts && response.status === 504) {
+        console.log(`[proxy] ulang ${incoming.pathname} jawaban tidak utuh`);
+        continue;
+      }
+      return response;
     } catch (error) {
-      console.log(`[proxy] soket sudah tertutup ${incoming.pathname} ${error instanceof Error ? error.message : "tutup"}`);
+      lastError = error;
+      const timedOut = error instanceof Error && error.message === "timeout";
+      const detail = error instanceof Error ? error.message : "gangguan";
+      console.log(`[proxy] ${timedOut ? "waktu habis" : "sambungan putus"} ${incoming.pathname} ${detail}`);
+      if (timedOut || attempt === attempts) return transportFailure(kind, timedOut, detail);
+      console.log(`[proxy] ulang ${incoming.pathname} sambungan`);
     }
-    return parseHttpResponse(raw, inquiry);
-  } catch (error) {
-    const timedOut = error instanceof Error && error.message === "timeout";
-    const inquiry = incoming.pathname === "/api/biller/inquiry" || incoming.pathname === "/api/biller/inquiry-batch";
-    const detail = error instanceof Error ? error.message : "gangguan";
-    console.log(`[proxy] ${timedOut ? "waktu habis" : "sambungan putus"} ${incoming.pathname} ${detail}`);
-    if (timedOut) {
-      return Response.json({
-        error: inquiry
-          ? "Cek tagihan belum mendapat jawaban dari VPS. Nominal tidak diubah menjadi Rp0."
-          : "Pembayaran belum mendapat jawaban tepat waktu. Cek status sebelum mengulang. Saldo hanya terpotong bila status Sukses.",
-        statusText: inquiry ? "failed" : "pending",
-        detail: detail.slice(0, 160),
-      }, { status: 504 });
-    }
-    return Response.json({
-      error: inquiry ? "Jawaban VPS belum lengkap. Nominal tidak diubah." : "Jawaban VPS terputus. Ulangi permintaan.",
-      statusText: "failed",
-      detail: detail.slice(0, 160),
-    }, { status: 504 });
   }
+
+  const detail = lastError instanceof Error ? lastError.message : "gangguan";
+  return transportFailure(kind, false, detail);
 }
 
 export default {

@@ -55,11 +55,12 @@ interface DetailData {
   } | null;
   wallet: {
     id: string;
-    balance: number;
+    balance: number | null;
     pending_balance: number;
     status: string;
+    balanceUnavailable?: boolean;
   } | null;
-  total_deposit: number;
+  total_deposit: number | null;
   total_tx_count: number;
   total_tx_volume: number;
   total_cms: number;
@@ -337,14 +338,14 @@ export function UserDetailPage({ userId, onBack }: Props) {
           icon={Wallet}
           tone="blue"
           label="Saldo Saat Ini"
-          value={formatRupiah(data.wallet?.balance ?? 0)}
-          hint={data.wallet ? `Pending: ${formatRupiah(data.wallet.pending_balance)}` : "Wallet belum dibuat"}
+          value={data.wallet?.balanceUnavailable || data.wallet?.balance == null ? "Belum terbaca" : formatRupiah(data.wallet.balance)}
+          hint={data.wallet?.balanceUnavailable ? "Saldo belum terbaca. Bukan Rp0." : data.wallet ? `Pending: ${formatRupiah(data.wallet.pending_balance)}` : "Wallet belum dibuat"}
         />
         <SummaryCard
           icon={TrendingUp}
           tone="emerald"
           label="Total Deposit"
-          value={formatRupiah(data.total_deposit)}
+          value={data.total_deposit == null ? "Belum terbaca" : formatRupiah(data.total_deposit)}
         />
         <SummaryCard
           icon={Receipt}
