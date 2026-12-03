@@ -64,7 +64,7 @@ interface Bill {
 }
 
 interface Member { number: string; name: string; product?: string }
-interface GroupBill { number: string; name: string; product?: string; period: string; total: number; status: "LUNAS" | "BL LNS" | "LAINNYA"; note?: string; sku?: string; providerRef?: string; menuCategory?: string; menuProduct?: string; tagihan?: number; denda?: number; adminFee?: number; providerCost?: number; stand?: string; checkedAt?: number }
+interface GroupBill { number: string; name: string; product?: string; period: string; total: number; status: "LUNAS" | "BL LNS" | "LAINNYA"; note?: string; sku?: string; providerRef?: string; provider?: string; menuCategory?: string; menuProduct?: string; tagihan?: number; denda?: number; adminFee?: number; providerCost?: number; stand?: string; checkedAt?: number }
 interface Group {
   id: string;
   name: string;
@@ -1109,6 +1109,7 @@ export function LoketKolektifPage() {
                 note: paid ? "LUNAS" : due ? "" : unavailable ? "BELUM TERSEDIA" : inquiryFailure(message),
                 sku: String(body.buyerSkuCode || catalog?.sku || ""),
                 providerRef: String(body.providerRef || ""),
+                provider: String(body.provider || body.billerUsed || ""),
                 menuCategory: category,
                 menuProduct: product,
                 tagihan: due ? principal : 0,
@@ -1315,6 +1316,8 @@ export function LoketKolektifPage() {
               channel: "digiflazz",
               clientRef: ref,
               providerRef: row.providerRef || ref,
+              provider: row.provider || "",
+              billerUsed: row.provider || "",
               buyerSkuCode: row.sku,
               category: row.menuCategory || canonicalCategory(row.product),
               product: row.menuProduct || row.product || canonicalCategory(row.product),

@@ -26,8 +26,18 @@ const port = Number(process.env.API_PORT || 8787);
 const host = process.env.API_HOST || "0.0.0.0";
 const origin = process.env.API_CORS_ORIGIN || "*";
 const maxActive = Number(process.env.API_MAX_ACTIVE || 512);
+const maxMoney = Number(process.env.API_MAX_MONEY || 256);
+const maxInquiry = Number(process.env.API_MAX_INQUIRY || 48);
 const env = apiEnvFrom(process.env);
-let active = 0;
+let moneyActive = 0;
+let inquiryActive = 0;
+let otherActive = 0;
+
+function requestLane(pathname: string) {
+  if (pathname === "/api/desk-stats" || pathname === "/api/wallet" || pathname.startsWith("/api/wallet/") || pathname === "/api/deposits" || pathname.startsWith("/api/deposits/")) return "money" as const;
+  if (pathname === "/api/biller/inquiry" || pathname === "/api/biller/inquiry-batch") return "inquiry" as const;
+  return "other" as const;
+}
 
 const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
   req.socket?.setKeepAlive(true, 10_000);
@@ -44,7 +54,28 @@ const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
     return;
   }
   const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
-  if (active >= maxActive) {
+  const lane = requestLane(pathname);
+  const busy = moneyActive + inquiryActive + otherActive;
+  if (lane === "inquiry" && inquiryActive >= maxInquiry) {
+    sendJson(res, 503, {
+      error: "Antrean cek tagihan sedang penuh. Saldo tidak dicek ulang dan tidak diubah menjadi Rp0.",
+      statusText: "failed",
+      retryable: true,
+      balanceUnavailable: true,
+    });
+    return;
+  }
+  if (lane === "money" && moneyActive >= maxMoney) {
+    sendJson(res, 503, {
+      error: "Server sedang melayani banyak loket. Saldo dan tiket tidak diubah menjadi Rp0. Ulangi sesaat lagi.",
+      balanceUnavailable: true,
+      salesUnavailable: true,
+      retryable: true,
+      statusText: "failed",
+    });
+    return;
+  }
+  if (lane !== "money" && busy >= maxActive) {
     sendJson(res, 503, {
       error: "Server sedang melayani banyak loket. Saldo dan tiket tidak diubah menjadi Rp0. Ulangi sesaat lagi.",
       balanceUnavailable: true,
@@ -68,7 +99,9 @@ const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
     }, 3000);
     pulse.unref?.();
   }
-  active += 1;
+  if (lane === "money") moneyActive += 1;
+  else if (lane === "inquiry") inquiryActive += 1;
+  else otherActive += 1;
   const started = Date.now();
   try {
     await handleNodeApi(req, res, env);
@@ -78,7 +111,9 @@ const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
     if (res.writableEnded) return;
     sendJson(res, 500, { error: "VPS tidak selesai membalas. Coba lagi. Nominal tidak diubah.", statusText: "failed", detail: detail.slice(0, 160) });
   } finally {
-    active = Math.max(0, active - 1);
+    if (lane === "money") moneyActive = Math.max(0, moneyActive - 1);
+    else if (lane === "inquiry") inquiryActive = Math.max(0, inquiryActive - 1);
+    else otherActive = Math.max(0, otherActive - 1);
     if (pulse) clearInterval(pulse);
     if (streamInquiry) console.log(`[inquiry-http] ${pathname} ${Date.now() - started}ms`);
   }

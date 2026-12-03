@@ -3,6 +3,8 @@ import { billIsPaid, callbackKeys, digiflazzReady, displayToken, inquireDigiflaz
 import { balancePayload, listNetworkSales, listSimulations, readNetworkSales, recordLoketSale, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
 import { stampSaleBook } from "./reporting";
 import { ownerCollectives } from "./ops";
+import { inquirePln, payPln, plnPublicConfig, statusPln } from "./pln/router";
+import { plnProductOf, type PlnBill } from "./pln/schema";
 
 export type BillerMode = "simulation" | "h2h";
 export type PaymentStatus = "simulated" | "pending" | "success" | "failed" | "refunded";
@@ -17,8 +19,15 @@ export interface BillQuote {
   total: number;
   providerCost: number;
   providerAdmin?: number;
+  providerFee?: number;
   stand?: string;
   lines?: { period: string; amount: number | null; denda: number | null }[];
+  provider?: string;
+  billerUsed?: string;
+  token?: string;
+  meterNumber?: string;
+  rc?: string;
+  receipt?: string;
 }
 
 interface InquiryInput {
@@ -47,6 +56,7 @@ interface PayInput extends InquiryInput {
   loketCode?: string;
   parentId?: string;
   providerRef?: string;
+  provider?: string;
   outcome?: "pending" | "success" | "failed" | "refund";
 }
 
@@ -59,8 +69,30 @@ interface ProviderResult {
 }
 
 interface BillerProvider {
-  inquire(input: InquiryInput): Promise<{ status: "found" | "not_found" | "unavailable" | "paid"; message?: string; bill?: BillQuote; providerRef?: string; buyerSkuCode?: string }>;
-  submit(input: InquiryInput & { clientRef: string; bill: BillQuote; providerRef?: string }): Promise<ProviderResult>;
+  inquire(input: InquiryInput): Promise<{ status: "found" | "not_found" | "unavailable" | "paid"; message?: string; bill?: BillQuote; providerRef?: string; buyerSkuCode?: string; provider?: string }>;
+  submit(input: InquiryInput & { clientRef: string; bill: BillQuote; providerRef?: string; provider?: string }): Promise<ProviderResult>;
+}
+
+function billFromPln(row: PlnBill): BillQuote {
+  return {
+    customerName: row.customerName,
+    period: row.period,
+    amount: row.amount,
+    denda: row.denda,
+    adminFee: row.adminFee,
+    collfee: 0,
+    total: row.total,
+    providerCost: row.providerCost,
+    providerAdmin: row.providerAdmin,
+    providerFee: row.providerFee,
+    stand: row.meterNumber,
+    provider: row.billerUsed,
+    billerUsed: row.billerUsed,
+    token: row.token,
+    meterNumber: row.meterNumber,
+    rc: row.rc,
+    receipt: row.receipt,
+  };
 }
 
 function clean(value: unknown) {
@@ -311,6 +343,19 @@ async function paceInquiry() {
 
 const h2hProvider: BillerProvider = {
   async inquire(input) {
+    if (plnProductOf(input.category, input.product)) {
+      const row = await inquirePln({
+        category: input.category,
+        product: input.product,
+        customerNumber: inquiryCustomer(input.category, input.product, input.customerNumber),
+        adminFee: input.adminFee,
+        ref: clean(input.refId),
+        sku: clean(input.buyerSkuCode),
+      });
+      const status = row.phase === "found" || row.phase === "paid" || row.phase === "not_found" ? row.phase : "unavailable";
+      console.log(`[pln] inquiry ${row.billerUsed} ${row.product} ${status}`);
+      return { status, message: row.message, bill: billFromPln(row), providerRef: row.ref, buyerSkuCode: row.sku, provider: row.billerUsed };
+    }
     if (!digiflazzReady()) return { status: "unavailable", message: "Username atau API key DigiFlazz belum diisi di server VPS. Saldo tidak berubah." };
     const kind = productKind(input.category, input.product, clean(input.kind));
     const sku = await resolveBuyerSku(kind, input.category, input.product, clean(input.buyerSkuCode));
@@ -363,6 +408,21 @@ const h2hProvider: BillerProvider = {
     }
   },
   async submit(input) {
+    if (plnProductOf(input.category, input.product)) {
+      const row = await payPln({
+        category: input.category,
+        product: input.product,
+        customerNumber: input.customerNumber,
+        adminFee: input.adminFee,
+        amount: input.bill.amount || input.bill.total,
+        ref: clean(input.providerRef) || input.clientRef,
+        sku: clean(input.buyerSkuCode),
+        provider: clean(input.provider) || clean(input.bill.billerUsed) || clean(input.bill.provider),
+      });
+      const outcome = row.phase === "success" ? "success" : row.phase === "pending" ? "pending" : "failed";
+      console.log(`[pln] bayar ${row.billerUsed} ${row.product} ${outcome} ref···${(row.ref || input.clientRef).slice(-6)}`);
+      return { outcome, providerRef: row.ref, message: row.message, bill: billFromPln(row), sn: row.token || row.serial };
+    }
     if (!digiflazzReady()) return { outcome: "failed", message: "Username atau API key DigiFlazz belum diisi di server VPS." };
     try {
       const quote = await payDigiflazz({
@@ -439,9 +499,12 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
     collfee: inquiry.bill.collfee,
     providerCost: inquiry.bill.providerCost,
   });
+  const billerUsed = clean(input.provider) || clean(inquiry.bill.billerUsed) || clean(inquiry.bill.provider) || (plnProductOf(input.category, input.product) ? "digiflazz" : "");
   const receipt: DigiMeta = {
     buyerSkuCode: sku,
     kind,
+    provider: billerUsed || undefined,
+    billerUsed: billerUsed || undefined,
     customerNumber: input.customerNumber,
     refId,
     adminFee: priced.adminFee,
@@ -498,14 +561,38 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
     return { error: "Transaksi ini sedang diproses. Cek status sebelum mengulang.", status: 409, balance, sale: pending.sale, paymentStatus: "pending" as PaymentStatus, mode, providerRef: refId };
   }
   console.log(`[bayar] kirim ${kind} ${sku} ref···${refTail}`);
-  const submitted = await h2hProvider.submit({ ...input, buyerSkuCode: sku, kind, bill: inquiry.bill, providerRef: refId, clientRef: refId });
+  const submitted = await h2hProvider.submit({ ...input, buyerSkuCode: sku, kind, bill: inquiry.bill, providerRef: refId, clientRef: refId, provider: billerUsed });
   console.log(`[bayar] provider ${submitted.outcome} ref···${refTail}`);
   const charged = submitted.bill && submitted.bill.total >= 1000 ? submitted.bill : inquiry.bill;
   const providerCost = settledProviderCost(charged.providerCost, priced.providerCost, priced.amount);
   let outcome: "pending" | "success" | "failed" = submitted.outcome === "pending" ? "pending" : submitted.outcome;
   let providerSn = displayToken(submitted.sn || "");
   if (providerSn && outcome !== "failed") outcome = "success";
-  if (outcome !== "success") {
+  if (outcome !== "success" && billerUsed === "rajabiller") {
+    try {
+      const checked = await statusPln({
+        category: input.category,
+        product: input.product,
+        customerNumber: input.customerNumber,
+        adminFee: priced.adminFee,
+        amount: priced.tagihan,
+        ref: refId,
+        provider: "rajabiller",
+        sku,
+      });
+      const checkedSn = displayToken(checked?.token || "");
+      if (checked && (checked.phase === "success" || checked.phase === "paid" || checkedSn)) {
+        outcome = "success";
+        providerSn = checkedSn || providerSn;
+      } else if (checked?.phase === "failed" && outcome === "failed") {
+        outcome = "failed";
+      } else {
+        outcome = "pending";
+      }
+    } catch {
+      if (outcome === "failed") outcome = "pending";
+    }
+  } else if (outcome !== "success") {
     try {
       const checked = quoteWithToken(await statusDigiflazz({ kind, sku, customerNumber: input.customerNumber, refId }));
       const checkedSn = displayToken(checked.sn || "");
@@ -576,6 +663,9 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
 }
 
 export async function handleBillerRequest(method: string, pathname: string, body: Record<string, unknown>, actorId: string, env: LedgerEnv) {
+  if (pathname === "/api/biller/pln" && method === "GET") {
+    return { status: 200, body: plnPublicConfig() };
+  }
   if (pathname === "/api/biller/inquiry" && method === "POST") {
     const mode = requestedMode(body.mode ?? body.channel);
     const category = clean(body.category);
@@ -600,9 +690,9 @@ export async function handleBillerRequest(method: string, pathname: string, body
       const remembered = result.bill && !sentCustomerName(providerName) ? await directorySoon(env, actorId) : null;
       const bill = result.bill && remembered ? withRememberedName(result.bill, customerNumber, remembered) : result.bill;
       if (result.bill) noteInquiryName(customerNumber, providerName, bill?.customerName || "");
-      if (result.status === "paid") return { status: 200, body: { mode, statusText: "paid", message: result.message, bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode } };
-      if (result.status !== "found") return { status: result.status === "not_found" ? 404 : 409, body: { error: result.message, mode, statusText: result.status } };
-      return { status: 200, body: { mode, statusText: "found", bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode } };
+      if (result.status === "paid") return { status: 200, body: { mode, statusText: "paid", message: result.message, bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode, provider: result.provider, billerUsed: result.provider } };
+      if (result.status !== "found") return { status: result.status === "not_found" ? 404 : 409, body: { error: result.message, mode, statusText: result.status, provider: result.provider, billerUsed: result.provider } };
+      return { status: 200, body: { mode, statusText: "found", bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode, provider: result.provider, billerUsed: result.provider } };
     } catch (error) {
       const detail = error instanceof Error ? error.message : "gangguan";
       console.error(`[inquiry] ${category} ${product} id···${customerNumber.slice(-4)} ${detail.replace(/\s+/g, " ").slice(0, 180)}`);
@@ -650,6 +740,8 @@ export async function handleBillerRequest(method: string, pathname: string, body
           bill,
           providerRef: result.providerRef,
           buyerSkuCode: result.buyerSkuCode,
+          provider: result.provider,
+          billerUsed: result.provider,
         };
       } catch {
         return { key, customerNumber, category: menu.category, product: menu.product, statusText: "failed", message: "Cek tagihan untuk ID ini terputus. ID lain tetap dilanjutkan." };
@@ -679,6 +771,7 @@ export async function handleBillerRequest(method: string, pathname: string, body
       buyerSkuCode: clean(body.buyerSkuCode),
       kind: clean(body.kind),
       providerRef: clean(body.providerRef),
+      provider: clean(body.provider) || clean(body.billerUsed),
     });
     if (result.error || !("sale" in result) || !result.sale) return { status: result.status, body: { error: result.error, mode, statusText: result.paymentStatus } };
     return { status: 200, body: { sale: result.sale, balance: result.balance, mode, statusText: result.paymentStatus, providerRef: "providerRef" in result ? result.providerRef : undefined } };
@@ -732,6 +825,10 @@ interface DigiMeta {
   providerCost?: number;
   providerAdmin?: number;
   customerName?: string;
+  provider?: string;
+  billerUsed?: string;
+  rc?: string;
+  token?: string;
 }
 
 interface StoredDigiSale {
@@ -1055,6 +1152,37 @@ function paymentFromStatus(applied: { status: number; body: { error?: string; st
 
 async function applyDigiflazzStatus(env: LedgerEnv, row: StoredDigiSale) {
   const meta = row.provider_response ?? {};
+  if (meta.provider === "rajabiller" || meta.billerUsed === "rajabiller") {
+    const checked = await statusPln({
+      category: row.category_slug_snapshot,
+      product: row.product_name_snapshot,
+      customerNumber: clean(meta.customerNumber) || clean(row.customer_number),
+      adminFee: Number(meta.adminFee) || 0,
+      amount: Number(meta.tagihan) || Number(row.amount) || 0,
+      ref: saleRef(row) || clean(meta.refId),
+      provider: "rajabiller",
+      sku: clean(meta.buyerSkuCode),
+    });
+    const balanceNow = await walletBalance(env, row.user_id);
+    if (!checked) return { status: 409, body: { error: "Status Rajabiller belum terbaca. Saldo tidak diubah.", balance: balanceNow, statusText: row.status, balanceUnavailable: balanceNow == null } };
+    const outcome = checked.phase === "success" || checked.phase === "paid" ? "success" : checked.phase === "failed" ? "failed" : "pending";
+    const quote = {
+      outcome,
+      message: checked.message,
+      refId: checked.ref || saleRef(row),
+      sku: checked.sku || clean(meta.buyerSkuCode),
+      customerName: checked.customerName,
+      customerNumber: checked.customerNumber,
+      period: checked.period,
+      amount: checked.amount,
+      denda: checked.denda,
+      adminFee: checked.adminFee,
+      total: checked.total,
+      providerCost: checked.providerCost,
+      sn: checked.token,
+    } as const;
+    return settleDigiflazzQuote(env, row, quote);
+  }
   const refId = saleRef(row) || clean(meta.refId);
   const customerNumber = clean(meta.customerNumber) || clean(row.customer_number);
   const kind: DigiKind = meta.kind === "prepaid" || meta.kind === "postpaid" ? meta.kind : productKind(row.category_slug_snapshot, row.product_name_snapshot);

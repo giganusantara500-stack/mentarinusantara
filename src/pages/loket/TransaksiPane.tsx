@@ -59,6 +59,7 @@ interface CartRow {
   collfee: number;
   providerCost: number;
   providerRef?: string;
+  provider?: string;
   sku?: string;
 }
 
@@ -590,7 +591,7 @@ export function LoketTransaksiPage() {
       denda: Number(bill.denda) || 0,
       collfee: Number(bill.collfee) || 0,
     });
-    const shared = { payKey: refId, providerRef: refId, sku, category: activeCategory, product: activeProduct, customerId: customer, name, meter, providerCost };
+    const shared = { payKey: refId, providerRef: refId, provider: String(body.provider || body.billerUsed || ""), sku, category: activeCategory, product: activeProduct, customerId: customer, name, meter, providerCost };
     const built: CartRow[] = slices.map((slice, index) => ({
       ...shared,
       key: `${refId}:${canonicalPeriods(slice.period).join("-") || index}`,
@@ -727,6 +728,8 @@ export function LoketTransaksiPage() {
           channel: "digiflazz",
           clientRef: payKey,
           providerRef: first.providerRef || payKey,
+          provider: first.provider || "",
+          billerUsed: first.provider || "",
           buyerSkuCode: first.sku,
           kind: findCatalogItem(first.category, first.product)?.kind || "",
           category: first.category,

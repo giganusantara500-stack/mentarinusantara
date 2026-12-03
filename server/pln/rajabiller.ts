@@ -1,0 +1,166 @@
+import { applyPlnFees } from "./fees";
+import { mapRajabillerPhase, prepaidNominal, rupiah, type PlnBill, type PlnProduct } from "./schema";
+
+export interface RajabillerConfig {
+  baseUrl: string;
+  uid: string;
+  pin: string;
+  inquiryTimeoutMs: number;
+  payTimeoutMs: number;
+  codes: Record<PlnProduct, string>;
+}
+
+export function rajabillerConfig(): RajabillerConfig {
+  const timeout = (name: string, fallback: number) => {
+    const value = Number(process.env[name] || fallback);
+    return Number.isFinite(value) && value >= 3000 && value <= 45000 ? value : fallback;
+  };
+  return {
+    baseUrl: (process.env.RAJABILLER_BASE_URL || "").trim().replace(/\/$/, ""),
+    uid: (process.env.RAJABILLER_UID || "").trim(),
+    pin: (process.env.RAJABILLER_PIN || "").trim(),
+    inquiryTimeoutMs: timeout("RAJABILLER_INQUIRY_TIMEOUT_MS", 12_000),
+    payTimeoutMs: timeout("RAJABILLER_PAY_TIMEOUT_MS", 20_000),
+    codes: {
+      postpaid: (process.env.PLN_RAJABILLER_POSTPAID_CODE || "PLNPASCH").trim() || "PLNPASCH",
+      prepaid: (process.env.PLN_RAJABILLER_PREPAID_CODE || "PLNPRAH").trim() || "PLNPRAH",
+      nontaglis: (process.env.PLN_RAJABILLER_NONTAGLIS_CODE || "PLNNONH").trim() || "PLNNONH",
+    },
+  };
+}
+
+export function rajabillerReady() {
+  const config = rajabillerConfig();
+  return Boolean(config.baseUrl && config.uid && config.pin);
+}
+
+function recordsOf(payload: unknown) {
+  const root = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
+  const nested = [root.data, root.result, root.detail].filter((item) => item && typeof item === "object" && !Array.isArray(item)) as Record<string, unknown>[];
+  return [root, ...nested];
+}
+
+function pick(payload: unknown, keys: string[]) {
+  for (const source of recordsOf(payload)) {
+    for (const key of keys) {
+      const found = Object.keys(source).find((name) => name.toLowerCase() === key.toLowerCase());
+      if (found == null || source[found] == null || source[found] === "") continue;
+      return source[found];
+    }
+  }
+  return undefined;
+}
+
+function text(value: unknown) {
+  return typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
+}
+
+function emptyBill(product: PlnProduct, customerNumber: string, phase: PlnBill["phase"], message: string, rc = ""): PlnBill {
+  return {
+    provider: "rajabiller",
+    billerUsed: "rajabiller",
+    product,
+    phase,
+    customerNumber,
+    meterNumber: "",
+    customerName: "",
+    tariff: "",
+    power: "",
+    period: "",
+    token: "",
+    kwh: "",
+    amount: 0,
+    denda: 0,
+    adminFee: 0,
+    providerAdmin: 0,
+    providerFee: 0,
+    total: 0,
+    providerCost: 0,
+    ref: "",
+    serial: "",
+    receipt: "",
+    rc,
+    message,
+    sku: rajabillerConfig().codes[product],
+  };
+}
+
+export function billFromRajabiller(payload: unknown, product: PlnProduct, customerNumber: string, sellAdmin: number, httpStatus: number, paying: boolean): PlnBill {
+  const rc = text(pick(payload, ["rc", "response_code", "responsecode"]));
+  const statusText = text(pick(payload, ["status", "keterangan", "message", "ket"]));
+  const phase = mapRajabillerPhase(rc, statusText, httpStatus, paying);
+  const pokok = rupiah(pick(payload, ["nominal", "nominal_pokok", "tagihan", "rptoken", "rp_token"]));
+  const denda = rupiah(pick(payload, ["denda"]));
+  const providerAdmin = rupiah(pick(payload, ["admin", "adm"]));
+  const providerFee = rupiah(pick(payload, ["komisi", "fee", "profit"]));
+  const harga = rupiah(pick(payload, ["harga"]));
+  const money = applyPlnFees(product, { sellAdmin, pokok, denda, providerAdmin, providerFee, harga });
+  const tariff = text(pick(payload, ["tarif"]));
+  const power = text(pick(payload, ["daya"]));
+  return {
+    ...emptyBill(product, customerNumber, phase, statusText || "Rajabiller tidak mengirim keterangan.", rc),
+    meterNumber: text(pick(payload, ["stand", "st_meter", "standmeter", "nomor_meter", "subnumber", "sub_number"])),
+    customerName: text(pick(payload, ["nama", "name"])),
+    tariff,
+    power,
+    period: text(pick(payload, ["blth", "periode", "period"])) || [tariff, power].filter(Boolean).join(" "),
+    token: text(pick(payload, ["token", "token_pln", "sn", "stroom"])),
+    kwh: text(pick(payload, ["kwh", "jumlah_kwh", "jmlkwh"])),
+    ...money,
+    ref: text(pick(payload, ["ref1", "ref", "refid", "trxid"])) || "",
+    serial: text(pick(payload, ["refid", "trxid", "ref"])),
+    receipt: text(pick(payload, ["template_struk", "struk", "receipt"])),
+    sku: text(pick(payload, ["produk"])) || rajabillerConfig().codes[product],
+  };
+}
+
+async function postRajabiller(method: string, body: Record<string, string>, timeoutMs: number) {
+  const config = rajabillerConfig();
+  if (!rajabillerReady()) throw new Error("Rajabiller belum dikonfigurasi.");
+  const response = await fetch(config.baseUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ method, uid: config.uid, pin: config.pin, ...body }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const raw = await response.text();
+  let json: unknown = {};
+  if (raw.trim()) {
+    try {
+      json = JSON.parse(raw) as unknown;
+    } catch {
+      throw new Error(`Rajabiller membalas bukan JSON (HTTP ${response.status}).`);
+    }
+  }
+  return { httpStatus: response.status, json };
+}
+
+export async function rajabillerCall(input: {
+  action: "cek" | "bayar" | "beli" | "cek_status";
+  product: PlnProduct;
+  customerNumber: string;
+  ref: string;
+  nominal?: number;
+  sellAdmin: number;
+  paying: boolean;
+}) {
+  const config = rajabillerConfig();
+  const nominal = input.nominal && input.nominal > 0 ? String(input.nominal) : "";
+  const body: Record<string, string> = {
+    produk: config.codes[input.product],
+    idpel: input.customerNumber,
+    ref1: input.ref.slice(0, 100),
+  };
+  if (nominal) body.nominal = nominal;
+  const timeout = input.paying ? config.payTimeoutMs : config.inquiryTimeoutMs;
+  const response = await postRajabiller(input.action, body, timeout);
+  const bill = billFromRajabiller(response.json, input.product, input.customerNumber, input.sellAdmin, response.httpStatus, input.paying);
+  if (!bill.ref) bill.ref = input.ref;
+  console.log(`[pln] rajabiller ${input.action} ${input.product} id···${input.customerNumber.slice(-4)} rc=${bill.rc || "-"} ${bill.phase}`);
+  return bill;
+}
+
+export function nominalFor(product: PlnProduct, productLabel: string, amount = 0) {
+  if (product !== "prepaid") return 0;
+  return amount >= 10000 ? Math.round(amount) : prepaidNominal(productLabel);
+}

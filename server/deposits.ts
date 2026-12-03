@@ -392,6 +392,7 @@ export async function handleDepositRequest(method: string, pathname: string, bod
       buyerSkuCode: clean(body.buyerSkuCode),
       kind: clean(body.kind),
       providerRef: clean(body.providerRef),
+      provider: clean(body.provider) || clean(body.billerUsed),
     });
     let balance = typeof result.balance === "number" && Number.isFinite(result.balance) ? result.balance : null;
     if (balance == null) balance = await walletBalance(env, caller.id);
