@@ -126,15 +126,16 @@ async function ledgerApi(env: LedgerEnv, action: string, actorId: string, payloa
   if (!response.ok || !body || typeof body !== "object" || Array.isArray(body)) {
     const message = String(body?.message || "");
     const code = String(body?.code || "");
-    const missingColumn = code === "42703" || /does not exist/i.test(message);
-    const detail = [body?.message, body?.details, body?.hint, body?.code].filter(Boolean).join(" — ");
-    const missingFunction = message.includes("ledger_api");
-    const missingClientRef = missingColumn && /client_ref/i.test(`${message} ${body?.details || ""}`);
+    const detail = [body?.message, body?.details, body?.hint, code].filter(Boolean).join(" — ");
+    const quotedColumn = /column ["']([^"']+)["']/i.exec(message)?.[1] || "";
+    const missingFunction = /ledger_api/i.test(message) && /does not exist|42883/i.test(`${message} ${code}`);
+    const clientRefClash = /client_ref/i.test(message) && (code === "42702" || /ambiguous/i.test(message) || (code === "42703" && quotedColumn === "client_ref"));
+    if (!response.ok) console.log(`[saldo] ${action} ${response.status} ${detail.replace(/\s+/g, " ").slice(0, 280)}`);
     return {
       error: missingFunction
-        ? "Fungsi saldo di database belum terpasang. Jalankan migrasi terbaru, lalu muat ulang."
-        : missingClientRef
-          ? "Pembayaran gagal. Kolom client_ref belum ada di database. Jalankan migrasi terbaru, lalu ulangi."
+        ? `Fungsi saldo di database belum terpasang. ${detail}`
+        : clientRefClash
+          ? `Variabel client_ref di fungsi saldo bentrok dengan kolom yang sudah ada. ${detail}`
           : (detail || "Database saldo menolak permintaan."),
       status: response.status || 500,
     };

@@ -826,7 +826,7 @@ export function LoketTransaksiPage() {
       if (statusText === "failed" || statusText === "refunded") {
         doneKeys.add(payKey);
         if (sale) rememberSale({ ...sale, status: statusText });
-        stopped = depositNotice || "Pembayaran gagal. Saldo tidak dipotong.";
+        stopped = depositNotice || body.error || "Pembayaran gagal. Saldo tidak dipotong.";
         break;
       }
       if (depositNotice) stopped = depositNotice;
@@ -895,7 +895,7 @@ export function LoketTransaksiPage() {
       } else if (statusText === "failed" || statusText === "refunded") {
         if (sale) rememberSale({ ...sale, status: statusText });
         setPendingRef("");
-        setError("Pembayaran gagal. Saldo tidak dipotong.");
+        setError(body.error || "Pembayaran gagal. Saldo tidak dipotong.");
       }
       requestRefresh();
     } catch {
@@ -919,7 +919,7 @@ export function LoketTransaksiPage() {
       if (stopped || paying.current) return;
       try {
         const response = await postJson("/api/biller/status", { clientRef: pendingRef }, 28_000);
-        const body = await response.json().catch(() => ({})) as { statusText?: string; sale?: Partial<Sale> };
+        const body = await response.json().catch(() => ({})) as { error?: string; statusText?: string; sale?: Partial<Sale> };
         if (stopped || (!response.ok && !body.sale)) return;
         const statusText = String(body.statusText || body.sale?.status || "pending");
         if (!isSettled(statusText)) return;
@@ -941,7 +941,7 @@ export function LoketTransaksiPage() {
         }, statusText);
         if (sale) rememberSale({ ...sale, status: statusText });
         if (isPaid(statusText) && sale && !printPaid([{ ...sale, status: statusText }])) setError("Struk belum terbuka. Gunakan Cetak Ulang.");
-        if (statusText === "failed" || statusText === "refunded") setError("Pembayaran gagal. Saldo tidak dipotong.");
+        if (statusText === "failed" || statusText === "refunded") setError(body.error || "Pembayaran gagal. Saldo tidak dipotong.");
         requestRefresh();
       } catch {
         /* cek berikutnya tetap berjalan sampai batas 1 menit */

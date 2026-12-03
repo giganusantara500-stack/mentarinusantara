@@ -1,2 +1,2 @@
 export const PLATFORM_NAME = "Giga Mentari Nusantara";
-export const LOKET_VERSION_LABEL = "versi 1.0.0.34";
+export const LOKET_VERSION_LABEL = "versi 1.0.0.35";
