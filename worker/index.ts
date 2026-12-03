@@ -329,6 +329,14 @@ function aborted(error: unknown) {
   return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError" || error.message === "timeout");
 }
 
+async function writeAll(writer: WritableStreamDefaultWriter<Uint8Array>, bytes: Uint8Array) {
+  const limit = 16 * 1024;
+  for (let offset = 0; offset < bytes.byteLength; offset += limit) {
+    await writer.write(bytes.subarray(offset, Math.min(bytes.byteLength, offset + limit)));
+  }
+  await writer.ready;
+}
+
 async function exchange(method: string, path: string, request: Request, body: Uint8Array | null, waitMs: number) {
   const socket = connect({ hostname: UPSTREAM_HOST, port: UPSTREAM_PORT }, { secureTransport: "off", allowHalfOpen: true });
   socket.closed.catch(() => undefined);
@@ -337,15 +345,11 @@ async function exchange(method: string, path: string, request: Request, body: Ui
   try {
     await socket.opened;
     writer = socket.writable.getWriter();
+    // Tulis dulu, baru baca. Membaca sebelum byte terkirim membuat stream
+    // selesai dengan 0 byte, jadi header HTTP VPS tidak pernah terlihat.
+    await writeAll(writer, encodeRequest(method, path, request, body));
     reader = socket.readable.getReader();
-    const pending = readHttpMessage(reader, waitMs);
-    pending.catch(() => undefined);
-    await writer.write(encodeRequest(method, path, request, body));
-    await writer.ready;
-    // Jangan kirim FIN sebelum JSON VPS terbaca. close() di tengah cek tagihan
-    // memutus soket: VPS tetap mencatat permintaan, browser hanya menerima
-    // "Network connection lost." dan kartu saldo tidak pernah terisi.
-    return await pending;
+    return await readHttpMessage(reader, waitMs);
   } finally {
     try {
       await writer?.close();

@@ -128,22 +128,53 @@ export function sendJson(res: ServerResponse, status: number, body: unknown) {
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Connection", "close");
     res.setHeader("Content-Length", Buffer.byteLength(payload));
+    res.socket?.setNoDelay(true);
     res.end(payload);
   } catch (error) {
     console.error(`[api] jawaban tidak terkirim ${error instanceof Error ? error.message : "gangguan"}`);
   }
 }
 
+function readRequestBody(req: IncomingMessage): Promise<Buffer> {
+  if (req.method === "GET" || req.method === "HEAD") return Promise.resolve(Buffer.alloc(0));
+  const parsed = Number(req.headers["content-length"]);
+  const expected = Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  if (expected === 0) return Promise.resolve(Buffer.alloc(0));
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      req.removeListener("data", onData);
+      req.removeListener("end", onEnd);
+      req.removeListener("error", onError);
+      if (error) reject(error);
+      else resolve(total > 0 ? Buffer.concat(chunks, total) : Buffer.alloc(0));
+    };
+    const timer = setTimeout(() => finish(new Error("Badan permintaan belum lengkap.")), 8_000);
+    const onData = (chunk: Buffer) => {
+      chunks.push(chunk);
+      total += chunk.length;
+      if (expected !== null && total >= expected) finish();
+    };
+    const onEnd = () => finish();
+    const onError = (error: Error) => finish(error);
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+  });
+}
+
 export async function handleNodeApi(req: IncomingMessage, res: ServerResponse, env: ApiEnv) {
   const url = new URL(req.url ?? "", "http://localhost");
-  const chunks: Buffer[] = [];
-  if (req.method !== "GET" && req.method !== "HEAD") {
-    for await (const chunk of req) chunks.push(Buffer.from(chunk));
-  }
+  const raw = await readRequestBody(req);
   let body: Record<string, unknown> = {};
-  if (chunks.length > 0) {
+  if (raw.length > 0) {
     try {
-      body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      body = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
     } catch (error) {
       const detail = error instanceof Error ? error.message : "bukan JSON";
       console.error(`[api] permintaan bukan JSON ${url.pathname} ${detail.slice(0, 160)}`);
