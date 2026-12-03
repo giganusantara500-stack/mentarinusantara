@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties } from "react";
 import { BadgeAlert, Landmark, LogOut, Receipt, RefreshCw, RotateCw, Store, SunMedium, Wallet } from "lucide-react";
 import { WindowCaptionButtons } from "@/components/layout/WindowCaption";
 import { useAuth } from "@/lib/auth";
-import { freshAccessToken, supabase } from "@/lib/supabase";
+import { freshAccessToken, sessionHeaders, supabase } from "@/lib/supabase";
 import { knownMoney, formatRupiah } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { apiUrl } from "@/lib/apiBase";
@@ -34,14 +34,18 @@ export function useDeskStats(tick: number) {
         }
         const statsController = new AbortController();
         const statsTimer = window.setTimeout(() => statsController.abort(), 16_000);
-        let statsRes = await fetch(apiUrl("/api/desk-stats"), { headers: { Authorization: `Bearer ${token}` }, signal: statsController.signal }).finally(() => window.clearTimeout(statsTimer));
+        let statsRes = await fetch(apiUrl("/api/desk-stats"), { headers: sessionHeaders(token), signal: statsController.signal }).finally(() => window.clearTimeout(statsTimer));
         if (statsRes.status === 401) {
-          const refreshed = await supabase.auth.refreshSession();
-          token = refreshed.data.session?.access_token ?? "";
-          if (token) {
-            const retryController = new AbortController();
-            const retryTimer = window.setTimeout(() => retryController.abort(), 16_000);
-            statsRes = await fetch(apiUrl("/api/desk-stats"), { headers: { Authorization: `Bearer ${token}` }, signal: retryController.signal }).finally(() => window.clearTimeout(retryTimer));
+          const preview = await statsRes.clone().json().catch(() => null) as { error?: string; sessionExpired?: boolean } | null;
+          const expired = preview?.sessionExpired === true && !/tidak terkirim/i.test(String(preview?.error || ""));
+          if (expired) {
+            const refreshed = await supabase.auth.refreshSession();
+            token = refreshed.data.session?.access_token ?? token;
+            if (refreshed.data.session?.access_token) {
+              const retryController = new AbortController();
+              const retryTimer = window.setTimeout(() => retryController.abort(), 16_000);
+              statsRes = await fetch(apiUrl("/api/desk-stats"), { headers: sessionHeaders(token), signal: retryController.signal }).finally(() => window.clearTimeout(retryTimer));
+            }
           }
         }
         if (!active) return;
@@ -73,7 +77,7 @@ export function useDeskStats(tick: number) {
         try {
           const runController = new AbortController();
           const runTimer = window.setTimeout(() => runController.abort(), 8_000);
-          const runRes = await fetch("/api/runtext", { headers: { Authorization: `Bearer ${token}` }, signal: runController.signal }).finally(() => window.clearTimeout(runTimer));
+          const runRes = await fetch("/api/runtext", { headers: sessionHeaders(token), signal: runController.signal }).finally(() => window.clearTimeout(runTimer));
           if (active && runRes.ok) {
             const runBody = await runRes.json();
             setRunText(String(runBody?.text ?? ""));
@@ -111,6 +115,7 @@ interface HeaderProps {
 export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showStats = true, version }: HeaderProps) {
   const { profile, user } = useAuth();
   if (!profile) return null;
+  const sessionDead = Boolean(stats.sessionError) && !/tidak terkirim/i.test(stats.sessionError);
   const mfaOn = profile.role === "mitra" || user?.user_metadata?.mfa_enabled === true || user?.user_metadata?.mfa_status === true || user?.user_metadata?.mfa_status === "active";
   const code = stats.loketCode || profile.loket_code || "";
   const deskName = profile.business_name || profile.full_name || profile.username || "Loket";
@@ -150,8 +155,8 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
       {showStats && (
         <div className="flex w-full items-stretch justify-start gap-2 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2 text-slate-900">
           <Stat icon={Wallet} tone="bg-cyan-400 text-sky-950" label={stats.sessionError ? "Saldo · sesi" : stats.stale && stats.balance != null ? "Saldo · tertunda" : "Saldo"} value={stats.sessionError || (stats.balance == null ? "Belum terbaca" : formatRupiah(stats.balance))} wrap={Boolean(stats.sessionError)} className="w-[220px]" />
-          <Stat icon={BadgeAlert} tone="bg-yellow-300 text-amber-950" label={stats.sessionError ? "OS · sesi" : stats.stale && stats.outstanding != null ? "OS · tertunda" : "OS"} value={stats.sessionError ? "Sesi habis" : stats.outstanding == null ? "Belum terbaca" : formatRupiah(stats.outstanding)} className="w-[190px]" />
-          <Stat icon={Receipt} tone="bg-lime-400 text-green-950" label={stats.sessionError ? "Trx Hari Ini · sesi" : stats.stale && stats.todayCount != null ? "Trx Hari Ini · tertunda" : "Trx Hari Ini"} value={stats.sessionError ? "Sesi habis" : stats.todayCount == null || stats.todayAmount == null ? "Belum terbaca" : `${stats.todayCount} · ${formatRupiah(stats.todayAmount)}`} className="w-[210px]" />
+          <Stat icon={BadgeAlert} tone="bg-yellow-300 text-amber-950" label={sessionDead ? "OS · sesi" : stats.stale && stats.outstanding != null ? "OS · tertunda" : "OS"} value={sessionDead ? "Sesi habis" : stats.outstanding == null ? "Belum terbaca" : formatRupiah(stats.outstanding)} className="w-[190px]" />
+          <Stat icon={Receipt} tone="bg-lime-400 text-green-950" label={sessionDead ? "Trx Hari Ini · sesi" : stats.stale && stats.todayCount != null ? "Trx Hari Ini · tertunda" : "Trx Hari Ini"} value={sessionDead ? "Sesi habis" : stats.todayCount == null || stats.todayAmount == null ? "Belum terbaca" : `${stats.todayCount} · ${formatRupiah(stats.todayAmount)}`} className="w-[210px]" />
           <Stat icon={Store} tone="bg-sky-950 text-white" label="Loket" value={identity} hint={profile.username || deskName} wrap className="min-w-[300px] max-w-[380px]" />
         </div>
       )}

@@ -14,21 +14,31 @@ function isApiPath(pathname: string) {
 }
 
 function headerValue(request: Request, name: string) {
-  const value = request.headers.get(name)?.trim() ?? "";
-  if (!value || /[\r\n]/.test(value)) return "";
-  return value;
+  return (request.headers.get(name) ?? "").replace(/[\r\n]/g, "").trim();
 }
 
 function authorizationValue(request: Request) {
-  const value = headerValue(request, "authorization");
-  if (!value || value.length > 16_384) return "";
+  const raw = headerValue(request, "authorization");
+  if (!raw || raw.length > 100_000) return "";
+  const bearer = raw.match(/^Bearer\s+(.+)$/i);
+  if (!bearer) return raw;
+  const token = bearer[1].replace(/\s+/g, "");
+  if (!token) return "";
+  return `Bearer ${token}`;
+}
+
+function mentariToken(request: Request) {
+  const value = headerValue(request, "x-mentari-token").replace(/^Bearer\s+/i, "").replace(/\s+/g, "");
+  if (!value || value.length > 100_000) return "";
   return value;
 }
 
 function encodeRequest(method: string, path: string, request: Request, body: Uint8Array | null) {
   const lines = [`${method} ${path} HTTP/1.1`, `Host: ${UPSTREAM_HOST}:${UPSTREAM_PORT}`, "Connection: close"];
+  const token = mentariToken(request);
   const authorization = authorizationValue(request);
-  if (authorization) lines.push(`Authorization: ${authorization}`);
+  if (token) lines.push(`X-Mentari-Token: ${token}`);
+  if (authorization && (!token || authorization.length <= 8_000)) lines.push(`Authorization: ${authorization}`);
   const contentType = headerValue(request, "content-type");
   if (body && contentType && contentType.length <= 200) lines.push(`Content-Type: ${contentType}`);
   const callbackSecret = headerValue(request, "x-callback-secret");

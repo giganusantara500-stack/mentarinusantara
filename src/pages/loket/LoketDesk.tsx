@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
-import { freshAccessToken, supabase } from "@/lib/supabase";
+import { freshAccessToken, sessionHeaders, supabase } from "@/lib/supabase";
 import { saveOwnAccount, useAuth } from "@/lib/auth";
 import { useLoketRefresh } from "@/components/layout/LoketShell";
 import { Button } from "@/components/ui/Button";
@@ -79,7 +79,7 @@ interface Group {
 
 async function authHeader() {
   const token = await freshAccessToken();
-  return { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+  return sessionHeaders(token, { "Content-Type": "application/json" });
 }
 
 async function apiFetch(path: string, init: RequestInit = {}, ms = 20_000) {
@@ -1059,12 +1059,18 @@ export function LoketKolektifPage() {
                 body: payload,
               }, 34_000);
               if (response.status === 401) {
-                await supabase.auth.refreshSession();
-                response = await apiFetch("/api/biller/inquiry", {
-                  method: "POST",
-                  headers: await authHeader(),
-                  body: payload,
-                }, 34_000);
+                const preview = await response.clone().json().catch(() => null) as { error?: string; sessionExpired?: boolean } | null;
+                const expired = preview?.sessionExpired === true && !/tidak terkirim/i.test(String(preview?.error || ""));
+                if (expired) {
+                  const refreshed = await supabase.auth.refreshSession();
+                  if (refreshed.data.session?.access_token) {
+                    response = await apiFetch("/api/biller/inquiry", {
+                      method: "POST",
+                      headers: await authHeader(),
+                      body: payload,
+                    }, 34_000);
+                  }
+                }
               }
               const body = await readInquiryBody(response);
               return { response, body, chosenAdmin };

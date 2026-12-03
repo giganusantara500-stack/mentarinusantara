@@ -49,7 +49,7 @@ const CALLER_CACHE_MAX = 20_000;
 export type CallerFailure = "" | "missing" | "invalid" | "inactive" | "unread" | "mismatch";
 
 export async function explainCaller(authorization: string, env: Env): Promise<{ caller: Caller | null; failure: CallerFailure }> {
-  const token = authorization.replace(/^Bearer\s+/i, "").trim();
+  const token = authorization.replace(/^Bearer\s+/i, "").replace(/\s+/g, "");
   if (!token || token === "Bearer") return { caller: null, failure: "missing" };
   const cached = callerCache.get(token);
   if (cached && Date.now() - cached.at < CALLER_TTL_MS) return { caller: cached.caller, failure: "" };

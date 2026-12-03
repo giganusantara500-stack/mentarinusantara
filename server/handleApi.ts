@@ -120,7 +120,7 @@ function sessionFailure(failure: CallerFailure) {
     return { status: 403, body: { error: "Akun loket tidak aktif.", sessionExpired: true, balanceUnavailable: true, salesUnavailable: true } };
   }
   if (failure === "missing") {
-    return { status: 401, body: { error: "Sesi tidak terkirim. Muat ulang halaman loket.", sessionExpired: true, balanceUnavailable: true, salesUnavailable: true } };
+    return { status: 401, body: { error: "Sesi tidak terkirim. Muat ulang halaman loket.", sessionExpired: false, balanceUnavailable: true, salesUnavailable: true } };
   }
   return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang.", sessionExpired: true, balanceUnavailable: true, salesUnavailable: true } };
 }
@@ -200,11 +200,17 @@ export async function handleNodeApi(req: IncomingMessage, res: ServerResponse, e
     }
   }
   const secretHeader = req.headers["x-callback-secret"];
+  const mentariHeader = req.headers["x-mentari-token"];
+  const mentariToken = (Array.isArray(mentariHeader) ? mentariHeader[0] : mentariHeader || "").replace(/^Bearer\s+/i, "").replace(/\s+/g, "");
+  const authorizationHeader = req.headers.authorization;
+  const authorization = mentariToken
+    ? `Bearer ${mentariToken}`
+    : (Array.isArray(authorizationHeader) ? authorizationHeader[0] : authorizationHeader || "");
   const result = await handleApi({
     method: req.method ?? "GET",
     pathname: url.pathname,
     search: url.search,
-    authorization: req.headers.authorization ?? "",
+    authorization,
     callbackSecret: Array.isArray(secretHeader) ? secretHeader[0] : secretHeader ?? "",
     body,
     env,
