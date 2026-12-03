@@ -38,7 +38,7 @@ function encodeRequest(method: string, path: string, request: Request, body: Uin
   const token = mentariToken(request);
   const authorization = authorizationValue(request);
   if (token) lines.push(`X-Mentari-Token: ${token}`);
-  if (authorization && (!token || authorization.length <= 8_000)) lines.push(`Authorization: ${authorization}`);
+  else if (authorization) lines.push(`Authorization: ${authorization}`);
   const contentType = headerValue(request, "content-type");
   if (body && contentType && contentType.length <= 200) lines.push(`Content-Type: ${contentType}`);
   const callbackSecret = headerValue(request, "x-callback-secret");
@@ -342,7 +342,16 @@ function aborted(error: unknown) {
 async function writeAll(writer: WritableStreamDefaultWriter<Uint8Array>, bytes: Uint8Array) {
   const limit = 16 * 1024;
   for (let offset = 0; offset < bytes.byteLength; offset += limit) {
-    await writer.write(bytes.subarray(offset, Math.min(bytes.byteLength, offset + limit)));
+    const chunk = bytes.subarray(offset, Math.min(bytes.byteLength, offset + limit));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      writer.write(chunk),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("timeout")), 8_000);
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
   }
   await writer.ready;
 }
@@ -352,26 +361,46 @@ async function exchange(method: string, path: string, request: Request, body: Ui
   socket.closed.catch(() => undefined);
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let writer: WritableStreamDefaultWriter<Uint8Array> | undefined;
+  let writing: Promise<void> | undefined;
   try {
-    await socket.opened;
+    let openedTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      socket.opened,
+      new Promise<never>((_, reject) => {
+        openedTimer = setTimeout(() => reject(new Error("timeout")), 8_000);
+      }),
+    ]).finally(() => {
+      if (openedTimer) clearTimeout(openedTimer);
+    });
     writer = socket.writable.getWriter();
-    // Tulis dulu, baru baca. Membaca sebelum byte terkirim membuat stream
-    // selesai dengan 0 byte, jadi header HTTP VPS tidak pernah terlihat.
-    await writeAll(writer, encodeRequest(method, path, request, body));
+    // Tulis dan baca bersamaan. Menunggu tulis selesai dulu menahan POST
+    // inquiry di buffer, jadi VPS tidak pernah melihat permintaan itu,
+    // sementara jawaban GET yang sudah terkirim tidak sempat dibaca.
+    writing = writeAll(writer, encodeRequest(method, path, request, body));
     reader = socket.readable.getReader();
-    return await readHttpMessage(reader, waitMs);
+    const raw = await readHttpMessage(reader, waitMs);
+    await Promise.race([writing.then(() => undefined, () => undefined), new Promise((resolve) => setTimeout(resolve, 500))]);
+    return raw;
   } finally {
-    try {
-      await writer?.close();
-    } catch {
-      try { writer?.releaseLock(); } catch { /* penulis sudah lepas */ }
-    }
-    try { reader?.releaseLock(); } catch { /* pembaca sudah lepas */ }
-    try {
-      await socket.close();
-    } catch {
-      /* soket sudah tertutup */
-    }
+    const cleanup = (async () => {
+      try {
+        await writing;
+      } catch {
+        /* gagal tulis ditutup bersama soket */
+      }
+      try {
+        await writer?.close();
+      } catch {
+        try { writer?.releaseLock(); } catch { /* penulis sudah lepas */ }
+      }
+      try { reader?.releaseLock(); } catch { /* pembaca sudah lepas */ }
+      try {
+        await socket.close();
+      } catch {
+        /* soket sudah tertutup */
+      }
+    })();
+    await Promise.race([cleanup, new Promise((resolve) => setTimeout(resolve, 1_000))]);
   }
 }
 
@@ -408,7 +437,7 @@ async function proxyApi(request: Request): Promise<Response> {
 
 const corsHeaders: Record<string, string> = {
   "access-control-allow-origin": "*",
-  "access-control-allow-headers": "authorization, content-type, x-callback-secret, apikey, x-client-info",
+  "access-control-allow-headers": "authorization, content-type, x-callback-secret, x-mentari-token, apikey, x-client-info",
   "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
   "access-control-max-age": "86400",
 };

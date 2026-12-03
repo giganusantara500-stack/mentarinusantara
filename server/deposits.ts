@@ -155,9 +155,11 @@ async function amountsFor(env: Env, filter: string) {
     });
     const body = await response.json().catch(() => null);
     const row = Array.isArray(body) ? body[0] : body;
-    const total = Number(row?.sum);
-    const count = Number(row?.count);
-    if (!response.ok || !row || !Number.isFinite(total) || !Number.isFinite(count)) return null;
+    if (!response.ok || !row || typeof row !== "object") return null;
+    const record = row as Record<string, unknown>;
+    const total = Number(record.sum ?? record.amount_sum ?? record.amount);
+    const count = Number(record.count ?? record.id_count ?? record.id ?? 0);
+    if (!Number.isFinite(total) || !Number.isFinite(count)) return null;
     return { total: Math.round(total), count: Math.round(count) };
   } catch {
     return null;

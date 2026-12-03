@@ -33,7 +33,7 @@ export function useDeskStats(tick: number) {
           return;
         }
         const statsController = new AbortController();
-        const statsTimer = window.setTimeout(() => statsController.abort(), 16_000);
+        const statsTimer = window.setTimeout(() => statsController.abort(), 22_000);
         let statsRes = await fetch(apiUrl("/api/desk-stats"), { headers: sessionHeaders(token), signal: statsController.signal }).finally(() => window.clearTimeout(statsTimer));
         if (statsRes.status === 401) {
           const preview = await statsRes.clone().json().catch(() => null) as { error?: string; sessionExpired?: boolean } | null;
@@ -43,7 +43,7 @@ export function useDeskStats(tick: number) {
             token = refreshed.data.session?.access_token ?? token;
             if (refreshed.data.session?.access_token) {
               const retryController = new AbortController();
-              const retryTimer = window.setTimeout(() => retryController.abort(), 16_000);
+              const retryTimer = window.setTimeout(() => retryController.abort(), 22_000);
               statsRes = await fetch(apiUrl("/api/desk-stats"), { headers: sessionHeaders(token), signal: retryController.signal }).finally(() => window.clearTimeout(retryTimer));
             }
           }

@@ -62,7 +62,7 @@ const server = createServer({ maxHeaderSize: 131072, allowHalfOpen: true }, asyn
   req.socket?.setTimeout(0);
   req.socket?.setNoDelay(true);
   res.setHeader("Access-Control-Allow-Origin", origin);
-  res.setHeader("Access-Control-Allow-Headers", "authorization, content-type, x-callback-secret");
+  res.setHeader("Access-Control-Allow-Headers", "authorization, content-type, x-callback-secret, x-mentari-token");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Vary", "Origin");
   if (req.method === "OPTIONS") {
@@ -152,7 +152,7 @@ const server = createServer({ maxHeaderSize: 131072, allowHalfOpen: true }, asyn
       sendJson(res, 500, { error: "VPS menutup permintaan tanpa jawaban. Nominal tidak diubah.", statusText: "failed", balanceUnavailable: true });
     }
     const elapsed = Date.now() - started;
-    if (elapsed >= 800) console.log(`[api] ${pathname} ${elapsed}ms`);
+    if (elapsed >= 800 || lane === "inquiry") console.log(`[api] ${req.method || "GET"} ${pathname} ${elapsed}ms`);
   }
 });
 

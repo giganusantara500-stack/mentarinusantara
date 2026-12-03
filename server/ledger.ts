@@ -118,7 +118,11 @@ async function ledgerApi(env: LedgerEnv, action: string, actorId: string, payloa
       status: timedOut ? 504 : 500,
     };
   }
-  const body = await response.json().catch(() => null) as (LedgerResult & { message?: string; details?: string; hint?: string; code?: string }) | null;
+  const body = await response.json().catch(() => null) as (LedgerResult & { message?: string; details?: string; hint?: string; code?: string; balance?: unknown }) | null;
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    const balance = moneyNumber(body.balance);
+    if (balance != null) body.balance = balance;
+  }
   if (!response.ok || !body || typeof body !== "object" || Array.isArray(body)) {
     const message = String(body?.message || "");
     const code = String(body?.code || "");
@@ -150,6 +154,15 @@ export interface BalanceRead {
   status: number;
 }
 
+export function moneyNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric)) return numeric;
+  }
+  return null;
+}
+
 export function balancePayload(balance: number | null): { balance?: number; balanceUnavailable?: true } {
   if (typeof balance === "number" && Number.isFinite(balance)) return { balance };
   return { balanceUnavailable: true };
@@ -157,8 +170,8 @@ export function balancePayload(balance: number | null): { balance?: number; bala
 
 export async function readWalletBalance(env: LedgerEnv, actorId: string, userId = actorId): Promise<BalanceRead> {
   const result = await ledgerApi(env, "balance", actorId, { userId });
-  const balance = result.balance;
-  if (result.error || (result.status && result.status >= 400) || typeof balance !== "number" || !Number.isFinite(balance)) {
+  const balance = moneyNumber(result.balance);
+  if (result.error || (result.status && result.status >= 400) || balance == null) {
     return {
       balance: null,
       unavailable: true,
