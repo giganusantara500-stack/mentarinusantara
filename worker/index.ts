@@ -92,18 +92,25 @@ async function readHttpMessage(reader: ReadableStreamDefaultReader<Uint8Array>, 
     const remaining = Math.max(1, deadline - Date.now());
     let timer: ReturnType<typeof setTimeout> | undefined;
     const incoming = reader.read().then(
-      (result) => ({ result, timeout: false as const }),
-      () => ({ result: { done: true, value: undefined }, timeout: false as const }),
+      (result) => ({ result, timeout: false as const, lost: "" }),
+      (error: unknown) => ({ result: undefined, timeout: false as const, lost: error instanceof Error ? error.message : "Network connection lost." }),
     );
     const outcome = await Promise.race([
       incoming,
-      new Promise<{ result?: undefined; timeout: true }>((resolve) => {
+      new Promise<{ result?: undefined; timeout: true; lost?: undefined }>((resolve) => {
         timer = setTimeout(() => resolve({ timeout: true }), remaining);
       }),
     ]);
     if (timer) clearTimeout(timer);
     if (outcome.timeout) break;
-    const value = outcome.result.value;
+    if (outcome.lost) {
+      if (total > 0) {
+        const raw = concat(chunks, total);
+        if (responseReady(raw)) return raw;
+      }
+      throw new Error(outcome.lost);
+    }
+    const value = outcome.result?.value;
     if (value && value.byteLength > 0) {
       chunks.push(value);
       total += value.byteLength;
@@ -111,7 +118,7 @@ async function readHttpMessage(reader: ReadableStreamDefaultReader<Uint8Array>, 
       if (responseReady(raw)) return raw;
       continue;
     }
-    if (outcome.result.done) {
+    if (outcome.result?.done) {
       if (total > 0) return concat(chunks, total);
       throw new Error("empty");
     }
@@ -324,6 +331,7 @@ function aborted(error: unknown) {
 
 async function exchange(method: string, path: string, request: Request, body: Uint8Array | null, waitMs: number) {
   const socket = connect({ hostname: UPSTREAM_HOST, port: UPSTREAM_PORT }, { secureTransport: "off", allowHalfOpen: true });
+  socket.closed.catch(() => undefined);
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let writer: WritableStreamDefaultWriter<Uint8Array> | undefined;
   try {
@@ -334,16 +342,10 @@ async function exchange(method: string, path: string, request: Request, body: Ui
     pending.catch(() => undefined);
     await writer.write(encodeRequest(method, path, request, body));
     await writer.ready;
-    // close() mengirim permintaan, tetapi janji close() baru selesai setelah VPS menutup soket.
-    // Menunggunya membuat seluruh permintaan menggantung sampai Cloudflare membalas 504,
-    // termasuk saldo dan kolektif yang seharusnya cepat.
-    const flushing = writer.close().catch(() => undefined);
-    writer = undefined;
-    try {
-      return await pending;
-    } finally {
-      await Promise.race([flushing, new Promise((resolve) => setTimeout(resolve, 25))]);
-    }
+    // Jangan kirim FIN sebelum JSON VPS terbaca. close() di tengah cek tagihan
+    // memutus soket: VPS tetap mencatat permintaan, browser hanya menerima
+    // "Network connection lost." dan kartu saldo tidak pernah terisi.
+    return await pending;
   } finally {
     try {
       await writer?.close();
@@ -377,9 +379,9 @@ async function proxyApi(request: Request): Promise<Response> {
   } catch (error) {
     const detail = error instanceof Error ? error.message : "gangguan";
     const timedOut = aborted(error);
-    const immediateEmpty = detail === "empty" && Date.now() - started < 800;
+    const immediateEmpty = detail === "empty" && kind === "read" && Date.now() - started < 800;
     console.log(`[proxy] ${timedOut ? "waktu habis" : "sambungan putus"} ${incoming.pathname} ${detail.slice(0, 120)}`);
-    if (!immediateEmpty || kind === "payment") return transportFailure(kind, timedOut, detail === "empty" ? "tanpa header HTTP, 0 byte" : detail);
+    if (!immediateEmpty) return transportFailure(kind, timedOut, detail === "empty" ? "tanpa header HTTP, 0 byte" : detail);
   }
   try {
     return parseHttpResponse(await exchange(method, path, request, body, waitMs), kind);

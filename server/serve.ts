@@ -157,9 +157,9 @@ const server = createServer({ maxHeaderSize: 131072, allowHalfOpen: true }, asyn
 });
 
 server.requestTimeout = 0;
-server.headersTimeout = 20_000;
+server.headersTimeout = 80_000;
 server.timeout = 0;
-server.keepAliveTimeout = 1_000;
+server.keepAliveTimeout = 70_000;
 
 process.on("unhandledRejection", (error) => {
   const detail = error instanceof Error ? error.message : "gangguan";
