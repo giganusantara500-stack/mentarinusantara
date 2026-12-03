@@ -1,3 +1,5 @@
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { DEPOSIT_ACCOUNTS } from "../src/lib/banks";
 import { LIVE_PENDING_MS } from "../src/lib/saleWindow";
 import { networkLoketIds, touchActivity } from "./accountAdmin";
@@ -42,6 +44,7 @@ async function readJson(response: Response) {
 }
 
 const callerCache = new Map<string, { at: number; caller: Caller }>();
+const callerInflight = new Map<string, Promise<{ caller: Caller | null; failure: CallerFailure }>>();
 const deskCache = new Map<string, { at: number; body: Record<string, unknown> }>();
 const CALLER_TTL_MS = 45_000;
 const CALLER_CACHE_MAX = 20_000;
@@ -53,7 +56,11 @@ export async function explainCaller(authorization: string, env: Env): Promise<{ 
   if (!token || token === "Bearer") return { caller: null, failure: "missing" };
   const cached = callerCache.get(token);
   if (cached && Date.now() - cached.at < CALLER_TTL_MS) return { caller: cached.caller, failure: "" };
-  const explained = await loadCallerUncached(token, env);
+  const inflight = callerInflight.get(token);
+  if (inflight) return inflight;
+  const pending = loadCallerUncached(token, env).finally(() => callerInflight.delete(token));
+  callerInflight.set(token, pending);
+  const explained = await pending;
   if (!explained.caller) return explained;
   if (callerCache.size >= CALLER_CACHE_MAX) callerCache.clear();
   callerCache.set(token, { at: Date.now(), caller: explained.caller });
@@ -71,36 +78,83 @@ function authMessage(body: unknown) {
   return String(record.message || record.msg || record.error || record.error_description || "");
 }
 
-async function loadCallerUncached(token: string, env: Env): Promise<{ caller: Caller | null; failure: CallerFailure }> {
-  let callerResponse: Response;
-  try {
-    callerResponse = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
-      headers: { apikey: env.anonKey, Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(4_000),
+function requestJson(url: string, headers: Record<string, string>, timeoutMs: number): Promise<{ status: number; body: unknown }> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const transport = target.protocol === "http:" ? httpRequest : httpsRequest;
+    const req = transport({
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || undefined,
+      path: `${target.pathname}${target.search}`,
+      method: "GET",
+      headers: { ...headers, Accept: "application/json", Connection: "close" },
+      timeout: timeoutMs,
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        let body: unknown = null;
+        if (text) {
+          try {
+            body = JSON.parse(text);
+          } catch {
+            body = { message: text.slice(0, 180) };
+          }
+        }
+        resolve({ status: res.statusCode || 0, body });
+      });
     });
-  } catch {
+    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.end();
+  });
+}
+
+async function loadCallerUncached(token: string, env: Env): Promise<{ caller: Caller | null; failure: CallerFailure }> {
+  let callerStatus = 0;
+  let callerAuth: { id?: string; user_metadata?: Record<string, unknown>; user?: { id?: string; user_metadata?: Record<string, unknown> } } | null = null;
+  try {
+    const callerResponse = await requestJson(`${env.supabaseUrl}/auth/v1/user`, {
+      apikey: env.anonKey,
+      Authorization: `Bearer ${token}`,
+    }, 8_000);
+    callerStatus = callerResponse.status;
+    callerAuth = callerResponse.body && typeof callerResponse.body === "object" ? callerResponse.body as typeof callerAuth : null;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "gangguan";
+    console.error(`[api] sesi belum terbaca ${detail.slice(0, 120)}`);
     return { caller: null, failure: "unread" };
   }
-  const callerAuth = await readJson(callerResponse);
   const callerId = String(callerAuth?.id || callerAuth?.user?.id || "");
-  if (!callerResponse.ok || !callerId) {
+  if (callerStatus < 200 || callerStatus >= 300 || !callerId) {
     const message = authMessage(callerAuth);
     if (/invalid api key|apikey/i.test(message)) return { caller: null, failure: "mismatch" };
-    if (callerResponse.status === 401 || callerResponse.status === 403) return { caller: null, failure: "invalid" };
+    if (callerStatus === 401 || callerStatus === 403) return { caller: null, failure: "invalid" };
+    console.error(`[api] sesi belum terbaca HTTP ${callerStatus} ${message.slice(0, 120)}`);
     return { caller: null, failure: "unread" };
   }
-  let profileResponse: Response;
+  let profileStatus = 0;
+  let rows: unknown = null;
   try {
-    profileResponse = await fetch(
+    const profileResponse = await requestJson(
       `${env.supabaseUrl}/rest/v1/profiles?id=eq.${callerId}&select=*`,
-      { headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` }, signal: AbortSignal.timeout(4_000) },
+      { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
+      8_000,
     );
-  } catch {
+    profileStatus = profileResponse.status;
+    rows = profileResponse.body;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "gangguan";
+    console.error(`[api] profil sesi belum terbaca ${detail.slice(0, 120)}`);
     return { caller: null, failure: "unread" };
   }
-  const rows = await readJson(profileResponse);
-  const profile = Array.isArray(rows) ? rows[0] : null;
-  if (!profileResponse.ok || !profile) return { caller: null, failure: "unread" };
+  const profile = Array.isArray(rows) ? rows[0] as { role?: string; is_active?: boolean; status?: string; username?: string | null } : null;
+  if (profileStatus < 200 || profileStatus >= 300 || !profile) {
+    console.error(`[api] profil sesi belum terbaca HTTP ${profileStatus}`);
+    return { caller: null, failure: "unread" };
+  }
   if (profile.is_active === false || profile.status === "suspended") return { caller: null, failure: "inactive" };
   const meta = (callerAuth?.user_metadata ?? callerAuth?.user?.user_metadata ?? {}) as Record<string, unknown>;
   const loketCode = typeof meta.loket_code === "string" && /^\d{7}$/.test(meta.loket_code);
