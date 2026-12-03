@@ -60,6 +60,7 @@ function responseBudget(lane: ReturnType<typeof requestLane>, method: string, pa
 const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
   req.socket?.setKeepAlive(true, 10_000);
   req.socket?.setTimeout(0);
+  req.socket?.setNoDelay(true);
   res.setHeader("Access-Control-Allow-Origin", origin);
   res.setHeader("Access-Control-Allow-Headers", "authorization, content-type, x-callback-secret");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");

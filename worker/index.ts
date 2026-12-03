@@ -84,23 +84,40 @@ function responseReady(raw: Uint8Array) {
   return false;
 }
 
-async function readHttpMessage(stream: ReadableStream<Uint8Array>) {
-  const reader = stream.getReader();
+async function readHttpMessage(reader: ReadableStreamDefaultReader<Uint8Array>, waitMs: number) {
   const chunks: Uint8Array[] = [];
   let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (value && value.byteLength > 0) {
-        chunks.push(value);
-        total += value.byteLength;
-      }
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    const remaining = Math.max(1, deadline - Date.now());
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const incoming = reader.read().then(
+      (result) => ({ result, timeout: false as const }),
+      () => ({ result: { done: true, value: undefined }, timeout: false as const }),
+    );
+    const outcome = await Promise.race([
+      incoming,
+      new Promise<{ result?: undefined; timeout: true }>((resolve) => {
+        timer = setTimeout(() => resolve({ timeout: true }), remaining);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (outcome.timeout) break;
+    const value = outcome.result.value;
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      total += value.byteLength;
       const raw = concat(chunks, total);
-      if (responseReady(raw) || done) return raw;
+      if (responseReady(raw)) return raw;
+      continue;
     }
-  } finally {
-    reader.releaseLock();
+    if (outcome.result.done) {
+      if (total > 0) return concat(chunks, total);
+      throw new Error("empty");
+    }
   }
+  if (total > 0) return concat(chunks, total);
+  throw new Error("timeout");
 }
 
 function headerEnd(bytes: Uint8Array) {
@@ -305,33 +322,26 @@ function aborted(error: unknown) {
   return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError" || error.message === "timeout");
 }
 
-async function exchange(method: string, path: string, request: Request, body: Uint8Array | null, waitMs: number, halfClose: boolean) {
+async function exchange(method: string, path: string, request: Request, body: Uint8Array | null, waitMs: number) {
   const socket = connect({ hostname: UPSTREAM_HOST, port: UPSTREAM_PORT }, { secureTransport: "off", allowHalfOpen: true });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let pending: Promise<Uint8Array> | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let writer: WritableStreamDefaultWriter<Uint8Array> | undefined;
   try {
     await socket.opened;
-    const writer = socket.writable.getWriter();
+    writer = socket.writable.getWriter();
+    reader = socket.readable.getReader();
+    const pending = readHttpMessage(reader, waitMs);
+    pending.catch(() => undefined);
     await writer.write(encodeRequest(method, path, request, body));
-    if (halfClose) {
-      try {
-        await writer.close();
-      } catch {
-        try { writer.releaseLock(); } catch { /* penulis sudah lepas */ }
-      }
-    } else {
-      writer.releaseLock();
-    }
-    pending = readHttpMessage(socket.readable);
-    return await Promise.race([
-      pending,
-      new Promise<Uint8Array>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error("timeout")), waitMs);
-      }),
-    ]);
+    await writer.ready;
+    return await pending;
   } finally {
-    if (timer) clearTimeout(timer);
-    pending?.catch(() => undefined);
+    try {
+      await writer?.close();
+    } catch {
+      try { writer?.releaseLock(); } catch { /* penulis sudah lepas */ }
+    }
+    try { reader?.releaseLock(); } catch { /* pembaca sudah lepas */ }
     try {
       await socket.close();
     } catch {
@@ -352,24 +362,22 @@ async function proxyApi(request: Request): Promise<Response> {
   const body = hasBody ? new Uint8Array(await request.arrayBuffer()) : null;
   const kind = requestKind(method, incoming.pathname);
   const waitMs = waitBudget(kind);
-  const relay = async (halfClose: boolean) => parseHttpResponse(await exchange(method, path, request, body, waitMs, halfClose), kind);
+  const started = Date.now();
   try {
-    const parsed = await relay(true);
-    if (parsed.headers.get("x-mentari-proxy") !== "incomplete" || kind === "payment") return parsed;
-    console.log(`[proxy] ulang ${incoming.pathname} jawaban tidak utuh`);
+    return parseHttpResponse(await exchange(method, path, request, body, waitMs), kind);
   } catch (error) {
-    const timedOut = aborted(error);
     const detail = error instanceof Error ? error.message : "gangguan";
+    const timedOut = aborted(error);
+    const immediateEmpty = detail === "empty" && Date.now() - started < 800;
     console.log(`[proxy] ${timedOut ? "waktu habis" : "sambungan putus"} ${incoming.pathname} ${detail.slice(0, 120)}`);
-    if (timedOut || kind === "payment") return transportFailure(kind, timedOut, detail);
+    if (!immediateEmpty || kind === "payment") return transportFailure(kind, timedOut, detail === "empty" ? "tanpa header HTTP, 0 byte" : detail);
   }
   try {
-    return await relay(false);
+    return parseHttpResponse(await exchange(method, path, request, body, waitMs), kind);
   } catch (error) {
-    const timedOut = aborted(error);
     const detail = error instanceof Error ? error.message : "gangguan";
     console.log(`[proxy] ulang gagal ${incoming.pathname} ${detail.slice(0, 120)}`);
-    return transportFailure(kind, timedOut, detail);
+    return transportFailure(kind, aborted(error), detail === "empty" ? "tanpa header HTTP, 0 byte" : detail);
   }
 }
 
