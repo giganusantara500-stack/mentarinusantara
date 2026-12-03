@@ -609,7 +609,7 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
     }
   }
   const depositShort = providerDepositShort(submitted.message || "");
-  if (depositShort && !providerSn && outcome === "success") outcome = "pending";
+  if ((depositShort || kind === "prepaid") && !providerSn && outcome === "success") outcome = "pending";
   const settledName = resolvedCustomerName(charged.customerName, customerName);
   if (pending.sale?.id && providerSn) {
     await rememberDigiflazz(env, pending.sale.id, { ...receipt, providerCost, customerName: settledName, sn: providerSn }).catch(() => undefined);
@@ -844,6 +844,7 @@ interface StoredDigiSale {
   product_name_snapshot: string;
   category_slug_snapshot: string;
   customer_name: string | null;
+  provider_reference?: string;
   provider_response: DigiMeta | null;
 }
 
@@ -942,7 +943,7 @@ async function rememberDigiflazz(env: LedgerEnv, id: string, meta: DigiMeta) {
       "Content-Type": "application/json",
       Prefer: "return=minimal",
     },
-    body: JSON.stringify({ provider_reference: meta.sn || meta.refId, provider_response: meta }),
+    body: JSON.stringify({ ...(meta.refId ? { provider_reference: meta.refId } : {}), provider_response: meta }),
     signal: AbortSignal.timeout(12_000),
   });
   await stampSaleBook(env, id, meta).catch(() => undefined);
@@ -952,17 +953,26 @@ function refKey(value: string) {
   return /^[A-Za-z0-9._:-]{6,80}$/.test(value);
 }
 
+function isUuid(value: string) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function rowMatchesKey(row: StoredDigiSale, key: string) {
+  const meta = row.provider_response ?? {};
+  return row.id === key || saleRef(row) === key || clean(meta.refId) === key || clean(row.provider_reference) === key;
+}
+
 async function findDigiflazzSale(env: LedgerEnv, key: string, actorId = "") {
   if (!env.supabaseUrl || !env.serviceRoleKey || !refKey(key)) return null;
   const actor = actorId ? `&user_id=eq.${encodeURIComponent(actorId)}` : "";
   const encoded = encodeURIComponent(key);
   const base = "id,user_id,status,amount,customer_number,product_name_snapshot,category_slug_snapshot,customer_name,provider_response";
   const attempts = [
-    { filter: `or=(id.eq.${encoded},idempotency_key.eq.${encoded})`, select: `${base},idempotency_key` },
-    { filter: `or=(id.eq.${encoded},client_ref.eq.${encoded})`, select: `${base},client_ref` },
+    { filter: `idempotency_key=eq.${encoded}`, select: `${base},idempotency_key` },
+    { filter: `client_ref=eq.${encoded}`, select: `${base},client_ref` },
     { filter: `provider_reference=eq.${encoded}`, select: `${base},provider_reference` },
-    { filter: `id=eq.${encoded}`, select: base },
   ];
+  if (isUuid(key)) attempts.unshift({ filter: `id=eq.${encoded}`, select: `${base},idempotency_key` });
   for (const attempt of attempts) {
     let response: Response;
     try {
@@ -973,16 +983,29 @@ async function findDigiflazzSale(env: LedgerEnv, key: string, actorId = "") {
     } catch (error) {
       const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
       if (timedOut) throw new Error("Status pembayaran belum terbaca. Coba lagi. Saldo hanya terpotong bila status Sukses.");
-      return null;
+      continue;
     }
     const rows = await response.json().catch(() => null);
-    if (!response.ok) {
-      if (missingColumn(rows, "idempotency_key") || missingColumn(rows, "client_ref") || missingColumn(rows, "provider_reference")) continue;
-      return null;
-    }
+    if (!response.ok) continue;
     const row = Array.isArray(rows) ? rows[0] as StoredDigiSale | undefined : undefined;
     if (!row) continue;
     return { ...row, idempotency_key: saleRef(row) || key };
+  }
+  const owner = actorId ? `user_id=eq.${encodeURIComponent(actorId)}&` : "";
+  for (const select of [`${base},idempotency_key,provider_reference`, `${base},client_ref,provider_reference`, base]) {
+    try {
+      const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?${owner}select=${select}&order=created_at.desc&limit=40`, {
+        headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
+        signal: AbortSignal.timeout(12_000),
+      });
+      const rows = await response.json().catch(() => null);
+      if (!response.ok) continue;
+      const hit = Array.isArray(rows) ? rows.find((row) => row && typeof row === "object" && rowMatchesKey(row as StoredDigiSale, key)) as StoredDigiSale | undefined : undefined;
+      if (hit) return { ...hit, idempotency_key: saleRef(hit) || key };
+      return null;
+    } catch {
+      return null;
+    }
   }
   return null;
 }
@@ -1075,7 +1098,35 @@ async function confirmRecorded(env: LedgerEnv, actorId: string, sale: Parameters
       if (settled.sale) settled = { ...settled, sale: { ...settled.sale, status: "success" }, error: undefined };
     }
   }
+  if (outcome === "success" && recorded === "failed" && id && !(await debitExists(env, sale.clientRef)) && await reopenFailedSale(env, id)) {
+    const again = await recordLoketSale(env, actorId, payload);
+    if (again.sale?.status) {
+      settled = again;
+      recorded = again.sale.status;
+    }
+  }
   return { settled, recorded };
+}
+
+async function reopenFailedSale(env: LedgerEnv, id: string) {
+  if (!env.supabaseUrl || !env.serviceRoleKey || !id) return false;
+  try {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=eq.${encodeURIComponent(id)}&status=eq.failed`, {
+      method: "PATCH",
+      headers: {
+        apikey: env.serviceRoleKey,
+        Authorization: `Bearer ${env.serviceRoleKey}`,
+        "Content-Type": "application/json",
+        Prefer: "return=representation",
+      },
+      body: JSON.stringify({ status: "pending", completed_at: null }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const rows = await response.json().catch(() => null);
+    return response.ok && Array.isArray(rows) && rows.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 async function settleDigiflazzQuote(env: LedgerEnv, row: StoredDigiSale, quote: DigiQuote) {
@@ -1094,6 +1145,11 @@ async function settleDigiflazzQuote(env: LedgerEnv, row: StoredDigiSale, quote: 
   if (openProviderOutcome(ready)) {
     console.log(`[bayar] sinkron pending ref···${tail}`);
     return { status: 200, body: { statusText: "pending", message: ready.message || "Pembayaran masih diproses. Saldo belum dipotong.", balance: balanceNow, sale: saleFromRow(row) } };
+  }
+  const token = displayToken(ready.sn || "", meta.sn || "");
+  if (kind === "prepaid" && ready.outcome === "success" && !token) {
+    console.log(`[bayar] sinkron token belum ada ref···${tail}`);
+    return { status: 200, body: { statusText: "pending", message: "Token PLN belum terbaca. Saldo loket belum dipotong. Tekan Sinkronkan.", balance: balanceNow, sale: saleFromRow(row) } };
   }
   const outcome = ready.outcome === "success" ? "success" : "failed";
   const storedCost = Number(meta.providerCost) || 0;
@@ -1191,8 +1247,9 @@ async function applyDigiflazzStatus(env: LedgerEnv, row: StoredDigiSale) {
   }
   const refId = saleRef(row) || clean(meta.refId);
   const customerNumber = clean(meta.customerNumber) || clean(row.customer_number);
-  const kind: DigiKind = meta.kind === "prepaid" || meta.kind === "postpaid" ? meta.kind : productKind(row.category_slug_snapshot, row.product_name_snapshot);
   let sku = clean(meta.buyerSkuCode);
+  const tokenProduct = /^pln\d/i.test(sku) || /token|prabayar|prepaid/i.test(`${row.category_slug_snapshot} ${row.product_name_snapshot} ${sku}`);
+  let kind: DigiKind = tokenProduct ? "prepaid" : (meta.kind === "prepaid" || meta.kind === "postpaid" ? meta.kind : productKind(row.category_slug_snapshot, row.product_name_snapshot));
   if (!sku) sku = await resolveBuyerSku(kind, row.category_slug_snapshot, row.product_name_snapshot, "").catch(() => "");
   const balanceNow = await walletBalance(env, row.user_id);
   if (!sku || !refId) return { status: 409, body: { error: "Data DigiFlazz transaksi ini belum lengkap.", balance: balanceNow, statusText: row.status } };
@@ -1201,6 +1258,11 @@ async function applyDigiflazzStatus(env: LedgerEnv, row: StoredDigiSale) {
   let quote: DigiQuote;
   try {
     quote = quoteWithToken(await statusDigiflazz({ kind, sku, customerNumber, refId }));
+    if (kind !== "prepaid" && /transaksi\s+tidak\s+ditemukan/i.test(quote.message)) {
+      kind = "prepaid";
+      enriched.provider_response = { ...enriched.provider_response, kind };
+      quote = quoteWithToken(await statusDigiflazz({ kind, sku, customerNumber, refId }));
+    }
   } catch (error) {
     if (!storedSn) throw error;
     quote = {

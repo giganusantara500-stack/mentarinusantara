@@ -60,7 +60,7 @@ function cached(key: string) {
 }
 
 async function takeInquiry() {
-  const limit = intEnv("PLN_INQUIRY_CONCURRENCY", 2, 1, 200);
+  const limit = intEnv("PLN_INQUIRY_CONCURRENCY", 4, 1, 200);
   const queueCap = intEnv("PLN_INQUIRY_QUEUE", 80, 0, 2000);
   if (inquiryActive < limit) {
     inquiryActive += 1;
@@ -327,7 +327,7 @@ export function plnPublicConfig() {
     priority: priority(),
     fees: plnFeeRules(),
     inquiryCacheMs: intEnv("PLN_INQUIRY_CACHE_MS", 20_000, 0, 60_000),
-    inquiryConcurrency: intEnv("PLN_INQUIRY_CONCURRENCY", 2, 1, 200),
+    inquiryConcurrency: intEnv("PLN_INQUIRY_CONCURRENCY", 4, 1, 200),
     providers: { digiflazz: digiflazzReady(), rajabiller: rajabillerReady() },
   };
 }

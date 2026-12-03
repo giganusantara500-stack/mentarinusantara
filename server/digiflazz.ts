@@ -446,7 +446,7 @@ async function paceInquiryTransaction() {
   });
   await previous;
   const wait = Math.max(0, nextInquiryAt - Date.now());
-  nextInquiryAt = Date.now() + wait + 1_200;
+  nextInquiryAt = Date.now() + wait + 800;
   if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
   release();
 }

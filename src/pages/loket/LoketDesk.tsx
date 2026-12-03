@@ -173,6 +173,13 @@ function loketWalletBlocked(error: string) {
   return /saldo utama tidak cukup|dompet dibekukan|fee internal tidak cukup|^saldo tidak cukup\.?$/i.test(error.trim());
 }
 
+function waitingBill(row: GroupBill) {
+  if (row.status === "LUNAS" || alreadyPaid(row.note || "")) return false;
+  if ((row.tagihan || 0) >= 1000 || (row.total || 0) >= 1000) return false;
+  if (row.period === "Memuat") return true;
+  return transportInquiry(row.note || "") || /limitasi transaksi|membatasi cek transaksi|coba\s+\d+\s*menit/i.test(row.note || "");
+}
+
 type BillKind = "loading" | "paid" | "due" | "unavailable" | "failed";
 
 function billKind(row: GroupBill): BillKind {
@@ -1014,7 +1021,7 @@ export function LoketKolektifPage() {
   const payable = (picked.length ? bills.filter((row) => picked.includes(memberKey(row))) : bills)
     .filter((row) => row.status !== "LUNAS" && row.total >= 1000);
   const listTotal = bills.filter((row) => row.status !== "LUNAS").reduce((sum, row) => sum + row.total, 0);
-  const pendingKey = bills.filter((row) => row.period === "Memuat").map((row) => memberKey(row)).join("|");
+  const pendingKey = bills.filter(waitingBill).map((row) => memberKey(row)).join("|");
   useEffect(() => {
     if (!active || !pendingKey || inquiryBusy.current) return;
     if (Date.now() < inquiryPauseUntil.current) {
@@ -1023,7 +1030,7 @@ export function LoketKolektifPage() {
     }
     const groupId = active.id;
     const groupCategory = active.category;
-    const slice = bills.filter((row) => row.period === "Memuat" && !inquiryFlight.current.has(`${groupId}:${memberKey(row)}`)).slice(0, 1);
+    const slice = bills.filter((row) => waitingBill(row) && !inquiryFlight.current.has(`${groupId}:${memberKey(row)}`)).slice(0, 2);
     if (slice.length === 0) return;
     inquiryBusy.current = true;
     slice.forEach((row) => inquiryFlight.current.add(`${groupId}:${memberKey(row)}`));
@@ -1099,8 +1106,9 @@ export function LoketKolektifPage() {
               const principal = tagihan >= 1000 ? tagihan : 0;
               const paid = alreadyPaid(message, statusText);
               const limited = /limitasi transaksi|membatasi cek transaksi|coba\s+\d+\s*menit/i.test(message);
-              if (limited) inquiryPauseUntil.current = Date.now() + 60_000;
+              if (limited && inquiryPauseUntil.current < Date.now() + 20_000) inquiryPauseUntil.current = Date.now() + 60_000;
               const transport = transportInquiry(message) || (!ok && principal < 1000 && !message);
+              const retry = limited || transport;
               const unavailable = !transport && !paid && (billUnavailable(message) || (principal < 1000 && ok && !hardInquiryFailure(message)));
               const due = !paid && !unavailable && principal >= 1000;
               const dueAdmin = due ? (admin || chosenAdmin) : 0;
@@ -1109,11 +1117,11 @@ export function LoketKolektifPage() {
                 number: row.number,
                 name: preferShownName(storedName(String(quote.customerName || "")), row.name),
                 product: row.product || "",
-                period: limited ? "Memuat" : String(quote.period || (due ? "Tagihan" : paid ? "Lunas" : "-")),
+                period: retry ? "Memuat" : String(quote.period || (due ? "Tagihan" : paid ? "Lunas" : "-")),
                 stand: String(quote.stand || ""),
                 total: dueTotal,
                 status: paid ? "LUNAS" : due ? "BL LNS" : "LAINNYA",
-                note: limited ? message : paid ? "LUNAS" : due ? "" : unavailable ? "BELUM TERSEDIA" : inquiryFailure(message),
+                note: retry ? message : paid ? "LUNAS" : due ? "" : unavailable ? "BELUM TERSEDIA" : inquiryFailure(message),
                 sku: String(body.buyerSkuCode || catalog?.sku || ""),
                 providerRef: String(body.providerRef || ""),
                 provider: String(body.provider || body.billerUsed || ""),
