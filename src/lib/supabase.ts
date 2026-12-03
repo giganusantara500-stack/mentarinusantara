@@ -25,6 +25,17 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   },
 });
 
+export async function freshAccessToken() {
+  const current = await supabase.auth.getSession();
+  const session = current.data.session;
+  const token = session?.access_token ?? "";
+  if (!token) return "";
+  const expMs = (session?.expires_at ?? 0) * 1000;
+  if (expMs - Date.now() > 90_000) return token;
+  const refreshed = await supabase.auth.refreshSession();
+  return refreshed.data.session?.access_token || token;
+}
+
 export type AppRole = "pending" | "super_admin" | "mitra" | "submitra" | "loket";
 
 export interface Profile {

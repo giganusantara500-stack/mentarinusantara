@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
-import { supabase } from "@/lib/supabase";
+import { freshAccessToken, supabase } from "@/lib/supabase";
 import { saveOwnAccount, useAuth } from "@/lib/auth";
 import { useLoketRefresh } from "@/components/layout/LoketShell";
 import { Button } from "@/components/ui/Button";
@@ -78,8 +78,8 @@ interface Group {
 }
 
 async function authHeader() {
-  const session = await supabase.auth.getSession();
-  return { Authorization: `Bearer ${session.data.session?.access_token ?? ""}`, "Content-Type": "application/json" };
+  const token = await freshAccessToken();
+  return { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
 }
 
 async function apiFetch(path: string, init: RequestInit = {}, ms = 20_000) {
@@ -231,6 +231,7 @@ function inquiryFailure(message: string) {
   const text = message.replace(/\s+/g, " ").trim();
   if (/belum tersedia/i.test(text)) return "Tagihan belum tersedia";
   if (!text) return "Jawaban VPS kosong. Nominal tidak diubah.";
+  if (/^sesi\b/i.test(text)) return text;
   const full = (transportInquiry(text) || /^gagal\b/i.test(text)) ? text : `Gagal: ${text}`;
   if (full.length <= 160) return full;
   const cut = full.slice(0, 157);
@@ -289,6 +290,7 @@ function billStatusLabel(row: GroupBill) {
   if (kind === "paid") return "LUNAS";
   if (kind === "unavailable") return "BELUM TERSEDIA";
   if (kind === "due") return "BL LUNAS";
+  if (/sesi tidak valid|sesi tidak terkirim|sesi habis|login ulang|akun loket tidak aktif/i.test(row.note || "")) return "SESI HABIS";
   if (transportInquiry(row.note || "")) return "CEK ULANG";
   return "GAGAL";
 }
@@ -1042,19 +1044,28 @@ export function LoketKolektifPage() {
           if (menu) {
             const ask = async () => {
               const chosenAdmin = adminForProduct(category, product, plnAdmin);
-              const response = await apiFetch("/api/biller/inquiry", {
+              const payload = JSON.stringify({
+                mode: "digiflazz",
+                category,
+                product,
+                customerNumber: customerDigits(category, row.number),
+                adminFee: chosenAdmin,
+                buyerSkuCode: catalog?.sku || "",
+                kind: catalog?.kind || "",
+              });
+              let response = await apiFetch("/api/biller/inquiry", {
                 method: "POST",
                 headers: await authHeader(),
-                body: JSON.stringify({
-                  mode: "digiflazz",
-                  category,
-                  product,
-                  customerNumber: customerDigits(category, row.number),
-                  adminFee: chosenAdmin,
-                  buyerSkuCode: catalog?.sku || "",
-                  kind: catalog?.kind || "",
-                }),
+                body: payload,
               }, 34_000);
+              if (response.status === 401) {
+                await supabase.auth.refreshSession();
+                response = await apiFetch("/api/biller/inquiry", {
+                  method: "POST",
+                  headers: await authHeader(),
+                  body: payload,
+                }, 34_000);
+              }
               const body = await readInquiryBody(response);
               return { response, body, chosenAdmin };
             };

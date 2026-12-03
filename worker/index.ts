@@ -21,8 +21,8 @@ function headerValue(request: Request, name: string) {
 
 function authorizationValue(request: Request) {
   const value = headerValue(request, "authorization");
-  const bearer = /Bearer\s+\S+/i.exec(value);
-  return bearer ? bearer[0] : value;
+  if (!value || value.length > 16_384) return "";
+  return value;
 }
 
 function encodeRequest(method: string, path: string, request: Request, body: Uint8Array | null) {

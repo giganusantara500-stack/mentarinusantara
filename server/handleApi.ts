@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createNetworkAccount, requestPasswordReset, resetAccountPassword, type CreateAccountInput } from "./createAccount";
 import { digiflazzReady } from "./digiflazz";
 import { handleBillerRequest, handleDigiflazzCallback } from "./biller";
-import { handleDepositRequest, loadCaller } from "./deposits";
+import { explainCaller, handleDepositRequest, type CallerFailure } from "./deposits";
 import { handleReporting } from "./reporting";
 import { handleFeeAudit } from "./feeAudit";
 import { importLegacyLedger } from "./ledgerSync";
@@ -87,7 +87,8 @@ async function routeApi(input: {
   if (pathname === "/api/update-account" && method === "POST") return updateUserDetails(authorization, body, env);
   if (pathname === "/api/allocate" && method === "POST") return allocateBalance(authorization, String(body.userId ?? ""), Number(body.amount), env);
   if (pathname === "/api/reset-password" && method === "POST") return resetAccountPassword(authorization, String(body.userId ?? ""), env);
-  const caller = await loadCaller(authorization, env);
+  const explained = await explainCaller(authorization, env);
+  const caller = explained.caller;
     if (caller && (pathname === "/api/fee-audit" || pathname === "/api/fee-audit/sync" || pathname === "/api/fee-report")) {
     const audit = await handleFeeAudit(method, pathname, input.search || "", caller, env);
     if (audit) return audit;
@@ -102,10 +103,26 @@ async function routeApi(input: {
     const ops = await handleOpsRequest(method, pathname, body, caller, authorization, env, input.search || "");
     if (ops) return ops;
   }
-  if (!caller) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
+  if (!caller) return sessionFailure(explained.failure);
   const deposit = await handleDepositRequest(method, pathname, body, caller, env, authorization, input.search || "");
   if (!deposit) return { status: 404, body: { error: "Permintaan tidak dikenali." } };
   return deposit;
+}
+
+function sessionFailure(failure: CallerFailure) {
+  if (failure === "mismatch") {
+    return { status: 503, body: { error: "Kunci server tidak cocok dengan proyek login. Login tidak perlu diulang.", balanceUnavailable: true, salesUnavailable: true, retryable: false } };
+  }
+  if (failure === "unread") {
+    return { status: 503, body: { error: "Sesi belum terverifikasi. Ulangi sebentar lagi. Login tidak perlu diulang.", balanceUnavailable: true, salesUnavailable: true, retryable: true } };
+  }
+  if (failure === "inactive") {
+    return { status: 403, body: { error: "Akun loket tidak aktif.", sessionExpired: true, balanceUnavailable: true, salesUnavailable: true } };
+  }
+  if (failure === "missing") {
+    return { status: 401, body: { error: "Sesi tidak terkirim. Muat ulang halaman loket.", sessionExpired: true, balanceUnavailable: true, salesUnavailable: true } };
+  }
+  return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang.", sessionExpired: true, balanceUnavailable: true, salesUnavailable: true } };
 }
 
 export function sendJson(res: ServerResponse, status: number, body: unknown) {

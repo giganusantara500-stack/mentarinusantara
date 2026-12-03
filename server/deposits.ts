@@ -46,38 +46,67 @@ const deskCache = new Map<string, { at: number; body: Record<string, unknown> }>
 const CALLER_TTL_MS = 45_000;
 const CALLER_CACHE_MAX = 20_000;
 
-export async function loadCaller(authorization: string, env: Env): Promise<Caller | null> {
-  const token = authorization.replace(/^Bearer\s+/i, "");
-  if (!token) return null;
+export type CallerFailure = "" | "missing" | "invalid" | "inactive" | "unread" | "mismatch";
+
+export async function explainCaller(authorization: string, env: Env): Promise<{ caller: Caller | null; failure: CallerFailure }> {
+  const token = authorization.replace(/^Bearer\s+/i, "").trim();
+  if (!token || token === "Bearer") return { caller: null, failure: "missing" };
   const cached = callerCache.get(token);
-  if (cached && Date.now() - cached.at < CALLER_TTL_MS) return cached.caller;
-  const caller = await loadCallerUncached(token, env);
-  if (!caller) return null;
+  if (cached && Date.now() - cached.at < CALLER_TTL_MS) return { caller: cached.caller, failure: "" };
+  const explained = await loadCallerUncached(token, env);
+  if (!explained.caller) return explained;
   if (callerCache.size >= CALLER_CACHE_MAX) callerCache.clear();
-  callerCache.set(token, { at: Date.now(), caller });
-  return caller;
+  callerCache.set(token, { at: Date.now(), caller: explained.caller });
+  return explained;
 }
 
-async function loadCallerUncached(token: string, env: Env): Promise<Caller | null> {
-  const callerResponse = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
-    headers: { apikey: env.anonKey, Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(4_000),
-  });
+export async function loadCaller(authorization: string, env: Env): Promise<Caller | null> {
+  const explained = await explainCaller(authorization, env);
+  return explained.caller;
+}
+
+function authMessage(body: unknown) {
+  if (!body || typeof body !== "object") return "";
+  const record = body as Record<string, unknown>;
+  return String(record.message || record.msg || record.error || record.error_description || "");
+}
+
+async function loadCallerUncached(token: string, env: Env): Promise<{ caller: Caller | null; failure: CallerFailure }> {
+  let callerResponse: Response;
+  try {
+    callerResponse = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
+      headers: { apikey: env.anonKey, Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(4_000),
+    });
+  } catch {
+    return { caller: null, failure: "unread" };
+  }
   const callerAuth = await readJson(callerResponse);
-  const callerId = callerAuth?.id as string | undefined;
-  if (!callerResponse.ok || !callerId) return null;
-  const profileResponse = await fetch(
-    `${env.supabaseUrl}/rest/v1/profiles?id=eq.${callerId}&select=*`,
-    { headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` }, signal: AbortSignal.timeout(4_000) },
-  );
+  const callerId = String(callerAuth?.id || callerAuth?.user?.id || "");
+  if (!callerResponse.ok || !callerId) {
+    const message = authMessage(callerAuth);
+    if (/invalid api key|apikey/i.test(message)) return { caller: null, failure: "mismatch" };
+    if (callerResponse.status === 401 || callerResponse.status === 403) return { caller: null, failure: "invalid" };
+    return { caller: null, failure: "unread" };
+  }
+  let profileResponse: Response;
+  try {
+    profileResponse = await fetch(
+      `${env.supabaseUrl}/rest/v1/profiles?id=eq.${callerId}&select=*`,
+      { headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` }, signal: AbortSignal.timeout(4_000) },
+    );
+  } catch {
+    return { caller: null, failure: "unread" };
+  }
   const rows = await readJson(profileResponse);
   const profile = Array.isArray(rows) ? rows[0] : null;
-  if (!profile || profile.is_active === false || profile.status === "suspended") return null;
-  const meta = (callerAuth?.user_metadata ?? {}) as Record<string, unknown>;
+  if (!profileResponse.ok || !profile) return { caller: null, failure: "unread" };
+  if (profile.is_active === false || profile.status === "suspended") return { caller: null, failure: "inactive" };
+  const meta = (callerAuth?.user_metadata ?? callerAuth?.user?.user_metadata ?? {}) as Record<string, unknown>;
   const loketCode = typeof meta.loket_code === "string" && /^\d{7}$/.test(meta.loket_code);
   const role = canonRole(profile.role) || canonRole(meta.role) || (loketCode || meta.loket_type ? "loket" : "");
-  if (!role) return null;
-  return { id: callerId, role, username: profile.username ?? null };
+  if (!role) return { caller: null, failure: "unread" };
+  return { caller: { id: callerId, role, username: profile.username ?? null }, failure: "" };
 }
 
 function applicantWithdrew(ticket: { status?: string; decidedBy?: string | null }) {

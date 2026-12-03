@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties } from "react";
 import { BadgeAlert, Landmark, LogOut, Receipt, RefreshCw, RotateCw, Store, SunMedium, Wallet } from "lucide-react";
 import { WindowCaptionButtons } from "@/components/layout/WindowCaption";
 import { useAuth } from "@/lib/auth";
-import { supabase } from "@/lib/supabase";
+import { freshAccessToken, supabase } from "@/lib/supabase";
 import { knownMoney, formatRupiah } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { apiUrl } from "@/lib/apiBase";
@@ -14,6 +14,7 @@ export function useDeskStats(tick: number) {
   const [todayAmount, setTodayAmount] = useState<number | null>(null);
   const [outstanding, setOutstanding] = useState<number | null>(null);
   const [stale, setStale] = useState(false);
+  const [sessionError, setSessionError] = useState("");
   const [loketCode, setLoketCode] = useState("");
   const [runText, setRunText] = useState("");
 
@@ -25,12 +26,32 @@ export function useDeskStats(tick: number) {
       if (flight) return;
       flight = true;
       try {
-        const session = await supabase.auth.getSession();
-        const headers = { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` };
+        let token = await freshAccessToken();
+        if (!token) {
+          if (active) setSessionError("Sesi tidak valid. Silakan login ulang.");
+          if (active) setStale(true);
+          return;
+        }
         const statsController = new AbortController();
         const statsTimer = window.setTimeout(() => statsController.abort(), 16_000);
-        const statsRes = await fetch(apiUrl("/api/desk-stats"), { headers, signal: statsController.signal }).finally(() => window.clearTimeout(statsTimer));
+        let statsRes = await fetch(apiUrl("/api/desk-stats"), { headers: { Authorization: `Bearer ${token}` }, signal: statsController.signal }).finally(() => window.clearTimeout(statsTimer));
+        if (statsRes.status === 401) {
+          const refreshed = await supabase.auth.refreshSession();
+          token = refreshed.data.session?.access_token ?? "";
+          if (token) {
+            const retryController = new AbortController();
+            const retryTimer = window.setTimeout(() => retryController.abort(), 16_000);
+            statsRes = await fetch(apiUrl("/api/desk-stats"), { headers: { Authorization: `Bearer ${token}` }, signal: retryController.signal }).finally(() => window.clearTimeout(retryTimer));
+          }
+        }
         if (!active) return;
+        if (statsRes.status === 401 || statsRes.status === 403) {
+          const denied = await statsRes.json().catch(() => null) as { error?: string } | null;
+          setSessionError(String(denied?.error || "Sesi tidak valid. Silakan login ulang."));
+          setStale(true);
+          return;
+        }
+        setSessionError("");
         let balanceSeen = false;
         let salesSeen = false;
         if (statsRes.ok) {
@@ -52,7 +73,7 @@ export function useDeskStats(tick: number) {
         try {
           const runController = new AbortController();
           const runTimer = window.setTimeout(() => runController.abort(), 8_000);
-          const runRes = await fetch("/api/runtext", { headers, signal: runController.signal }).finally(() => window.clearTimeout(runTimer));
+          const runRes = await fetch("/api/runtext", { headers: { Authorization: `Bearer ${token}` }, signal: runController.signal }).finally(() => window.clearTimeout(runTimer));
           if (active && runRes.ok) {
             const runBody = await runRes.json();
             setRunText(String(runBody?.text ?? ""));
@@ -74,7 +95,7 @@ export function useDeskStats(tick: number) {
     };
   }, [profile, tick]);
 
-  return { balance, todayCount, todayAmount, outstanding, stale, loketCode, runText };
+  return { balance, todayCount, todayAmount, outstanding, stale, sessionError, loketCode, runText };
 }
 
 interface HeaderProps {
@@ -128,9 +149,9 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
       </div>
       {showStats && (
         <div className="flex w-full items-stretch justify-start gap-2 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2 text-slate-900">
-          <Stat icon={Wallet} tone="bg-cyan-400 text-sky-950" label={stats.stale && stats.balance != null ? "Saldo · tertunda" : "Saldo"} value={stats.balance == null ? "Belum terbaca" : formatRupiah(stats.balance)} className="w-[220px]" />
-          <Stat icon={BadgeAlert} tone="bg-yellow-300 text-amber-950" label={stats.stale && stats.outstanding != null ? "OS · tertunda" : "OS"} value={stats.outstanding == null ? "Belum terbaca" : formatRupiah(stats.outstanding)} className="w-[190px]" />
-          <Stat icon={Receipt} tone="bg-lime-400 text-green-950" label={stats.stale && stats.todayCount != null ? "Trx Hari Ini · tertunda" : "Trx Hari Ini"} value={stats.todayCount == null || stats.todayAmount == null ? "Belum terbaca" : `${stats.todayCount} · ${formatRupiah(stats.todayAmount)}`} className="w-[210px]" />
+          <Stat icon={Wallet} tone="bg-cyan-400 text-sky-950" label={stats.sessionError ? "Saldo · sesi" : stats.stale && stats.balance != null ? "Saldo · tertunda" : "Saldo"} value={stats.sessionError || (stats.balance == null ? "Belum terbaca" : formatRupiah(stats.balance))} wrap={Boolean(stats.sessionError)} className="w-[220px]" />
+          <Stat icon={BadgeAlert} tone="bg-yellow-300 text-amber-950" label={stats.sessionError ? "OS · sesi" : stats.stale && stats.outstanding != null ? "OS · tertunda" : "OS"} value={stats.sessionError ? "Sesi habis" : stats.outstanding == null ? "Belum terbaca" : formatRupiah(stats.outstanding)} className="w-[190px]" />
+          <Stat icon={Receipt} tone="bg-lime-400 text-green-950" label={stats.sessionError ? "Trx Hari Ini · sesi" : stats.stale && stats.todayCount != null ? "Trx Hari Ini · tertunda" : "Trx Hari Ini"} value={stats.sessionError ? "Sesi habis" : stats.todayCount == null || stats.todayAmount == null ? "Belum terbaca" : `${stats.todayCount} · ${formatRupiah(stats.todayAmount)}`} className="w-[210px]" />
           <Stat icon={Store} tone="bg-sky-950 text-white" label="Loket" value={identity} hint={profile.username || deskName} wrap className="min-w-[300px] max-w-[380px]" />
         </div>
       )}
