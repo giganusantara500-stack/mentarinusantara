@@ -52,7 +52,7 @@ export async function handleApi(input: {
   if (!env.supabaseUrl || !env.anonKey || !env.serviceRoleKey) {
     return { status: 500, body: { error: "Konfigurasi Supabase di hosting belum lengkap." } };
   }
-  const hotRead = input.method === "GET" && (input.pathname === "/api/desk-stats" || input.pathname === "/api/me" || input.pathname === "/api/runtext" || input.pathname === "/api/runtime" || input.pathname === "/api/health");
+  const hotRead = input.method === "GET" && (input.pathname === "/api/desk-stats" || input.pathname === "/api/me" || input.pathname === "/api/runtext" || input.pathname === "/api/runtime" || input.pathname === "/api/reporting/curve" || input.pathname === "/api/health");
   const selfWrite = input.method === "POST" && input.pathname === "/api/self";
   if (!hotRead && !selfWrite) await importLegacyLedger(env);
   return routeApi(input);
@@ -92,7 +92,7 @@ async function routeApi(input: {
     const audit = await handleFeeAudit(method, pathname, input.search || "", caller, env);
     if (audit) return audit;
   }
-  if (caller && (pathname === "/api/reporting" || pathname === "/api/reporting/trail")) {
+  if (caller && (pathname === "/api/reporting" || pathname === "/api/reporting/trail" || pathname === "/api/reporting/curve")) {
     const report = await handleReporting(method, pathname, input.search || "", caller, env);
     if (report) return report;
   }

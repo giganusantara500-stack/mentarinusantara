@@ -213,11 +213,71 @@ function actorName(id: string, people: Map<string, Person>) {
   return labelOf(people.get(id)) || id.slice(0, 8);
 }
 
+const curveCache = new Map<string, { at: number; body: Record<string, unknown> }>();
+
+function jakartaDay(now = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+}
+
+export async function saleCurve(env: LedgerEnv, caller: Caller) {
+  if (!["super_admin", "mitra", "submitra", "loket"].includes(caller.role)) {
+    return { status: 403, body: { error: "Anda tidak dapat melihat kurva ini." } };
+  }
+  const key = `${caller.role}:${caller.id}`;
+  const cached = curveCache.get(key);
+  if (cached && Date.now() - cached.at < 20_000) return { status: 200, body: cached.body };
+  const since = jakartaDay(new Date(Date.now() - 100 * 24 * 60 * 60 * 1000));
+  let response: Response;
+  try {
+    response = await fetch(`${env.supabaseUrl}/rest/v1/rpc/sale_curve`, {
+      method: "POST",
+      headers: { ...headers(env), "Content-Type": "application/json" },
+      body: JSON.stringify({ p_actor: caller.id, p_role: caller.role, p_since: since }),
+      signal: AbortSignal.timeout(4_000),
+    });
+  } catch {
+    return { status: 200, body: { unavailable: true, days: null, error: "Kurva belum terbaca. Grafik yang sudah ada tidak dikosongkan." } };
+  }
+  const rows = await response.json().catch(() => null);
+  if (!response.ok || !Array.isArray(rows)) {
+    return { status: 200, body: { unavailable: true, days: null, error: "Kurva belum terbaca. Grafik yang sudah ada tidak dikosongkan." } };
+  }
+  const todayKey = jakartaDay();
+  const monthKey = todayKey.slice(0, 7);
+  const days = rows.map((row) => ({
+    day: text(row.day),
+    count: num(row.success_count),
+    amount: num(row.success_amount),
+    pendingCount: num(row.pending_count),
+    pendingAmount: num(row.pending_amount),
+  })).filter((row) => row.day);
+  const today = { count: 0, amount: 0 };
+  const month = { count: 0, amount: 0 };
+  const pending = { count: 0, amount: 0 };
+  for (const row of days) {
+    if (row.day === todayKey) {
+      today.count = row.count;
+      today.amount = row.amount;
+    }
+    if (row.day.startsWith(monthKey)) {
+      month.count += row.count;
+      month.amount += row.amount;
+    }
+    pending.count += row.pendingCount;
+    pending.amount += row.pendingAmount;
+  }
+  const body = { days, today, month, pending };
+  if (curveCache.size > 100_000) curveCache.clear();
+  curveCache.set(key, { at: Date.now(), body });
+  return { status: 200, body };
+}
+
 export async function handleReporting(method: string, pathname: string, search: string, caller: Caller, env: LedgerEnv) {
   if (method !== "GET") return { status: 405, body: { error: "Metode tidak didukung." } };
   if (!["super_admin", "mitra", "submitra", "loket"].includes(caller.role)) {
     return { status: 403, body: { error: "Anda tidak dapat melihat laporan ini." } };
   }
+  if (pathname === "/api/reporting/curve") return saleCurve(env, caller);
   const people = await peopleMap(env);
 
   if (pathname === "/api/reporting/trail") {

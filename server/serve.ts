@@ -36,7 +36,7 @@ let deskActive = 0;
 let otherActive = 0;
 
 function requestLane(pathname: string) {
-  if (pathname === "/api/desk-stats" || pathname === "/api/me" || pathname === "/api/self" || pathname === "/api/runtext" || pathname === "/api/runtime" || pathname === "/api/wallet" || pathname.startsWith("/api/wallet/") || pathname === "/api/deposits" || pathname.startsWith("/api/deposits/")) return "money" as const;
+  if (pathname === "/api/desk-stats" || pathname === "/api/me" || pathname === "/api/self" || pathname === "/api/runtext" || pathname === "/api/runtime" || pathname === "/api/reporting/curve" || pathname === "/api/wallet" || pathname.startsWith("/api/wallet/") || pathname === "/api/deposits" || pathname.startsWith("/api/deposits/")) return "money" as const;
   if (pathname === "/api/kolektif" || pathname.startsWith("/api/kolektif/")) return "desk" as const;
   if (pathname === "/api/biller/inquiry" || pathname === "/api/biller/inquiry-batch") return "inquiry" as const;
   return "other" as const;
@@ -57,7 +57,7 @@ function responseBudget(lane: ReturnType<typeof requestLane>, method: string, pa
   return bounded("API_REQUEST_TIMEOUT_MS", 15_000, 3_000, 30_000);
 }
 
-const server = createServer({ maxHeaderSize: 131072 }, async (req, res) => {
+const server = createServer({ maxHeaderSize: 131072, allowHalfOpen: true }, async (req, res) => {
   req.socket?.setKeepAlive(true, 10_000);
   req.socket?.setTimeout(0);
   req.socket?.setNoDelay(true);

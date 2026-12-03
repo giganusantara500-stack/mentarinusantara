@@ -108,6 +108,7 @@ export function OpsDashboardPage() {
   const [feeBalance, setFeeBalance] = useState(0);
   const [reconciledGap, setReconciledGap] = useState<number | null>(null);
   const [feeChart, setFeeChart] = useState(() => buildThreeMonthSums([]));
+  const [rollup, setRollup] = useState<{ days: { day: string; count: number }[]; today: { count: number; amount: number }; month: { count: number; amount: number }; pending: { count: number; amount: number } } | null>(null);
   const role = profile ? dbRoleToAppRole(profile.role) : "pending";
   const networkView = role === "mitra" || role === "submitra";
   const networkLoketIds = useMemo(
@@ -120,7 +121,28 @@ export function OpsDashboardPage() {
     return ids;
   }, [profiles, profile?.id]);
   const archive = loketRows;
-  const chart = useMemo(() => buildThreeMonthSheets(archive.map((row) => ({ at: row.created_at, ok: isCountedSale(row.status) }))), [archive]);
+  const chart = useMemo(
+    () => rollup
+      ? buildThreeMonthSums(rollup.days.map((row) => ({ at: row.day, amount: Number(row.count) || 0 })))
+      : buildThreeMonthSheets(archive.map((row) => ({ at: row.created_at, ok: isCountedSale(row.status) }))),
+    [rollup, archive],
+  );
+  useEffect(() => {
+    let stop = false;
+    (async () => {
+      const session = await supabase.auth.getSession();
+      const response = await fetch(apiUrl("/api/reporting/curve"), { headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` } });
+      const body = await response.json().catch(() => null);
+      if (stop || !response.ok || body?.unavailable === true || !Array.isArray(body?.days)) return;
+      setRollup({
+        days: body.days,
+        today: { count: Number(body.today?.count) || 0, amount: Number(body.today?.amount) || 0 },
+        month: { count: Number(body.month?.count) || 0, amount: Number(body.month?.amount) || 0 },
+        pending: { count: Number(body.pending?.count) || 0, amount: Number(body.pending?.amount) || 0 },
+      });
+    })();
+    return () => { stop = true; };
+  }, [role]);
   useEffect(() => {
     if (role !== "superadmin") return;
     let stop = false;
@@ -198,21 +220,26 @@ export function OpsDashboardPage() {
   const cmsTotal = approved.reduce((sum, ticket) => sum + cmsAmount(ticket), 0);
   const sum = (rows: TransactionRow[]) => rows.reduce((total, row) => total + Number(row.amount), 0);
   const sumCms = (rows: CmsTicket[]) => rows.reduce((total, ticket) => total + cmsAmount(ticket), 0);
-  const txWaiting = loketRows.length === 0 && (loading || profilesLoading);
+  const txWaiting = !rollup && loketRows.length === 0 && (loading || profilesLoading);
+  const todayCount = rollup ? rollup.today.count : today.length;
+  const todayAmount = rollup ? rollup.today.amount : sum(today);
+  const monthCount = rollup ? rollup.month.count : month.length;
+  const monthAmount = rollup ? rollup.month.amount : sum(month);
+  const pendingAmount = rollup ? rollup.pending.amount : outstanding;
   const cmsWaiting = !cmsReady || (networkView && profilesLoading);
   const cards = networkView
     ? [
-        { label: "Transaksi Hari Ini", value: txWaiting ? "—" : formatRupiah(sum(today)), hint: `${today.length} transaksi jaringan`, href: "/transaksi", icon: Activity, tone: "from-sky-500 to-cyan-600" },
-        { label: "Transaksi Bulan Ini", value: txWaiting ? "—" : formatRupiah(sum(month)), hint: `${month.length} transaksi jaringan`, href: "/rekap", icon: CalendarDays, tone: "from-violet-600 to-purple-700" },
+        { label: "Transaksi Hari Ini", value: txWaiting ? "—" : formatRupiah(todayAmount), hint: `${todayCount} transaksi jaringan`, href: "/transaksi", icon: Activity, tone: "from-sky-500 to-cyan-600" },
+        { label: "Transaksi Bulan Ini", value: txWaiting ? "—" : formatRupiah(monthAmount), hint: `${monthCount} transaksi jaringan`, href: "/rekap", icon: CalendarDays, tone: "from-violet-600 to-purple-700" },
         { label: "CMS Hari Ini", value: cmsWaiting ? "—" : formatRupiah(sumCms(cmsToday)), hint: `${cmsToday.length} setoran disetujui`, href: "/deposit", icon: Landmark, tone: "from-amber-500 to-orange-600" },
         { label: "CMS Bulan Ini", value: cmsWaiting ? "—" : formatRupiah(sumCms(cmsMonth)), hint: `${cmsMonth.length} setoran disetujui`, href: "/deposit", icon: Wallet, tone: "from-emerald-500 to-teal-600" },
-        { label: "Total Outstanding", value: txWaiting ? "—" : formatRupiah(outstanding), hint: "Transaksi pending jaringan", href: "/outstanding", icon: BadgeAlert, tone: "from-rose-500 to-pink-600" },
+        { label: "Total Outstanding", value: txWaiting ? "—" : formatRupiah(pendingAmount), hint: "Transaksi pending jaringan", href: "/outstanding", icon: BadgeAlert, tone: "from-rose-500 to-pink-600" },
       ]
     : [
-        { label: "Transaksi Hari Ini", value: txWaiting ? "—" : formatRupiah(sum(today)), hint: `${today.length} transaksi`, href: "/transaksi", icon: Activity, tone: "from-sky-500 to-cyan-600" },
-        { label: "Transaksi Bulan Ini", value: txWaiting ? "—" : formatRupiah(sum(month)), hint: `${month.length} transaksi`, href: "/rekap", icon: CalendarDays, tone: "from-violet-600 to-purple-700" },
+        { label: "Transaksi Hari Ini", value: txWaiting ? "—" : formatRupiah(todayAmount), hint: `${todayCount} transaksi`, href: "/transaksi", icon: Activity, tone: "from-sky-500 to-cyan-600" },
+        { label: "Transaksi Bulan Ini", value: txWaiting ? "—" : formatRupiah(monthAmount), hint: `${monthCount} transaksi`, href: "/rekap", icon: CalendarDays, tone: "from-violet-600 to-purple-700" },
         { label: "CMS", value: cmsWaiting ? "—" : formatRupiah(cmsTotal), hint: "Setoran disetujui", href: "/setoran", icon: Landmark, tone: "from-amber-500 to-orange-600" },
-        { label: "Total Outstanding", value: txWaiting ? "—" : formatRupiah(outstanding), hint: "Transaksi pending", href: "/outstanding", icon: BadgeAlert, tone: "from-rose-500 to-pink-600" },
+        { label: "Total Outstanding", value: txWaiting ? "—" : formatRupiah(pendingAmount), hint: "Transaksi pending", href: "/outstanding", icon: BadgeAlert, tone: "from-rose-500 to-pink-600" },
       ];
   return (
     <PageContainer className="flex h-full min-h-0 flex-1 flex-col">

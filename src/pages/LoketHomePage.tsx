@@ -5,7 +5,7 @@ import { DepositInfo } from "@/components/layout/DepositInfo";
 import { useLoketRefresh } from "@/components/layout/LoketShell";
 import { CapaianChart } from "@/components/dashboard/CapaianChart";
 import { WelcomeGreeting } from "@/components/dashboard/WelcomeGreeting";
-import { buildThreeMonthSheets, isCountedSale } from "@/lib/sheetChart";
+import { buildThreeMonthSheets, buildThreeMonthSums, isCountedSale } from "@/lib/sheetChart";
 
 interface SalePoint { loketId?: string; createdAt: string; status?: string }
 
@@ -13,14 +13,20 @@ export function LoketHomePage() {
   const { tick } = useLoketRefresh();
   const { profile } = useAuth();
   const [sales, setSales] = useState<SalePoint[]>([]);
+  const [rolled, setRolled] = useState<{ day: string; count: number }[] | null>(null);
 
   useEffect(() => {
     let stop = false;
     const load = async () => {
       const session = await supabase.auth.getSession();
-      const response = await fetch("/api/loket-sales", {
-        headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` },
-      });
+      const headers = { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` };
+      const curveRes = await fetch("/api/reporting/curve", { headers });
+      const curveBody = await curveRes.json().catch(() => null);
+      if (!stop && curveRes.ok && curveBody?.unavailable !== true && Array.isArray(curveBody?.days)) {
+        setRolled(curveBody.days as { day: string; count: number }[]);
+        return;
+      }
+      const response = await fetch("/api/loket-sales", { headers });
       if (!response.ok) return;
       const body = await response.json();
       if (stop || body?.salesUnavailable || !Array.isArray(body?.sales)) return;
@@ -32,10 +38,12 @@ export function LoketHomePage() {
   }, [tick]);
 
   const curve = useMemo(
-    () => buildThreeMonthSheets(sales
-      .filter((sale) => !sale.loketId || sale.loketId === profile?.id)
-      .map((sale) => ({ at: sale.createdAt, ok: isCountedSale(sale.status) }))),
-    [sales, profile?.id],
+    () => rolled
+      ? buildThreeMonthSums(rolled.map((row) => ({ at: row.day, amount: Number(row.count) || 0 })))
+      : buildThreeMonthSheets(sales
+        .filter((sale) => !sale.loketId || sale.loketId === profile?.id)
+        .map((sale) => ({ at: sale.createdAt, ok: isCountedSale(sale.status) }))),
+    [rolled, sales, profile?.id],
   );
 
   return (

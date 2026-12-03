@@ -334,13 +334,16 @@ async function exchange(method: string, path: string, request: Request, body: Ui
     pending.catch(() => undefined);
     await writer.write(encodeRequest(method, path, request, body));
     await writer.ready;
-    try {
-      await writer.close();
-    } catch {
-      try { writer.releaseLock(); } catch { /* penulis sudah lepas */ }
-    }
+    // close() mengirim permintaan, tetapi janji close() baru selesai setelah VPS menutup soket.
+    // Menunggunya membuat seluruh permintaan menggantung sampai Cloudflare membalas 504,
+    // termasuk saldo dan kolektif yang seharusnya cepat.
+    const flushing = writer.close().catch(() => undefined);
     writer = undefined;
-    return await pending;
+    try {
+      return await pending;
+    } finally {
+      await Promise.race([flushing, new Promise((resolve) => setTimeout(resolve, 25))]);
+    }
   } finally {
     try {
       await writer?.close();
