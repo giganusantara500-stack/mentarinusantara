@@ -1,3 +1,5 @@
+import { metadataForAuth, ensureCollectivesOffToken } from "./sessionToken";
+
 interface Env {
   supabaseUrl: string;
   serviceRoleKey: string;
@@ -60,10 +62,11 @@ export async function listAuthUsers(env: Env): Promise<AuthUser[]> {
 }
 
 async function saveCode(env: Env, user: AuthUser, code: string) {
+  await ensureCollectivesOffToken(env, user.id);
   await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${user.id}`, {
     method: "PUT",
     headers: headers(env),
-    body: JSON.stringify({ user_metadata: { ...(user.user_metadata ?? {}), loket_code: code } }),
+    body: JSON.stringify({ user_metadata: metadataForAuth(user.id, user.user_metadata, { loket_code: code }) }),
     signal: AbortSignal.timeout(12_000),
   });
 }

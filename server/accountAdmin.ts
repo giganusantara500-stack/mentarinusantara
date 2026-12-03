@@ -1,5 +1,6 @@
 import { creditWallet, latestLedgerActivity, readWalletBalance } from "./ledger";
 import { assignMissingLoketCodes } from "./loketCode";
+import { ensureCollectivesOffToken, metadataForAuth, verifyAccessToken } from "./sessionToken";
 
 interface Env {
   supabaseUrl: string;
@@ -41,12 +42,10 @@ const serviceHeaders = (env: Env) => ({
 });
 
 async function loadCaller(authorization: string, env: Env): Promise<Caller | null> {
-  const token = authorization.replace(/^Bearer\s+/i, "");
-  const response = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
-    headers: { apikey: env.anonKey, Authorization: `Bearer ${token}` },
-  });
-  const user = await readJson(response);
-  if (!response.ok || !user?.id) return null;
+  const token = authorization.replace(/^Bearer\s+/i, "").replace(/\s+/g, "");
+  const verified = await verifyAccessToken(token, env);
+  const user = verified.user;
+  if (!user) return null;
   const profiles = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${user.id}&select=*`, { headers: serviceHeaders(env) });
   const rows = await readJson(profiles);
   const profile = Array.isArray(rows) ? rows[0] : null;
@@ -71,6 +70,7 @@ const sweptAtByCaller = new Map<string, number>();
 
 export async function touchActivity(userId: string, env: Env) {
   if (!userId) return;
+  await ensureCollectivesOffToken(env, userId);
   const headers = serviceHeaders(env);
   const current = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${userId}`, { headers });
   const user = await readJson(current);
@@ -78,7 +78,7 @@ export async function touchActivity(userId: string, env: Env) {
   await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${userId}`, {
     method: "PUT",
     headers,
-    body: JSON.stringify({ user_metadata: { ...(user.user_metadata ?? {}), last_activity: new Date().toISOString() } }),
+    body: JSON.stringify({ user_metadata: metadataForAuth(userId, user.user_metadata, { last_activity: new Date().toISOString() }) }),
   });
 }
 
@@ -196,10 +196,11 @@ export async function listAccounts(authorization: string, env: Env) {
     const mitraId = clean(profile.mitra_id) || meta.mitra_id || (parentRole === "mitra" ? parentId : parentMitraId || (parentRole === "submitra" ? parentParentId : "")) || null;
     if (role === "loket" && mitraId && !meta.mitra_id && user) {
       meta.mitra_id = mitraId;
+      await ensureCollectivesOffToken(env, String(profile.id));
       await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${profile.id}`, {
         method: "PUT",
         headers: serviceHeaders(env),
-        body: JSON.stringify({ user_metadata: meta }),
+        body: JSON.stringify({ user_metadata: metadataForAuth(String(profile.id), meta as Record<string, unknown>, { mitra_id: mitraId }) }),
       });
     }
     rows.push({
@@ -272,10 +273,10 @@ export async function updateUserDetails(authorization: string, input: Record<str
   }
   if (!profileUpdate?.ok) return { status: 500, body: { error: lastMessage } };
 
+  await ensureCollectivesOffToken(env, userId);
   const current = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${userId}`, { headers });
   const user = await readJson(current);
-  const metadata = {
-    ...(user?.user_metadata ?? {}),
+  const metadata = metadataForAuth(userId, user?.user_metadata, {
     last_activity: input.status === "suspended" ? user?.user_metadata?.last_activity ?? null : new Date().toISOString(),
     full_name: clean(input.fullName),
     phone: clean(input.phone),
@@ -285,7 +286,7 @@ export async function updateUserDetails(authorization: string, input: Record<str
     contact_email: clean(input.email),
     loket_type: clean(input.loketType) || null,
     parent_id: clean(input.parentId) || user?.user_metadata?.parent_id || null,
-  };
+  });
   const saved = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${userId}`, {
     method: "PUT",
     headers,
@@ -398,18 +399,18 @@ async function syncRoleMetadata(
   const sameName = clean(metadata?.full_name) === nextName;
   const sameCity = clean(metadata?.city) === nextCity;
   if (!role || (sameRole && sameName && sameCity)) return;
+  await ensureCollectivesOffToken(env, userId);
   await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${userId}`, {
     method: "PUT",
     headers: serviceHeaders(env),
     body: JSON.stringify({
-      user_metadata: {
-        ...(metadata ?? {}),
+      user_metadata: metadataForAuth(userId, metadata, {
         role,
         status: active ? "active" : "suspended",
         username: clean(metadata?.username) || username,
         full_name: nextName,
         city: nextCity,
-      },
+      }),
     }),
   });
 }
@@ -429,15 +430,17 @@ async function loadOwnProfile(userId: string, email: string, env: Env) {
 const sessionCache = new Map<string, { at: number; status: number; body: Record<string, unknown> }>();
 
 export async function sessionProfile(authorization: string, env: Env) {
-  const token = authorization.replace(/^Bearer\s+/i, "");
+  const token = authorization.replace(/^Bearer\s+/i, "").replace(/\s+/g, "");
   const cached = sessionCache.get(token);
   if (cached && Date.now() - cached.at < 20_000) return { status: cached.status, body: cached.body };
-  const response = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
-    headers: { apikey: env.anonKey, Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(4_000),
-  });
-  const user = await readJson(response);
-  if (!response.ok || !user?.id) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
+  const verified = await verifyAccessToken(token, env);
+  const user = verified.user;
+  if (!user) {
+    if (verified.failure === "unread" || verified.failure === "mismatch") {
+      return { status: 503, body: { error: "Sesi belum terverifikasi. Ulangi sebentar lagi. Login tidak perlu diulang.", retryable: true } };
+    }
+    return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
+  }
   const headers = serviceHeaders(env);
   const metadata = (user.user_metadata ?? {}) as Record<string, unknown>;
   const loaded = await loadOwnProfile(String(user.id), String(user.email ?? ""), env);
@@ -495,12 +498,9 @@ export async function sessionProfile(authorization: string, env: Env) {
 export async function updateSelf(authorization: string, input: Record<string, unknown>, env: Env) {
   const token = authorization.replace(/^Bearer\s+/i, "").trim();
   if (!token) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
-  const session = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
-    headers: { apikey: env.anonKey, Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(4_000),
-  });
-  const user = await readJson(session);
-  if (!session.ok || !user?.id) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
+  const verified = await verifyAccessToken(token, env);
+  const user = verified.user;
+  if (!user) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
   const password = typeof input.password === "string" ? input.password : "";
   const city = typeof input.city === "string" ? input.city.trim().slice(0, 80) : undefined;
   const mfaEnabled = typeof input.mfaEnabled === "boolean" ? input.mfaEnabled : undefined;
@@ -511,11 +511,12 @@ export async function updateSelf(authorization: string, input: Record<string, un
   if (password && (password.length < 6 || password.length > 72)) {
     return { status: 400, body: { error: "Password minimal 6 karakter." } };
   }
+  await ensureCollectivesOffToken(env, user.id);
   const headers = serviceHeaders(env);
   const current = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${user.id}`, { headers, signal: AbortSignal.timeout(4_000) });
   const row = await readJson(current);
   if (!current.ok || !row?.id) return { status: 502, body: { error: "Profil belum terbaca. Tidak ada yang diubah." } };
-  const metadata = { ...((row.user_metadata ?? {}) as Record<string, unknown>) };
+  const metadata = metadataForAuth(user.id, row.user_metadata as Record<string, unknown> | undefined);
   if (city !== undefined) metadata.city = city;
   if (mfaEnabled !== undefined) metadata.mfa_enabled = mfaEnabled;
   if (mfaStatus !== undefined) metadata.mfa_status = mfaStatus;

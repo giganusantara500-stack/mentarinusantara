@@ -4,6 +4,7 @@ import { listWalletBalances } from "./ledger";
 import { setLoketActive } from "./createAccount";
 import { listAccounts, networkLoketIds, setManagedActive } from "./accountAdmin";
 import { ensureLoketCode, listAuthUsers } from "./loketCode";
+import { metadataForAuth, markCollectivesStored } from "./sessionToken";
 
 interface Member { number: string; name: string; product?: string; createdAt?: string }
 interface Bill {
@@ -104,8 +105,9 @@ function writeOps(data: OpsFile) {
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
+    return true;
   } catch {
-    // Hosting statis tidak bisa menulis file lokal. Salinan di akun tetap tersimpan.
+    return false;
   }
 }
 
@@ -167,23 +169,25 @@ async function saveCollectives(
     ...rows.map((row) => row.ownerId),
     ...users.filter((user) => collectivesFromMeta(user.user_metadata, user.id).length > 0).map((user) => user.id),
   ]);
+  const file = readOps();
+  file.collectives = rows;
+  writeOps(file);
   for (const ownerId of owners) {
     const user = users.find((item) => item.id === ownerId);
     if (!user) continue;
     const owned = rows.filter((row) => row.ownerId === ownerId);
-    const metadata = { ...(user.user_metadata ?? {}), collectives: owned };
+    for (const row of owned) await writeCollectiveTable(env, row).catch(() => undefined);
+    const metadata = user.user_metadata ?? {};
+    if (!("collectives" in metadata)) continue;
+    markCollectivesStored(ownerId);
     const saved = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${ownerId}`, {
       method: "PUT",
       headers,
-      body: JSON.stringify({ user_metadata: metadata }),
+      body: JSON.stringify({ user_metadata: metadataForAuth(ownerId, metadata) }),
       signal: AbortSignal.timeout(8_000),
     });
-    if (!saved.ok) throw new Error("Grup kolektif gagal disimpan.");
-    user.user_metadata = metadata;
+    if (saved.ok) user.user_metadata = metadataForAuth(ownerId, metadata);
   }
-  const file = readOps();
-  file.collectives = rows;
-  writeOps(file);
 }
 
 function management(role: string) {
@@ -398,15 +402,61 @@ async function deleteCollectiveTable(env: { supabaseUrl: string; serviceRoleKey:
   }).catch(() => undefined);
 }
 
+const releaseJobs = new Map<string, Promise<void>>();
+
+export function releaseJwtCollectives(env: { supabaseUrl: string; serviceRoleKey: string }, ownerId: string) {
+  if (!ownerId) return Promise.resolve();
+  const existing = releaseJobs.get(ownerId);
+  if (existing) return existing;
+  const pending = storeCollectivesOutsideJwt(env, ownerId).catch(() => {
+    releaseJobs.delete(ownerId);
+  });
+  releaseJobs.set(ownerId, pending);
+  return pending;
+}
+
+async function storeCollectivesOutsideJwt(env: { supabaseUrl: string; serviceRoleKey: string }, ownerId: string) {
+  const headers = serviceHeaders(env);
+  const response = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${ownerId}`, { headers, signal: AbortSignal.timeout(8_000) });
+  const user = await response.json().catch(() => null);
+  const metadata = user?.user_metadata as Record<string, unknown> | undefined;
+  if (!response.ok || !user?.id) throw new Error("akun belum terbaca");
+  if (!metadata || !("collectives" in metadata)) {
+    markCollectivesStored(ownerId);
+    return;
+  }
+  const rows = collectivesFromMeta(metadata, ownerId);
+  if (rows.length > 0) {
+    const file = readOps();
+    file.collectives = [...file.collectives.filter((item) => item.ownerId !== ownerId && item.loketId !== ownerId), ...rows];
+    if (!writeOps(file)) throw new Error("kolektif belum tersimpan");
+    void Promise.all(rows.map((row) => writeCollectiveTable(env, row).catch(() => undefined)));
+  }
+  markCollectivesStored(ownerId);
+  const saved = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${ownerId}`, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({ user_metadata: metadataForAuth(ownerId, metadata) }),
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!saved.ok) throw new Error("metadata sesi gagal diperbarui");
+}
+
 async function mirrorOwner(env: { supabaseUrl: string; serviceRoleKey: string }, ownerId: string, rows: Collective[]) {
+  for (const row of rows) await writeCollectiveTable(env, row).catch(() => undefined);
+  const file = readOps();
+  file.collectives = [...file.collectives.filter((item) => item.ownerId !== ownerId && item.loketId !== ownerId), ...rows];
+  const kept = writeOps(file);
   const headers = serviceHeaders(env);
   const response = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${ownerId}`, { headers, signal: AbortSignal.timeout(4_000) });
   const user = await response.json().catch(() => null);
-  if (!user?.id) return;
+  const metadata = user?.user_metadata as Record<string, unknown> | undefined;
+  if (!kept || !user?.id || !metadata || !("collectives" in metadata)) return;
+  markCollectivesStored(ownerId);
   await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${ownerId}`, {
     method: "PUT",
     headers,
-    body: JSON.stringify({ user_metadata: { ...(user.user_metadata ?? {}), collectives: rows } }),
+    body: JSON.stringify({ user_metadata: metadataForAuth(ownerId, metadata) }),
     signal: AbortSignal.timeout(4_000),
   }).catch(() => undefined);
 }

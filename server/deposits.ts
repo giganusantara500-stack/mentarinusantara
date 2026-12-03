@@ -7,6 +7,8 @@ import { attachSaleReceipts, omitFeeBreakdown, requestedMode, runBillerPayment, 
 import { digiflazzDeposit } from "./digiflazz";
 import { balancePayload, cancelOwnTicket, claimTicket, createTicket, decideTicket, distributeBalance, listMutations, listSimulations, moneySnapshot, PUSAT_ACCOUNT, readNetworkSales, readTickets, readWalletBalance, syncProviderDeposit, walletBalance, type DepositTicket, type LoketSale } from "./ledger";
 import { loketCodeFor } from "./loketCode";
+import { releaseJwtCollectives } from "./ops";
+import { verifyAccessToken } from "./sessionToken";
 
 interface Env {
   supabaseUrl: string;
@@ -72,12 +74,6 @@ export async function loadCaller(authorization: string, env: Env): Promise<Calle
   return explained.caller;
 }
 
-function authMessage(body: unknown) {
-  if (!body || typeof body !== "object") return "";
-  const record = body as Record<string, unknown>;
-  return String(record.message || record.msg || record.error || record.error_description || "");
-}
-
 function requestJson(url: string, headers: Record<string, string>, timeoutMs: number): Promise<{ status: number; body: unknown }> {
   return new Promise((resolve, reject) => {
     const target = new URL(url);
@@ -113,26 +109,12 @@ function requestJson(url: string, headers: Record<string, string>, timeoutMs: nu
 }
 
 async function loadCallerUncached(token: string, env: Env): Promise<{ caller: Caller | null; failure: CallerFailure }> {
-  let callerStatus = 0;
-  let callerAuth: { id?: string; user_metadata?: Record<string, unknown>; user?: { id?: string; user_metadata?: Record<string, unknown> } } | null = null;
-  try {
-    const callerResponse = await requestJson(`${env.supabaseUrl}/auth/v1/user`, {
-      apikey: env.anonKey,
-      Authorization: `Bearer ${token}`,
-    }, 8_000);
-    callerStatus = callerResponse.status;
-    callerAuth = callerResponse.body && typeof callerResponse.body === "object" ? callerResponse.body as typeof callerAuth : null;
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : "gangguan";
-    console.error(`[api] sesi belum terbaca ${detail.slice(0, 120)}`);
-    return { caller: null, failure: "unread" };
-  }
-  const callerId = String(callerAuth?.id || callerAuth?.user?.id || "");
-  if (callerStatus < 200 || callerStatus >= 300 || !callerId) {
-    const message = authMessage(callerAuth);
-    if (/invalid api key|apikey/i.test(message)) return { caller: null, failure: "mismatch" };
-    if (callerStatus === 401 || callerStatus === 403) return { caller: null, failure: "invalid" };
-    console.error(`[api] sesi belum terbaca HTTP ${callerStatus} ${message.slice(0, 120)}`);
+  const verified = await verifyAccessToken(token, env);
+  const callerAuth = verified.user;
+  const callerId = callerAuth?.id ?? "";
+  if (!callerAuth || !callerId) {
+    if (verified.failure === "mismatch" || verified.failure === "invalid") return { caller: null, failure: verified.failure };
+    console.error(`[api] sesi belum terbaca ${verified.detail.slice(0, 120)}`);
     return { caller: null, failure: "unread" };
   }
   let profileStatus = 0;
@@ -156,10 +138,11 @@ async function loadCallerUncached(token: string, env: Env): Promise<{ caller: Ca
     return { caller: null, failure: "unread" };
   }
   if (profile.is_active === false || profile.status === "suspended") return { caller: null, failure: "inactive" };
-  const meta = (callerAuth?.user_metadata ?? callerAuth?.user?.user_metadata ?? {}) as Record<string, unknown>;
+  const meta = callerAuth.user_metadata;
   const loketCode = typeof meta.loket_code === "string" && /^\d{7}$/.test(meta.loket_code);
   const role = canonRole(profile.role) || canonRole(meta.role) || (loketCode || meta.loket_type ? "loket" : "");
   if (!role) return { caller: null, failure: "unread" };
+  if (token.length >= 3_072) void releaseJwtCollectives(env, callerId).catch(() => undefined);
   return { caller: { id: callerId, role, username: profile.username ?? null }, failure: "" };
 }
 

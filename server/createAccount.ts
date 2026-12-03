@@ -1,5 +1,6 @@
 import { readDotEnv, sendAccountEmail, sendPasswordEmail } from "./mail";
 import { codeFromMetadata, listAuthUsers, makeLoketCode } from "./loketCode";
+import { ensureCollectivesOffToken, metadataForAuth, verifyAccessToken } from "./sessionToken";
 
 export interface CreateAccountInput {
   role: string;
@@ -176,18 +177,17 @@ async function readJson(response: Response) {
   }
 }
 
-export async function createNetworkAccount(authorization: string, input: CreateAccountInput, env: Env) {
-  const token = authorization.replace(/^Bearer\s+/i, "");
-  if (!token) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
+async function signedCaller(authorization: string, env: { supabaseUrl: string; anonKey: string }) {
+  const token = authorization.replace(/^Bearer\s+/i, "").replace(/\s+/g, "");
+  if (!token) return null;
+  const verified = await verifyAccessToken(token, env);
+  return verified.user ? { id: verified.user.id } : null;
+}
 
-  const callerResponse = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
-    headers: { apikey: env.anonKey, Authorization: `Bearer ${token}` },
-  });
-  const callerAuth = await readJson(callerResponse);
-  const callerId = callerAuth?.id as string | undefined;
-  if (!callerResponse.ok || !callerId) {
-    return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
-  }
+export async function createNetworkAccount(authorization: string, input: CreateAccountInput, env: Env) {
+  const signed = await signedCaller(authorization, env);
+  const callerId = signed?.id;
+  if (!callerId) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
 
   const serviceHeaders = {
     apikey: env.serviceRoleKey,
@@ -494,12 +494,8 @@ export async function requestPasswordReset(emailOrUsername: string, env: Env) {
 }
 
 export async function resetAccountPassword(authorization: string, userId: string, env: Env) {
-  const token = authorization.replace(/^Bearer\s+/i, "");
-  const callerResponse = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
-    headers: { apikey: env.anonKey, Authorization: `Bearer ${token}` },
-  });
-  const caller = await callerResponse.json().catch(() => null);
-  if (!callerResponse.ok || !caller?.id) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
+  const caller = await signedCaller(authorization, env);
+  if (!caller?.id) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
   if (caller.id === userId) return { status: 400, body: { error: "Gunakan halaman keamanan untuk mengganti password sendiri." } };
 
   const headers = { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}`, "Content-Type": "application/json" };
@@ -584,12 +580,8 @@ export async function resetAccountPassword(authorization: string, userId: string
 }
 
 export async function setLoketActive(authorization: string, userId: string, active: boolean, env: Env) {
-  const token = authorization.replace(/^Bearer\s+/i, "");
-  const callerResponse = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
-    headers: { apikey: env.anonKey, Authorization: `Bearer ${token}` },
-  });
-  const caller = await callerResponse.json().catch(() => null);
-  if (!callerResponse.ok || !caller?.id) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
+  const caller = await signedCaller(authorization, env);
+  if (!caller?.id) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
 
   const headers = { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}`, "Content-Type": "application/json" };
   const profiles = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=in.(${caller.id},${userId})&select=*`, { headers });
@@ -629,13 +621,14 @@ export async function setLoketActive(authorization: string, userId: string, acti
     return { status: 500, body: { error: detail?.message || "Status loket gagal diperbarui." } };
   }
   if (active) {
+    await ensureCollectivesOffToken(env, userId);
     const current = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${userId}`, { headers });
     const targetUser = await current.json().catch(() => null);
     if (current.ok && targetUser) {
       await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${userId}`, {
         method: "PUT",
         headers,
-        body: JSON.stringify({ user_metadata: { ...(targetUser.user_metadata ?? {}), last_activity: new Date().toISOString() } }),
+        body: JSON.stringify({ user_metadata: metadataForAuth(userId, targetUser.user_metadata, { last_activity: new Date().toISOString() }) }),
       });
     }
   }
