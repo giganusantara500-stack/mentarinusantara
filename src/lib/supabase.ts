@@ -25,20 +25,6 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   },
 });
 
-const nativeFetch = globalThis.fetch.bind(globalThis);
-if (typeof window !== "undefined" && !(window as Window & { __mentariFetch?: boolean }).__mentariFetch) {
-  (window as Window & { __mentariFetch?: boolean }).__mentariFetch = true;
-  window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-    const api = url === "/api" || url.startsWith("/api/") || url.startsWith("/api?") || /\/api(?:\/|\?|$)/.test(url);
-    if (!api) return nativeFetch(input, init);
-    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-    const token = (headers.get("authorization") || "").replace(/^Bearer\s+/i, "").replace(/[\r\n]/g, "").trim();
-    if (token && !headers.get("x-mentari-token")) headers.set("x-mentari-token", token);
-    return nativeFetch(input, { ...init, headers });
-  };
-}
-
 export async function freshAccessToken() {
   const current = await supabase.auth.getSession();
   const session = current.data.session;
@@ -52,7 +38,7 @@ export async function freshAccessToken() {
 
 export function sessionHeaders(token: string, extra: Record<string, string> = {}) {
   const clean = token.replace(/[\r\n]/g, "").trim();
-  return { ...extra, Authorization: `Bearer ${clean}`, "X-Mentari-Token": clean };
+  return { ...extra, Authorization: `Bearer ${clean}` };
 }
 
 export type AppRole = "pending" | "super_admin" | "mitra" | "submitra" | "loket";

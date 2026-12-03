@@ -375,13 +375,20 @@ async function exchange(method: string, path: string, request: Request, body: Ui
     });
     writer = socket.writable.getWriter();
     const payload = encodeRequest(method, path, request, body);
-    // Satu tulis di bawah 60 KB. Memotong lalu menunggu tiap 16 KB membuat
-    // header loket yang panjang tidak pernah utuh, jadi POST inquiry tidak
-    // masuk ke VPS dan jawaban desk-stats tidak terbaca.
-    const writing = payload.byteLength <= 60_000
-      ? writer.write(payload).then(() => undefined)
-      : writeAll(writer, payload);
-    writing.catch(() => undefined);
+    // Tulis sampai selesai, baru baca. Menulis dan melepas kunci bersamaan
+    // membuat jawaban tidak pernah menjadi HTTP response di browser.
+    let writeTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      payload.byteLength <= 60_000 ? writer.write(payload) : writeAll(writer, payload),
+      new Promise<never>((_, reject) => {
+        writeTimer = setTimeout(() => {
+          kill();
+          reject(new Error("timeout"));
+        }, Math.min(8_000, waitMs));
+      }),
+    ]).finally(() => {
+      if (writeTimer) clearTimeout(writeTimer);
+    });
     reader = socket.readable.getReader();
     return await readHttpMessage(reader, waitMs);
   } finally {
