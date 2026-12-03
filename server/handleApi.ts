@@ -146,6 +146,7 @@ export function sendJson(res: ServerResponse, status: number, body: unknown) {
     res.setHeader("Connection", "close");
     res.setHeader("Content-Length", Buffer.byteLength(payload));
     res.socket?.setNoDelay(true);
+    res.flushHeaders();
     res.end(payload);
   } catch (error) {
     console.error(`[api] jawaban tidak terkirim ${error instanceof Error ? error.message : "gangguan"}`);

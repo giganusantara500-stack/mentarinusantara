@@ -1057,7 +1057,7 @@ export function LoketKolektifPage() {
                 method: "POST",
                 headers: await authHeader(),
                 body: payload,
-              }, 34_000);
+              }, 40_000);
               if (response.status === 401) {
                 const preview = await response.clone().json().catch(() => null) as { error?: string; sessionExpired?: boolean } | null;
                 const expired = preview?.sessionExpired === true && !/tidak terkirim/i.test(String(preview?.error || ""));
@@ -1068,7 +1068,7 @@ export function LoketKolektifPage() {
                       method: "POST",
                       headers: await authHeader(),
                       body: payload,
-                    }, 34_000);
+                    }, 40_000);
                   }
                 }
               }

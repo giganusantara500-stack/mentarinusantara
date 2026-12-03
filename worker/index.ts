@@ -272,11 +272,11 @@ function requestKind(method: string, pathname: string): ProxyKind {
 }
 
 function waitBudget(kind: ProxyKind) {
-  // Harus lebih lama dari batas VPS supaya Worker menerima JSON, bukan soket yang sudah ditutup.
+  // Di bawah batas putus browser, dan di atas batas VPS, supaya JSON sempat sampai.
   if (kind === "payment") return 80_000;
-  if (kind === "inquiry") return 30_000;
-  if (kind === "deposit") return 30_000;
-  return 18_000;
+  if (kind === "inquiry") return 26_000;
+  if (kind === "deposit") return 26_000;
+  return 16_000;
 }
 
 function transportFailure(kind: ProxyKind, timedOut: boolean, detail: string) {
@@ -359,48 +359,36 @@ async function writeAll(writer: WritableStreamDefaultWriter<Uint8Array>, bytes: 
 async function exchange(method: string, path: string, request: Request, body: Uint8Array | null, waitMs: number) {
   const socket = connect({ hostname: UPSTREAM_HOST, port: UPSTREAM_PORT }, { secureTransport: "off", allowHalfOpen: true });
   socket.closed.catch(() => undefined);
+  const kill = () => { try { socket.close(); } catch { /* soket sudah tertutup */ } };
+  const killTimer = setTimeout(kill, waitMs + 1_000);
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let writer: WritableStreamDefaultWriter<Uint8Array> | undefined;
-  let writing: Promise<void> | undefined;
   try {
     let openedTimer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
       socket.opened,
       new Promise<never>((_, reject) => {
-        openedTimer = setTimeout(() => reject(new Error("timeout")), 8_000);
+        openedTimer = setTimeout(() => reject(new Error("timeout")), Math.min(5_000, waitMs));
       }),
     ]).finally(() => {
       if (openedTimer) clearTimeout(openedTimer);
     });
     writer = socket.writable.getWriter();
-    // Tulis dan baca bersamaan. Menunggu tulis selesai dulu menahan POST
-    // inquiry di buffer, jadi VPS tidak pernah melihat permintaan itu,
-    // sementara jawaban GET yang sudah terkirim tidak sempat dibaca.
-    writing = writeAll(writer, encodeRequest(method, path, request, body));
+    const payload = encodeRequest(method, path, request, body);
+    // Satu tulis di bawah 60 KB. Memotong lalu menunggu tiap 16 KB membuat
+    // header loket yang panjang tidak pernah utuh, jadi POST inquiry tidak
+    // masuk ke VPS dan jawaban desk-stats tidak terbaca.
+    const writing = payload.byteLength <= 60_000
+      ? writer.write(payload).then(() => undefined)
+      : writeAll(writer, payload);
+    writing.catch(() => undefined);
     reader = socket.readable.getReader();
-    const raw = await readHttpMessage(reader, waitMs);
-    await Promise.race([writing.then(() => undefined, () => undefined), new Promise((resolve) => setTimeout(resolve, 500))]);
-    return raw;
+    return await readHttpMessage(reader, waitMs);
   } finally {
-    const cleanup = (async () => {
-      try {
-        await writing;
-      } catch {
-        /* gagal tulis ditutup bersama soket */
-      }
-      try {
-        await writer?.close();
-      } catch {
-        try { writer?.releaseLock(); } catch { /* penulis sudah lepas */ }
-      }
-      try { reader?.releaseLock(); } catch { /* pembaca sudah lepas */ }
-      try {
-        await socket.close();
-      } catch {
-        /* soket sudah tertutup */
-      }
-    })();
-    await Promise.race([cleanup, new Promise((resolve) => setTimeout(resolve, 1_000))]);
+    clearTimeout(killTimer);
+    try { reader?.releaseLock(); } catch { /* pembaca sudah lepas */ }
+    try { writer?.releaseLock(); } catch { /* penulis sudah lepas */ }
+    kill();
   }
 }
 
