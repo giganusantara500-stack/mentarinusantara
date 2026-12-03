@@ -1,5 +1,5 @@
 import { foldLabel, resolveCollectiveProduct } from "../src/lib/billerCatalog";
-import { billIsPaid, callbackKeys, digiflazzReady, displayToken, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, quoteFrom, resolveBuyerSku, sameSecret, statusDigiflazz, type DigiKind, type DigiQuote } from "./digiflazz";
+import { billIsPaid, callbackKeys, digiflazzReady, displayToken, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, providerDepositExplanation, providerDepositShort, quoteFrom, resolveBuyerSku, sameSecret, statusDigiflazz, type DigiKind, type DigiQuote } from "./digiflazz";
 import { balancePayload, listNetworkSales, listSimulations, readNetworkSales, recordLoketSale, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
 import { stampSaleBook } from "./reporting";
 import { ownerCollectives } from "./ops";
@@ -608,6 +608,8 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
       if (outcome === "failed") outcome = "pending";
     }
   }
+  const depositShort = providerDepositShort(submitted.message || "");
+  if (depositShort && !providerSn && outcome === "success") outcome = "pending";
   const settledName = resolvedCustomerName(charged.customerName, customerName);
   if (pending.sale?.id && providerSn) {
     await rememberDigiflazz(env, pending.sale.id, { ...receipt, providerCost, customerName: settledName, sn: providerSn }).catch(() => undefined);
@@ -654,7 +656,7 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
   return {
     ...settled,
     sale: settled.sale ? { ...settled.sale, sn } : settled.sale,
-    error: settled.error || (outcome === "failed" ? submitted.message : undefined),
+    error: settled.error || (depositShort ? providerDepositExplanation(outcome !== "failed") : (outcome === "failed" ? submitted.message : undefined)),
     paymentStatus,
     mode,
     providerRef: refId,
@@ -1085,6 +1087,10 @@ async function settleDigiflazzQuote(env: LedgerEnv, row: StoredDigiSale, quote: 
   const sku = clean(meta.buyerSkuCode) || ready.sku;
   const balanceNow = await walletBalance(env, row.user_id);
   const tail = refId.replace(/[^a-z0-9]/gi, "").slice(-6) || "------";
+  if (providerDepositShort(ready.message) && !displayToken(ready.sn || "") && (openProviderOutcome(ready) || ready.outcome === "pending")) {
+    console.log(`[bayar] sinkron deposit DigiFlazz ref···${tail}`);
+    return { status: 200, body: { statusText: "pending", message: providerDepositExplanation(true), balance: balanceNow, sale: saleFromRow(row) } };
+  }
   if (openProviderOutcome(ready)) {
     console.log(`[bayar] sinkron pending ref···${tail}`);
     return { status: 200, body: { statusText: "pending", message: ready.message || "Pembayaran masih diproses. Saldo belum dipotong.", balance: balanceNow, sale: saleFromRow(row) } };

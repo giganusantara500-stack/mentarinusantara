@@ -166,7 +166,11 @@ function hardInquiryFailure(message: string) {
 }
 
 function transportInquiry(message: string) {
-  return /backend vps|tidak lengkap|belum lengkap|membalas kosong|jawaban vps|belum mendapat jawaban|tidak terjangkau|terputus di tengah|nominal tidak diubah|tidak dikenali|waktu cek/i.test(message);
+  return /backend vps|tidak lengkap|belum lengkap|membalas kosong|jawaban vps|belum mendapat jawaban|tidak terjangkau|terputus di tengah|nominal tidak diubah|tidak dikenali|waktu cek|limitasi transaksi|membatasi cek transaksi|coba\s+\d+\s*menit/i.test(message);
+}
+
+function loketWalletBlocked(error: string) {
+  return /saldo utama tidak cukup|dompet dibekukan|fee internal tidak cukup|^saldo tidak cukup\.?$/i.test(error.trim());
 }
 
 type BillKind = "loading" | "paid" | "due" | "unavailable" | "failed";
@@ -865,6 +869,7 @@ export function LoketKolektifPage() {
   const [inquiryTick, setInquiryTick] = useState(0);
   const payingLock = useRef(false);
   const inquiryFlight = useRef(new Set<string>());
+  const inquiryPauseUntil = useRef(0);
   const inquiryBusy = useRef(false);
   const loketName = profile?.full_name || profile?.username || "Loket";
   const userId = profile?.id ?? "";
@@ -1012,9 +1017,13 @@ export function LoketKolektifPage() {
   const pendingKey = bills.filter((row) => row.period === "Memuat").map((row) => memberKey(row)).join("|");
   useEffect(() => {
     if (!active || !pendingKey || inquiryBusy.current) return;
+    if (Date.now() < inquiryPauseUntil.current) {
+      const timer = window.setTimeout(() => setInquiryTick((value) => value + 1), inquiryPauseUntil.current - Date.now());
+      return () => window.clearTimeout(timer);
+    }
     const groupId = active.id;
     const groupCategory = active.category;
-    const slice = bills.filter((row) => row.period === "Memuat" && !inquiryFlight.current.has(`${groupId}:${memberKey(row)}`)).slice(0, 2);
+    const slice = bills.filter((row) => row.period === "Memuat" && !inquiryFlight.current.has(`${groupId}:${memberKey(row)}`)).slice(0, 1);
     if (slice.length === 0) return;
     inquiryBusy.current = true;
     slice.forEach((row) => inquiryFlight.current.add(`${groupId}:${memberKey(row)}`));
@@ -1023,8 +1032,7 @@ export function LoketKolektifPage() {
     void (async () => {
       const answers = new Map<string, GroupBill>();
       try {
-        await Promise.all(slice.map(async (row, index) => {
-          if (index > 0) await new Promise((resolve) => window.setTimeout(resolve, 400));
+        await Promise.all(slice.map(async (row) => {
           const key = memberKey(row);
           const flightKey = `${groupId}:${key}`;
           const menu = menuForMember(row.product || "", groupCategory);
@@ -1090,6 +1098,8 @@ export function LoketKolektifPage() {
               const admin = money.admin || (money.total >= 1000 ? chosenAdmin : 0);
               const principal = tagihan >= 1000 ? tagihan : 0;
               const paid = alreadyPaid(message, statusText);
+              const limited = /limitasi transaksi|membatasi cek transaksi|coba\s+\d+\s*menit/i.test(message);
+              if (limited) inquiryPauseUntil.current = Date.now() + 60_000;
               const transport = transportInquiry(message) || (!ok && principal < 1000 && !message);
               const unavailable = !transport && !paid && (billUnavailable(message) || (principal < 1000 && ok && !hardInquiryFailure(message)));
               const due = !paid && !unavailable && principal >= 1000;
@@ -1099,11 +1109,11 @@ export function LoketKolektifPage() {
                 number: row.number,
                 name: preferShownName(storedName(String(quote.customerName || "")), row.name),
                 product: row.product || "",
-                period: String(quote.period || (due ? "Tagihan" : paid ? "Lunas" : "-")),
+                period: limited ? "Memuat" : String(quote.period || (due ? "Tagihan" : paid ? "Lunas" : "-")),
                 stand: String(quote.stand || ""),
                 total: dueTotal,
                 status: paid ? "LUNAS" : due ? "BL LNS" : "LAINNYA",
-                note: paid ? "LUNAS" : due ? "" : unavailable ? "BELUM TERSEDIA" : inquiryFailure(message),
+                note: limited ? message : paid ? "LUNAS" : due ? "" : unavailable ? "BELUM TERSEDIA" : inquiryFailure(message),
                 sku: String(body.buyerSkuCode || catalog?.sku || ""),
                 providerRef: String(body.providerRef || ""),
                 provider: String(body.provider || body.billerUsed || ""),
@@ -1139,7 +1149,8 @@ export function LoketKolektifPage() {
         const settledCount = answered.filter((item) => billKind(item) === "paid").length;
         const missing = answered.filter((item) => billKind(item) === "unavailable").length;
         const review = answered.filter((item) => billKind(item) === "failed").length;
-        tell(`${readable} tagihan terbaca, ${settledCount} sudah lunas, ${missing} belum tersedia, ${review} perlu diperiksa.`, review > 0 && readable === 0 && settledCount === 0 ? "error" : "ok");
+        if (inquiryPauseUntil.current > Date.now()) tell("DigiFlazz membatasi cek transaksi. Antrean kolektif menunggu sekitar 1 menit, lalu dilanjutkan.", "error");
+        else tell(`${readable} tagihan terbaca, ${settledCount} sudah lunas, ${missing} belum tersedia, ${review} perlu diperiksa.`, review > 0 && readable === 0 && settledCount === 0 ? "error" : "ok");
         const nextRows = groupsRef.current.map((group) => group.id === groupId ? { ...group, members, bills: billsNext } : group);
         const pendingLeft = billsNext.some((bill) => bill.period === "Memuat");
         commitLocal(nextRows, undefined, undefined, pendingLeft);
@@ -1349,7 +1360,7 @@ export function LoketKolektifPage() {
               const body = await checked.json().catch(() => ({})) as { statusText?: string; error?: string; sale?: Sale };
               if (body.sale) sale = { ...sale, ...body.sale, sn: body.sale.sn || sale?.sn || "" };
               statusText = String(body.sale?.status === "success" || body.sale?.status === "simulated" ? body.sale.status : (body.statusText || body.sale?.status || statusText));
-              if (body.error && /tidak cukup|dibekukan/i.test(body.error) && statusText !== "success") {
+              if (body.error && loketWalletBlocked(body.error) && statusText !== "success") {
                 stopped = body.error;
                 break;
               }

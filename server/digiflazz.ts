@@ -388,7 +388,7 @@ export function quoteFrom(data: Record<string, unknown>, fallback: { refId: stri
   const statusOk = state.includes("sukses") || state === "success" || state.includes("berhasil") || rcOk;
   if (statusFail && !sn) outcome = "failed";
   else if (sn || (statusOk && outcome !== "not_found")) outcome = "success";
-  else if (outcome === "failed" && total >= 1000 && !statusFail && !/gagal|tidak ditemukan|tidak ada tagihan|invalid|salah|cutoff|gangguan|pending|proses|diproses/.test(message.toLowerCase())) {
+  else if (outcome === "failed" && total >= 1000 && !statusFail && !/gagal|tidak ditemukan|tidak ada tagihan|invalid|salah|cutoff|gangguan|pending|proses|diproses|saldo\s+tidak\s+cukup|deposit\s+tidak\s+cukup/.test(message.toLowerCase())) {
     outcome = "success";
   }
   return {
@@ -410,7 +410,53 @@ export function quoteFrom(data: Record<string, unknown>, fallback: { refId: stri
   };
 }
 
+let nextInquiryAt = 0;
+let inquiryChain: Promise<void> = Promise.resolve();
+let transactionCooldownUntil = 0;
+
+export function digiflazzRateLimited(message: string) {
+  return /limitasi transaksi|rate limit|too many|terlalu banyak|coba\s+\d+\s*menit/i.test(message);
+}
+
+export function providerDepositShort(message: string) {
+  return /saldo\s+(deposit\s+)?tidak\s+cukup|deposit\s+(anda\s+)?tidak\s+cukup/i.test(message);
+}
+
+export function providerDepositExplanation(pending: boolean) {
+  return pending
+    ? "Saldo deposit DigiFlazz tidak cukup untuk harga beli. Transaksi masih Pending di DigiFlazz. Saldo loket tidak dipotong. Isi deposit, lalu tekan Sinkronkan."
+    : "Saldo deposit DigiFlazz tidak cukup untuk harga beli. Transaksi tidak jadi. Saldo loket tidak dipotong.";
+}
+
+function rememberTransactionLimit(message: string) {
+  if (!digiflazzRateLimited(message)) return;
+  transactionCooldownUntil = Math.max(transactionCooldownUntil, Date.now() + 60_000);
+}
+
+function transactionCooldownMessage() {
+  const seconds = Math.max(1, Math.ceil((transactionCooldownUntil - Date.now()) / 1000));
+  return `DigiFlazz membatasi cek transaksi. Coba lagi sekitar ${seconds} detik. Nominal tidak diubah.`;
+}
+
+async function paceInquiryTransaction() {
+  let release: () => void = () => undefined;
+  const previous = inquiryChain;
+  inquiryChain = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  const wait = Math.max(0, nextInquiryAt - Date.now());
+  nextInquiryAt = Date.now() + wait + 1_200;
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  release();
+}
+
 async function postDigi(path: string, body: Record<string, unknown>, timeoutMs = 20000) {
+  const command = String(body.commands || "");
+  if (path === "/transaction" && command === "inq-pasca") {
+    if (Date.now() < transactionCooldownUntil) return { message: transactionCooldownMessage(), status: "Gagal", rc: "" };
+    await paceInquiryTransaction();
+  }
   const config = digiflazzConfig();
   const response = await fetch(`${config.baseUrl}${path}`, {
     method: "POST",
@@ -433,7 +479,9 @@ async function postDigi(path: string, body: Record<string, unknown>, timeoutMs =
   } else {
     console.error(`[digiflazz] ${path} HTTP ${response.status} balasan kosong`);
   }
-  return payloadOf(json);
+  const payload = payloadOf(json);
+  rememberTransactionLimit(text(payload.message));
+  return payload;
 }
 
 const depositCache: { at: number; balance: number | null; error: string } = { at: 0, balance: null, error: "" };

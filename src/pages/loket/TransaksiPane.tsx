@@ -156,6 +156,10 @@ async function savedCustomerName(customerId: string) {
   return namesFromGroups(customerId, session.data.session?.user?.user_metadata?.collectives);
 }
 
+function loketWalletBlocked(error: string) {
+  return /saldo utama tidak cukup|dompet dibekukan|fee internal tidak cukup|^saldo tidak cukup\.?$/i.test(error.trim());
+}
+
 function customerLabel(customerId: string, digiName: string, history: Sale[], userId: string, saved = "") {
   const provider = shownName(digiName);
   if (provider) return provider;
@@ -678,7 +682,7 @@ export function LoketTransaksiPage() {
 
   const readStatus = async (clientRef: string) => {
     const response = await postJson("/api/biller/status", { clientRef }, 28_000);
-    const body = await response.json().catch(() => ({})) as { error?: string; statusText?: string; sale?: Partial<Sale> };
+    const body = await response.json().catch(() => ({})) as { error?: string; message?: string; statusText?: string; sale?: Partial<Sale> };
     return { response, body };
   };
 
@@ -767,10 +771,11 @@ export function LoketTransaksiPage() {
       }
       let statusText = String(body.statusText || body.sale?.status || (response.ok ? "pending" : "failed"));
       if (body.sale?.status === "success" || body.sale?.status === "simulated") statusText = String(body.sale.status);
-      if (body.error && /tidak cukup|dibekukan/i.test(body.error) && !isPaid(statusText)) {
+      if (body.error && loketWalletBlocked(body.error) && !isPaid(statusText)) {
         stopped = body.error;
         break;
       }
+      let depositNotice = /deposit DigiFlazz/i.test(body.error || "") ? body.error || "" : "";
       if (!response.ok && !body.sale && response.status !== 504 && statusText !== "pending") {
         stopped = body.error || "Pembayaran berhenti karena saldo atau data tidak cukup.";
         break;
@@ -786,10 +791,12 @@ export function LoketTransaksiPage() {
             if (checked.body.sale) body.sale = { ...body.sale, ...checked.body.sale, sn: checked.body.sale.sn || body.sale?.sn || "" };
             statusText = String(checked.body.statusText || checked.body.sale?.status || statusText);
             if (checked.body.sale?.status === "success" || checked.body.sale?.status === "simulated") statusText = String(checked.body.sale.status);
-            if (statusText !== "success" && checked.body.error && /tidak cukup|dibekukan/i.test(checked.body.error)) {
+            if (statusText !== "success" && checked.body.error && loketWalletBlocked(checked.body.error)) {
               stopped = checked.body.error;
               break;
             }
+            const providerNote = checked.body.message || checked.body.error || "";
+            if (/deposit DigiFlazz/i.test(providerNote)) depositNotice = providerNote;
           } catch {
             /* jawaban provider berikutnya tetap ditunggu sampai batas waktu */
           }
@@ -814,9 +821,10 @@ export function LoketTransaksiPage() {
       if (statusText === "failed" || statusText === "refunded") {
         doneKeys.add(payKey);
         if (sale) rememberSale({ ...sale, status: statusText });
-        stopped = "Pembayaran gagal. Saldo tidak dipotong.";
+        stopped = depositNotice || "Pembayaran gagal. Saldo tidak dipotong.";
         break;
       }
+      if (depositNotice) stopped = depositNotice;
       pendingKey = payKey;
       doneKeys.add(payKey);
       if (sale) rememberSale({ ...sale, status: "pending" });

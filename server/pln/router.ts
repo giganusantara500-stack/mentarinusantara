@@ -1,4 +1,4 @@
-import { billIsPaid, digiflazzReady, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, resolveBuyerSku } from "../digiflazz";
+import { billIsPaid, digiflazzRateLimited, digiflazzReady, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, resolveBuyerSku } from "../digiflazz";
 import { applyPlnFees, plnFeeRules } from "./fees";
 import { nominalFor, rajabillerCall, rajabillerReady } from "./rajabiller";
 import { plnProductOf, type PlnBill, type PlnProduct, type PlnProviderName } from "./schema";
@@ -60,7 +60,7 @@ function cached(key: string) {
 }
 
 async function takeInquiry() {
-  const limit = intEnv("PLN_INQUIRY_CONCURRENCY", 24, 1, 200);
+  const limit = intEnv("PLN_INQUIRY_CONCURRENCY", 2, 1, 200);
   const queueCap = intEnv("PLN_INQUIRY_QUEUE", 80, 0, 2000);
   if (inquiryActive < limit) {
     inquiryActive += 1;
@@ -129,7 +129,7 @@ async function askDigiflazz(input: PlnRequest, product: PlnProduct, ref: string)
   const quote = await inquireDigiflazz({ kind, sku, customerNumber: input.customerNumber, refId: ref, category: input.category, product: input.product });
   const paid = paidBillMessage(quote.message) || (billIsPaid(quote.message) ? quote.message : "");
   const pokok = quote.amount >= 1000 ? quote.amount : nominalFor(product, input.product, input.amount);
-  const retryable = quote.outcome === "failed" && /coba lagi|tidak dapat dibaca|timeout|belum menjawab/i.test(quote.message || "");
+  const retryable = quote.outcome === "failed" && (digiflazzRateLimited(quote.message || "") || /coba lagi|tidak dapat dibaca|timeout|belum menjawab|nominal tidak diubah/i.test(quote.message || ""));
   const phase = paid
     ? "paid"
     : quote.outcome === "not_found"
@@ -184,6 +184,7 @@ async function askRajabiller(input: PlnRequest, product: PlnProduct, ref: string
 }
 
 function canFallback(bill: PlnBill) {
+  if (digiflazzRateLimited(bill.message) || /membatasi cek transaksi|nominal tidak diubah/i.test(bill.message)) return false;
   return bill.phase === "unavailable" || bill.phase === "pending";
 }
 
@@ -326,7 +327,7 @@ export function plnPublicConfig() {
     priority: priority(),
     fees: plnFeeRules(),
     inquiryCacheMs: intEnv("PLN_INQUIRY_CACHE_MS", 20_000, 0, 60_000),
-    inquiryConcurrency: intEnv("PLN_INQUIRY_CONCURRENCY", 24, 1, 200),
+    inquiryConcurrency: intEnv("PLN_INQUIRY_CONCURRENCY", 2, 1, 200),
     providers: { digiflazz: digiflazzReady(), rajabiller: rajabillerReady() },
   };
 }
