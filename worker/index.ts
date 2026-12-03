@@ -142,15 +142,30 @@ function bodyIsJson(bytes: Uint8Array) {
   }
 }
 
-function incompleteAnswer(inquiry: boolean, reason: string) {
+function incompleteAnswer(kind: ProxyKind, reason: string) {
   console.log(`[proxy] jawaban tidak utuh ${reason}`);
+  const headers = { "x-mentari-proxy": "incomplete", "content-type": "application/json; charset=utf-8" };
+  if (kind === "payment") {
+    return Response.json({
+      error: "Jawaban pembayaran terputus sebelum header HTTP. Cek status sebelum mengulang. Saldo hanya terpotong bila status Sukses.",
+      statusText: "pending",
+      uncertain: true,
+      balanceUnavailable: true,
+      detail: reason.slice(0, 160),
+    }, { status: 504, headers });
+  }
   return Response.json({
-    error: inquiry
+    error: kind === "inquiry"
       ? `Jawaban VPS belum lengkap (${reason}). Nominal tidak diubah.`
-      : "Jawaban VPS terputus. Ulangi permintaan.",
+      : kind === "read"
+        ? "Jawaban saldo terputus sebelum header HTTP. Angka di layar tidak diubah menjadi Rp0."
+        : "Jawaban VPS terputus. Ulangi permintaan.",
     statusText: "failed",
+    balanceUnavailable: true,
+    salesUnavailable: kind === "read",
+    retryable: kind === "read" || kind === "inquiry",
     detail: reason.slice(0, 160),
-  }, { status: 504 });
+  }, { status: 504, headers });
 }
 
 function httpStart(raw: Uint8Array) {
@@ -160,17 +175,17 @@ function httpStart(raw: Uint8Array) {
   return 0;
 }
 
-function parseHttpResponse(raw: Uint8Array, inquiry = false): Response {
+function parseHttpResponse(raw: Uint8Array, kind: ProxyKind): Response {
   const message = raw.subarray(httpStart(raw));
   const splitAt = headerEnd(message);
   if (splitAt < 0) {
     if (bodyIsJson(message)) return new Response(message, { status: 200, headers: { "content-type": "application/json; charset=utf-8" } });
-    return incompleteAnswer(inquiry, `tanpa header HTTP, ${message.byteLength} byte`);
+    return incompleteAnswer(kind, `tanpa header HTTP, ${message.byteLength} byte`);
   }
   const head = new TextDecoder().decode(message.subarray(0, splitAt));
   const lines = head.split("\r\n");
   const match = /^HTTP\/1\.[01] (\d{3})(?: (.*))?$/.exec(lines[0] ?? "");
-  if (!match) return incompleteAnswer(inquiry, `status tidak dikenali, ${message.byteLength} byte`);
+  if (!match) return incompleteAnswer(kind, `status tidak dikenali, ${message.byteLength} byte`);
   const status = Number(match[1]);
   const statusText = match[2] ?? "";
   const headers = new Headers();
@@ -200,7 +215,7 @@ function parseHttpResponse(raw: Uint8Array, inquiry = false): Response {
   else if (contentLength !== null && body.byteLength >= contentLength) body = body.subarray(0, contentLength);
   if (!framed.complete && status !== 204 && status !== 304 && !bodyIsJson(body)) {
     const expected = framed.contentLength == null ? "tanpa panjang" : `panjang ${framed.contentLength}`;
-    return incompleteAnswer(inquiry, `badan ${body.byteLength} byte, ${expected}, HTTP ${status}`);
+    return incompleteAnswer(kind, `badan ${body.byteLength} byte, ${expected}, HTTP ${status}`);
   }
   if (status === 204 || status === 304) return new Response(null, { status, statusText, headers });
   headers.set("content-length", String(body.byteLength));
@@ -218,9 +233,11 @@ function requestKind(method: string, pathname: string): ProxyKind {
 }
 
 function waitBudget(kind: ProxyKind) {
-  if (kind === "payment" || kind === "inquiry") return 100_000;
-  if (kind === "deposit") return 45_000;
-  return 30_000;
+  // Harus lebih lama dari batas VPS supaya Worker menerima JSON, bukan soket yang sudah ditutup.
+  if (kind === "payment") return 80_000;
+  if (kind === "inquiry") return 42_000;
+  if (kind === "deposit") return 30_000;
+  return 18_000;
 }
 
 function transportFailure(kind: ProxyKind, timedOut: boolean, detail: string) {
@@ -287,11 +304,7 @@ async function exchange(method: string, path: string, request: Request, body: Ui
     await socket.opened;
     const writer = socket.writable.getWriter();
     await writer.write(encodeRequest(method, path, request, body));
-    try {
-      await writer.close();
-    } catch (error) {
-      console.log(`[proxy] tulis selesai ${error instanceof Error ? error.message : "tutup"}`);
-    }
+    writer.releaseLock();
     return await Promise.race([
       pending,
       new Promise<Uint8Array>((_resolve, reject) => {
@@ -320,15 +333,14 @@ async function proxyApi(request: Request): Promise<Response> {
   const hasBody = method !== "GET" && method !== "HEAD";
   const body = hasBody ? new Uint8Array(await request.arrayBuffer()) : null;
   const kind = requestKind(method, incoming.pathname);
-  const inquiry = kind === "inquiry";
-  const attempts = kind === "read" || kind === "deposit" ? 2 : 1;
+  const attempts = kind === "payment" ? 1 : 2;
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
       const raw = await exchange(method, path, request, body, waitBudget(kind));
-      const response = parseHttpResponse(raw, inquiry);
-      if (attempt < attempts && response.status === 504) {
+      const response = parseHttpResponse(raw, kind);
+      if (attempt < attempts && response.headers.get("x-mentari-proxy") === "incomplete") {
         console.log(`[proxy] ulang ${incoming.pathname} jawaban tidak utuh`);
         continue;
       }

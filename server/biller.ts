@@ -568,7 +568,7 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
   let outcome: "pending" | "success" | "failed" = submitted.outcome === "pending" ? "pending" : submitted.outcome;
   let providerSn = displayToken(submitted.sn || "");
   if (providerSn && outcome !== "failed") outcome = "success";
-  if (outcome !== "success" && billerUsed === "rajabiller") {
+  if (outcome === "failed" && billerUsed === "rajabiller") {
     try {
       const checked = await statusPln({
         category: input.category,
@@ -592,7 +592,7 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
     } catch {
       if (outcome === "failed") outcome = "pending";
     }
-  } else if (outcome !== "success") {
+  } else if (outcome === "failed") {
     try {
       const checked = quoteWithToken(await statusDigiflazz({ kind, sku, customerNumber: input.customerNumber, refId }));
       const checkedSn = displayToken(checked.sn || "");

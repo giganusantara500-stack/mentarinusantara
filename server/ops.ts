@@ -124,7 +124,7 @@ export async function ownerCollectives(env: { supabaseUrl: string; serviceRoleKe
 
 async function loadOwnedCollectives(env: { supabaseUrl: string; serviceRoleKey: string }, ownerId: string) {
   const headers = serviceHeaders(env);
-  const response = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${ownerId}`, { headers });
+  const response = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${ownerId}`, { headers, signal: AbortSignal.timeout(8_000) });
   const user = await response.json().catch(() => null);
   const users = user?.id ? [user] : [];
   let rows = user?.id ? collectivesFromMeta(user.user_metadata, user.id) : [];
@@ -170,6 +170,7 @@ async function saveCollectives(
       method: "PUT",
       headers,
       body: JSON.stringify({ user_metadata: metadata }),
+      signal: AbortSignal.timeout(8_000),
     });
     if (!saved.ok) throw new Error("Grup kolektif gagal disimpan.");
     user.user_metadata = metadata;

@@ -27,10 +27,9 @@ export function useDeskStats(tick: number) {
       try {
         const session = await supabase.auth.getSession();
         const headers = { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` };
-        const [statsRes, runRes] = await Promise.all([
-          fetch(apiUrl("/api/desk-stats"), { headers }),
-          fetch("/api/runtext", { headers }),
-        ]);
+        const statsController = new AbortController();
+        const statsTimer = window.setTimeout(() => statsController.abort(), 16_000);
+        const statsRes = await fetch(apiUrl("/api/desk-stats"), { headers, signal: statsController.signal }).finally(() => window.clearTimeout(statsTimer));
         if (!active) return;
         let balanceSeen = false;
         let salesSeen = false;
@@ -49,11 +48,18 @@ export function useDeskStats(tick: number) {
           }
           if (body.loketCode) setLoketCode(String(body.loketCode));
         }
-        if (runRes.ok) {
-          const runBody = await runRes.json();
-          setRunText(String(runBody?.text ?? ""));
-        }
         setStale(!balanceSeen || !salesSeen);
+        try {
+          const runController = new AbortController();
+          const runTimer = window.setTimeout(() => runController.abort(), 8_000);
+          const runRes = await fetch("/api/runtext", { headers, signal: runController.signal }).finally(() => window.clearTimeout(runTimer));
+          if (active && runRes.ok) {
+            const runBody = await runRes.json();
+            setRunText(String(runBody?.text ?? ""));
+          }
+        } catch {
+          /* Teks berjalan tidak mengubah angka saldo. */
+        }
       } catch {
         if (active) setStale(true);
       } finally {

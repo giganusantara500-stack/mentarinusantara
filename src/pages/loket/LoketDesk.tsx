@@ -195,7 +195,7 @@ const MONTH_INDEX: Record<string, number> = {
 
 function compactPeriod(period: string) {
   const full = monthOf(period);
-  if (!full || full === "Memuat" || full === "-" || full === "Tagihan") return full;
+  if (!full || full === "Memuat" || full === "Belum dicek" || full === "-" || full === "Tagihan") return full;
   const found: string[] = [];
   const push = (label: string) => { if (label && !found.includes(label)) found.push(label); };
   for (const match of full.matchAll(/(januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)\s+(20\d{2})/gi)) {
@@ -719,25 +719,12 @@ function quoteSettled(bill: GroupBill | undefined) {
   return (bill.total || 0) >= 1000 || (bill.tagihan || 0) >= 1000;
 }
 
-const QUOTE_TTL_MS = 15 * 60 * 1000;
-const QUOTE_RETRY_TTL_MS = 2 * 60 * 1000;
-
-function quoteFresh(bill: GroupBill) {
-  const at = bill.checkedAt || 0;
-  if (!at || bill.period === "Memuat") return false;
-  const transient = transientInquiry(0, bill.note || "");
-  return Date.now() - at < (transient ? QUOTE_RETRY_TTL_MS : QUOTE_TTL_MS);
-}
-
 function reopenEmptyBills(rows: Group[]) {
   return rows.map((group) => ({
     ...group,
-    bills: group.bills.map((bill) => {
-      if (bill.status === "LUNAS") return bill;
-      if ((bill.total || 0) >= 1000 || (bill.tagihan || 0) >= 1000) return bill;
-      if (quoteFresh(bill)) return bill;
-      return { ...bill, period: "Memuat", total: 0, tagihan: 0, adminFee: 0, status: "BL LNS" as const, providerRef: "", sku: "", note: "", checkedAt: 0 };
-    }),
+    bills: group.bills.map((bill) => bill.period === "Memuat"
+      ? { ...bill, period: "Belum dicek", status: "LAINNYA" as const }
+      : bill),
   }));
 }
 
@@ -748,7 +735,7 @@ function buildBills(group: Group): GroupBill[] {
     if (existing && quoteSettled(existing)) {
       return { ...existing, name, product: member.product || existing.product };
     }
-    return { number: member.number, name, product: member.product || "", period: "Memuat", total: 0, status: "BL LNS" as const };
+    return { number: member.number, name, product: member.product || "", period: "Belum dicek", total: 0, status: "LAINNYA" as const, note: "" };
   });
 }
 
@@ -989,8 +976,8 @@ export function LoketKolektifPage() {
     const bill = active ? findBill(active.bills, member, active.members) : undefined;
     const shown = bill
       ? { ...bill, name: storedName(member.name) || storedName(bill.name), product: member.product || bill.product }
-      : { number: member.number, name: storedName(member.name), product: member.product || "", period: "Memuat", total: 0, status: "BL LNS" as const };
-    if (!quoteSettled(shown)) return { ...shown, period: "Memuat", total: 0, status: "BL LNS" as const, providerRef: "", note: "" };
+      : { number: member.number, name: storedName(member.name), product: member.product || "", period: "Belum dicek", total: 0, status: "LAINNYA" as const, note: "" };
+    if (!quoteSettled(shown)) return { ...shown, period: "Belum dicek", total: 0, status: "LAINNYA" as const, providerRef: "", note: shown.note || "" };
     return shown;
   });
   const bills = tableRows.map((row) => presentCollectiveBill(applyDeskAdmin(row, plnAdmin)));
@@ -1019,7 +1006,7 @@ export function LoketKolektifPage() {
     if (!active || !pendingKey || inquiryBusy.current) return;
     const groupId = active.id;
     const groupCategory = active.category;
-    const slice = bills.filter((row) => row.period === "Memuat" && !inquiryFlight.current.has(`${groupId}:${memberKey(row)}`)).slice(0, 4);
+    const slice = bills.filter((row) => row.period === "Memuat" && !inquiryFlight.current.has(`${groupId}:${memberKey(row)}`)).slice(0, 2);
     if (slice.length === 0) return;
     inquiryBusy.current = true;
     slice.forEach((row) => inquiryFlight.current.add(`${groupId}:${memberKey(row)}`));
@@ -1030,7 +1017,7 @@ export function LoketKolektifPage() {
       try {
         for (let index = 0; index < slice.length; index += 1) {
           const row = slice[index];
-          if (index > 0) await new Promise((resolve) => window.setTimeout(resolve, 800));
+          if (index > 0) await new Promise((resolve) => window.setTimeout(resolve, 1200));
           const key = memberKey(row);
           const flightKey = `${groupId}:${key}`;
           const menu = menuForMember(row.product || "", groupCategory);
@@ -1071,11 +1058,6 @@ export function LoketKolektifPage() {
               try {
                 result = await ask();
               } catch {
-                await new Promise((resolve) => window.setTimeout(resolve, 1500));
-                result = await ask();
-              }
-              const firstMessage = String(result.body.message || result.body.error || "");
-              if (!result.response.ok && transientInquiry(result.response.status, firstMessage)) {
                 await new Promise((resolve) => window.setTimeout(resolve, 1500));
                 result = await ask();
               }
@@ -1131,7 +1113,7 @@ export function LoketKolektifPage() {
           const hit = answers.get(memberKey(member));
           if (hit) return hit;
           const previous = findBill(current.bills, member, current.members);
-          return previous && quoteSettled(previous) ? previous : { number: member.number, name: storedName(member.name), product: member.product || "", period: "Memuat", total: 0, status: "BL LNS" as const };
+          return previous && quoteSettled(previous) ? previous : { number: member.number, name: storedName(member.name), product: member.product || "", period: "Belum dicek", total: 0, status: "LAINNYA" as const, note: "" };
         });
         const members = current.members.map((member) => {
           const bill = billsNext.find((item) => memberKey(item) === memberKey(member));
@@ -1463,9 +1445,9 @@ export function LoketKolektifPage() {
       if (bill.status === "LUNAS") return bill;
       const bare = (KOLEKTIF_CATEGORIES as readonly string[]).includes((bill.product || "").trim().toUpperCase());
       if (!bare && resolveCollectiveProduct(bill.product || "", bill.product || "")) return bill;
-      return { ...bill, product, period: "Memuat", total: 0, status: "BL LNS" as const, providerRef: "", sku: "", note: "" };
+      return { ...bill, product, period: "Belum dicek", total: 0, status: "LAINNYA" as const, providerRef: "", sku: "", note: "" };
     });
-    commitLocal(groupsRef.current.map((item) => item.id === group.id ? { ...item, members, bills } : item), `${changed} pelanggan memakai ${product}. Tagihan dicek ulang.`, group.id);
+    commitLocal(groupsRef.current.map((item) => item.id === group.id ? { ...item, members, bills } : item), `${changed} pelanggan memakai ${product}. Tekan Cek untuk membaca tagihan.`, group.id);
   };
 
   const queueRecheck = (keys: Set<string> | null, message: string) => {
@@ -1491,7 +1473,7 @@ export function LoketKolektifPage() {
   };
 
   const recheckBills = () => {
-    queueRecheck(null, "Tagihan yang gagal dicek ulang. Tagihan yang sudah terbaca tidak diubah.");
+    queueRecheck(null, "Tagihan yang belum dicek atau gagal akan dibaca dua ID sekaligus. Tagihan yang sudah terbaca tidak diubah.");
   };
 
   const recheckOne = (key: string) => {

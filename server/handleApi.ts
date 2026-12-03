@@ -115,23 +115,20 @@ export function sendJson(res: ServerResponse, status: number, body: unknown) {
     status = 500;
   }
   if (!payload) payload = JSON.stringify({ error: "VPS membalas kosong. Nominal tidak diubah.", statusText: "failed" });
-  if (res.writableEnded) return;
-  if (res.headersSent) {
-    let outgoing = payload;
-    try {
-      const parsed = JSON.parse(payload) as Record<string, unknown>;
-      if (parsed && typeof parsed === "object") outgoing = JSON.stringify({ ...parsed, httpStatus: status });
-    } catch {
-      outgoing = payload;
+  try {
+    if (res.writableEnded || res.destroyed) return;
+    if (res.headersSent) {
+      res.end(payload);
+      return;
     }
-    res.end(outgoing);
-    return;
+    res.statusCode = status;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Connection", "close");
+    res.setHeader("Content-Length", Buffer.byteLength(payload));
+    res.end(payload);
+  } catch (error) {
+    console.error(`[api] jawaban tidak terkirim ${error instanceof Error ? error.message : "gangguan"}`);
   }
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Connection", "close");
-  res.setHeader("Content-Length", Buffer.byteLength(payload));
-  res.end(payload);
 }
 
 export async function handleNodeApi(req: IncomingMessage, res: ServerResponse, env: ApiEnv) {
