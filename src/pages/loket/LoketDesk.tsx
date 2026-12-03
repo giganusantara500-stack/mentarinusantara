@@ -1437,7 +1437,7 @@ export function LoketKolektifPage() {
       const opened = printReceipts(loadPrinterSettings(loketCode), slips, identityLine(loketCode, loketName));
       if (!opened) tell("Struk belum terbuka. Cetak ulang dari riwayat kolektif.");
     }
-    await apiFetch("/api/biller/sync", { method: "POST", headers: await authHeader(), body: "{}" }, 30_000).catch(() => undefined);
+    await apiFetch("/api/biller/sync", { method: "POST", headers: await authHeader(), body: "{}" }, 60_000).catch(() => undefined);
     if (stopped) tell(stopped);
     setConfirmOpen(false);
     setPicked([]);

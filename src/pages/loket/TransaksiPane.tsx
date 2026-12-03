@@ -653,7 +653,10 @@ export function LoketTransaksiPage() {
       setError("");
     }
     try {
-      const response = await postJson("/api/biller/sync", {}, 100_000);
+      const response = await postJson("/api/biller/sync", {
+        clientRef: pendingRef,
+        customerNumber: salesRef.current.find((sale) => (sale.status === "pending" || sale.status === "failed") && (sale.clientRef === pendingRef || !pendingRef))?.customerNumber || "",
+      }, 70_000);
       const body = await response.json().catch(() => ({})) as { error?: string; sales?: Sale[] };
       const incoming = Array.isArray(body.sales) ? body.sales : [];
       if (incoming.length > 0) {
@@ -683,7 +686,7 @@ export function LoketTransaksiPage() {
   };
 
   const readStatus = async (clientRef: string) => {
-    const response = await postJson("/api/biller/status", { clientRef }, 28_000);
+    const response = await postJson("/api/biller/status", { clientRef }, 55_000);
     const body = await response.json().catch(() => ({})) as { error?: string; message?: string; statusText?: string; sale?: Partial<Sale> };
     return { response, body };
   };

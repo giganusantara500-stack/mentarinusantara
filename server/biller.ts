@@ -798,7 +798,8 @@ export async function handleBillerRequest(method: string, pathname: string, body
     return applyDigiflazzStatus(env, row);
   }
   if (pathname === "/api/biller/sync" && method === "POST") {
-    const synced = await syncPendingSales(env, actorId, true);
+    const focus = clean(body.clientRef) || clean(body.customerNumber);
+    const synced = await syncPendingSales(env, actorId, true, focus);
     const [listed, balance] = await Promise.all([
       readNetworkSales(env, actorId),
       walletBalance(env, actorId),
@@ -1079,12 +1080,12 @@ async function confirmRecorded(env: LedgerEnv, actorId: string, sale: Parameters
   const payload = { ...sale, ...priced, outcome };
   let settled = await recordLoketSale(env, actorId, payload);
   let recorded = settled.sale?.status || "";
-  if (outcome === "success" && recorded !== "success") {
+  if (outcome === "success" && !settled.sale && /tidak menjawab|tidak dapat dihubungi|belum terbaca|timeout/i.test(settled.error || "")) {
     const again = await recordLoketSale(env, actorId, payload);
     if (again.sale?.status) {
       settled = again;
       recorded = again.sale.status;
-    } else if (again.error && !settled.error) {
+    } else if (again.error) {
       settled = again;
     }
   }
@@ -1316,19 +1317,54 @@ async function listOpenDigiSales(env: LedgerEnv, actorId: string, status: "pendi
   return [] as StoredDigiSale[];
 }
 
-async function runSync(env: LedgerEnv, actorId: string, limit: number) {
+async function findOpenByFocus(env: LedgerEnv, actorId: string, focus: string) {
+  const key = focus.trim();
+  if (!key) return null;
+  if (refKey(key)) {
+    const byKey = await findDigiflazzSale(env, key, actorId);
+    if (byKey) return byKey;
+  }
+  const customer = key.replace(/\D/g, "");
+  if (!env.supabaseUrl || !env.serviceRoleKey || customer.length < 5) return null;
+  const owner = actorId ? `user_id=eq.${encodeURIComponent(actorId)}&` : "";
+  const base = "id,user_id,status,amount,customer_number,product_name_snapshot,category_slug_snapshot,customer_name,provider_response,idempotency_key";
+  try {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?${owner}customer_number=eq.${encodeURIComponent(customer)}&status=in.(pending,failed)&select=${base}&order=created_at.desc&limit=1`, {
+      headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
+      signal: AbortSignal.timeout(8_000),
+    });
+    const rows = await response.json().catch(() => null);
+    const row = response.ok && Array.isArray(rows) ? rows[0] as StoredDigiSale | undefined : undefined;
+    return row ? { ...row, idempotency_key: saleRef(row) || row.idempotency_key } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function runSync(env: LedgerEnv, actorId: string, limit: number, focus = "") {
   const [pending, failed] = await Promise.all([
     listOpenDigiSales(env, actorId, "pending", limit),
     listOpenDigiSales(env, actorId, "failed", limit),
   ]);
   const seen = new Set<string>();
-  const rows = [...pending, ...failed].filter((row) => {
+  let rows = [...pending, ...failed].filter((row) => {
     if (seen.has(row.id)) return false;
     seen.add(row.id);
     return true;
   });
+  const needle = focus.trim();
   let changed = 0;
   let error = "";
+  if (needle) {
+    const customer = needle.replace(/\D/g, "");
+    const matched = rows.filter((row) => saleRef(row) === needle || row.id === needle || (customer.length >= 5 && row.customer_number === customer));
+    const focused = matched.find((row) => row.status === "pending" || row.status === "failed") || matched[0] || await findOpenByFocus(env, actorId, needle);
+    const closed = focused?.status === "success" || focused?.status === "refunded" || focused?.status === "simulated";
+    rows = focused && !closed ? [focused] : [];
+    if (!focused) error = "Transaksi yang dipilih tidak ditemukan di antrean sinkron.";
+  } else {
+    rows = rows.slice(0, limit);
+  }
   for (const row of rows) {
     try {
       const applied = await applyDigiflazzStatus(env, row);
@@ -1346,11 +1382,11 @@ async function runSync(env: LedgerEnv, actorId: string, limit: number) {
 
 const MAX_SYNC_JOBS = 32;
 
-export function syncPendingSales(env: LedgerEnv, actorId: string, force = false) {
+export function syncPendingSales(env: LedgerEnv, actorId: string, force = false, focus = "") {
   const current = syncJobs.get(actorId);
   if (current) return current;
   if (!force && (Date.now() - (syncAt.get(actorId) || 0) < 60_000 || syncJobs.size >= MAX_SYNC_JOBS)) return Promise.resolve({ changed: 0, error: "" });
-  const job = runSync(env, actorId, force ? 20 : 8).finally(() => {
+  const job = runSync(env, actorId, force ? 3 : 4, focus).finally(() => {
     syncJobs.delete(actorId);
     syncAt.set(actorId, Date.now());
   });
