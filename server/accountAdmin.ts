@@ -416,19 +416,25 @@ async function syncRoleMetadata(
 
 async function loadOwnProfile(userId: string, email: string, env: Env) {
   const headers = serviceHeaders(env);
-  const byId = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${userId}&select=*`, { headers });
+  const byId = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${userId}&select=*`, { headers, signal: AbortSignal.timeout(4_000) });
   const idRows = await readJson(byId);
   if (byId.ok && Array.isArray(idRows) && idRows[0]) return idRows[0] as Record<string, unknown>;
   if (!email) return null;
-  const byEmail = await fetch(`${env.supabaseUrl}/rest/v1/profiles?email=eq.${encodeURIComponent(email)}&select=*`, { headers });
+  const byEmail = await fetch(`${env.supabaseUrl}/rest/v1/profiles?email=eq.${encodeURIComponent(email)}&select=*`, { headers, signal: AbortSignal.timeout(4_000) });
   const emailRows = await readJson(byEmail);
   if (byEmail.ok && Array.isArray(emailRows) && emailRows[0]) return emailRows[0] as Record<string, unknown>;
   return null;
 }
+
+const sessionCache = new Map<string, { at: number; status: number; body: Record<string, unknown> }>();
+
 export async function sessionProfile(authorization: string, env: Env) {
   const token = authorization.replace(/^Bearer\s+/i, "");
+  const cached = sessionCache.get(token);
+  if (cached && Date.now() - cached.at < 20_000) return { status: cached.status, body: cached.body };
   const response = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
     headers: { apikey: env.anonKey, Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(4_000),
   });
   const user = await readJson(response);
   if (!response.ok || !user?.id) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
@@ -459,27 +465,31 @@ export async function sessionProfile(authorization: string, env: Env) {
   } else if (row && storedRole) {
     row = { ...row, role: storedRole };
   }
-  if (role) await syncRoleMetadata(user.id, metadata, role, active, username, fullName, city, env);
-  if (!role) return { status: 200, body: { profile: null } };
-  return {
-    status: 200,
-    body: {
-      profile: {
-        ...(row ?? {}),
-        id: user.id,
-        email: user.email ?? "",
-        username,
-        role,
-        full_name: fullName,
-        city,
-        phone: clean(row?.phone) || clean(metadata.phone),
-        business_name: clean(row?.business_name) || clean(metadata.business_name),
-        address: clean(row?.address) || clean(metadata.address),
-        is_active: active,
-        must_change_password: row?.must_change_password === true,
-      },
-    },
-  };
+  if (role) void syncRoleMetadata(user.id, metadata, role, active, username, fullName, city, env).catch(() => undefined);
+  const result = !role
+    ? { status: 200, body: { profile: null } }
+    : {
+        status: 200,
+        body: {
+          profile: {
+            ...(row ?? {}),
+            id: user.id,
+            email: user.email ?? "",
+            username,
+            role,
+            full_name: fullName,
+            city,
+            phone: clean(row?.phone) || clean(metadata.phone),
+            business_name: clean(row?.business_name) || clean(metadata.business_name),
+            address: clean(row?.address) || clean(metadata.address),
+            is_active: active,
+            must_change_password: row?.must_change_password === true,
+          },
+        },
+      };
+  if (sessionCache.size > 20_000) sessionCache.clear();
+  sessionCache.set(token, { at: Date.now(), status: result.status, body: result.body });
+  return result;
 }
 
 export async function assignOwnRole(_authorization: string, _requested: string, _env: Env) {

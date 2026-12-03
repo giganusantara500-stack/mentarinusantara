@@ -776,6 +776,8 @@ interface CollectiveRow {
   id: string;
   name: string;
   ownerId: string;
+  mitraId?: string;
+  submitraId?: string;
   ownerName: string;
   loketCode?: string;
   collector?: string;
@@ -805,7 +807,10 @@ export function CollectiveAdminPage() {
   const mitras = directory.filter((item) => item.role === "mitra");
 
   const load = async () => {
-    const response = await fetch("/api/kolektif", { headers: await authHeader() });
+    const params = new URLSearchParams();
+    if (profile?.role === "super_admin" && mitraId !== "semua") params.set("mitraId", mitraId);
+    if (loketId !== "semua") params.set("loketId", loketId);
+    const response = await fetch(`/api/kolektif?${params.toString()}`, { headers: await authHeader() });
     const text = await response.text();
     let body: { rows?: CollectiveRow[]; error?: string } | null = null;
     try {
@@ -824,9 +829,9 @@ export function CollectiveAdminPage() {
   };
   useEffect(() => {
     load();
-    const timer = window.setInterval(load, 8000);
+    const timer = window.setInterval(load, 20000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [mitraId, loketId, profile?.role]);
 
   const visible = useMemo(() => rows.filter((row) => {
     const owners = networkOwners(row.ownerId, directory);
@@ -926,7 +931,7 @@ export function CollectiveAdminPage() {
                   <tr key={row.id} className="border-t border-slate-100">
                     <td className="px-2.5 py-2 break-words font-mono text-xs">{row.id.slice(0, 8)}</td>
                     <td className="px-2.5 py-2 break-words font-medium">{row.collector || row.name}{row.category ? ` · ${row.category}` : ""}</td>
-                    {showMitra && <td className="px-2.5 py-2 break-words">{owners.mitra ? profileLabel(owners.mitra) : "—"}</td>}
+                    {showMitra && <td className="px-2.5 py-2 break-words">{(row.mitraId && directory.find((item) => item.id === row.mitraId)) ? profileLabel(directory.find((item) => item.id === row.mitraId)!) : (owners.mitra ? profileLabel(owners.mitra) : "—")}</td>}
                     <td className="px-2.5 py-2 break-words">{row.loketCode ? `${row.loketCode} - ${row.ownerName}` : row.ownerName}</td>
                     <td className="px-2.5 py-2 break-words">{(row.members ?? []).length}</td>
                     <td className="px-2.5 py-2 break-words"><Badge tone={(row.status || "aktif") === "aktif" ? "success" : "warning"}>{(row.status || "aktif") === "aktif" ? "Aktif" : "Nonaktif"}</Badge></td>

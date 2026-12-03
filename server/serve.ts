@@ -36,7 +36,7 @@ let deskActive = 0;
 let otherActive = 0;
 
 function requestLane(pathname: string) {
-  if (pathname === "/api/desk-stats" || pathname === "/api/wallet" || pathname.startsWith("/api/wallet/") || pathname === "/api/deposits" || pathname.startsWith("/api/deposits/")) return "money" as const;
+  if (pathname === "/api/desk-stats" || pathname === "/api/me" || pathname === "/api/runtext" || pathname === "/api/runtime" || pathname === "/api/wallet" || pathname.startsWith("/api/wallet/") || pathname === "/api/deposits" || pathname.startsWith("/api/deposits/")) return "money" as const;
   if (pathname === "/api/kolektif" || pathname.startsWith("/api/kolektif/")) return "desk" as const;
   if (pathname === "/api/biller/inquiry" || pathname === "/api/biller/inquiry-batch") return "inquiry" as const;
   return "other" as const;

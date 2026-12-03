@@ -42,6 +42,7 @@ async function readJson(response: Response) {
 }
 
 const callerCache = new Map<string, { at: number; caller: Caller }>();
+const deskCache = new Map<string, { at: number; body: Record<string, unknown> }>();
 const CALLER_TTL_MS = 45_000;
 const CALLER_CACHE_MAX = 20_000;
 
@@ -60,14 +61,14 @@ export async function loadCaller(authorization: string, env: Env): Promise<Calle
 async function loadCallerUncached(token: string, env: Env): Promise<Caller | null> {
   const callerResponse = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
     headers: { apikey: env.anonKey, Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(4_000),
   });
   const callerAuth = await readJson(callerResponse);
   const callerId = callerAuth?.id as string | undefined;
   if (!callerResponse.ok || !callerId) return null;
   const profileResponse = await fetch(
     `${env.supabaseUrl}/rest/v1/profiles?id=eq.${callerId}&select=*`,
-    { headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` }, signal: AbortSignal.timeout(12_000) },
+    { headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` }, signal: AbortSignal.timeout(4_000) },
   );
   const rows = await readJson(profileResponse);
   const profile = Array.isArray(rows) ? rows[0] : null;
@@ -118,28 +119,20 @@ function jakartaDayStartIso(now = new Date()) {
 }
 
 async function amountsFor(env: Env, filter: string) {
-  let total = 0;
-  let count = 0;
-  for (let offset = 0; offset < 20000; offset += 1000) {
-    let response: Response;
-    try {
-      response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?${filter}&select=amount&limit=1000&offset=${offset}`, {
-        headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
-        signal: AbortSignal.timeout(12_000),
-      });
-    } catch {
-      return null;
-    }
+  try {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?${filter}&select=amount.sum(),id.count()`, {
+      headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(4_000),
+    });
     const body = await response.json().catch(() => null);
-    if (!response.ok || !Array.isArray(body)) return null;
-    for (const row of body) {
-      const amount = Math.round(Number(row?.amount) || 0);
-      if (amount > 0) total += amount;
-      count += 1;
-    }
-    if (body.length < 1000) break;
+    const row = Array.isArray(body) ? body[0] : body;
+    const total = Number(row?.sum);
+    const count = Number(row?.count);
+    if (!response.ok || !row || !Number.isFinite(total) || !Number.isFinite(count)) return null;
+    return { total: Math.round(total), count: Math.round(count) };
+  } catch {
+    return null;
   }
-  return { total, count };
 }
 
 function openOwnTicket(tickets: DepositTicket[], actorId: string) {
@@ -267,8 +260,33 @@ export async function handleDepositRequest(method: string, pathname: string, bod
     };
   }
 
+  if (pathname === "/api/transactions" && method === "GET") {
+    const scope = caller.role === "super_admin"
+      ? ""
+      : caller.role === "mitra"
+        ? `&or=(mitra_id.eq.${caller.id},user_id.eq.${caller.id})`
+        : caller.role === "submitra"
+          ? `&or=(submitra_id.eq.${caller.id},user_id.eq.${caller.id})`
+          : `&or=(loket_id.eq.${caller.id},user_id.eq.${caller.id})`;
+    try {
+      const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?select=id,invoice_code,user_id,product_id,product_name_snapshot,category_slug_snapshot,customer_number,amount,cost_price,sell_price,profit,status,provider_reference,note,created_at,completed_at,submitra_id,mitra_id,super_admin_id&order=created_at.desc&limit=100${scope}`, {
+        headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
+        signal: AbortSignal.timeout(4_000),
+      });
+      const rows = await response.json().catch(() => null);
+      if (!response.ok || !Array.isArray(rows)) {
+        return { status: 200, body: { rows: [], unavailable: true, error: "Transaksi belum terbaca. Daftar di layar tidak diubah menjadi kosong." } };
+      }
+      return { status: 200, body: { rows } };
+    } catch {
+      return { status: 200, body: { rows: [], unavailable: true, error: "Transaksi belum terbaca. Daftar di layar tidak diubah menjadi kosong." } };
+    }
+  }
+
   if (pathname === "/api/desk-stats" && method === "GET") {
     if (!isUuid(caller.id)) return { status: 400, body: { error: "Akun tidak valid.", balanceUnavailable: true } };
+    const cached = deskCache.get(caller.id);
+    if (cached && Date.now() - cached.at < 8_000) return { status: 200, body: cached.body };
     const dayStart = encodeURIComponent(jakartaDayStartIso());
     const pendingSince = encodeURIComponent(new Date(Date.now() - LIVE_PENDING_MS).toISOString());
     const owner = `user_id=eq.${caller.id}&channel=eq.production`;
@@ -283,16 +301,18 @@ export async function handleDepositRequest(method: string, pathname: string, bod
       return { status: 503, body: { error: "Saldo dan transaksi hari ini belum terbaca. Angka di layar tidak diubah menjadi Rp0.", balanceUnavailable: true, salesUnavailable: true, retryable: true } };
     }
     const code = typeof identity?.loket_code === "string" && /^\d{7}$/.test(identity.loket_code) ? identity.loket_code : "";
-    return {
-      status: 200,
-      body: {
-        ...balancePayload(balanceRead.balance),
-        ...(salesReady
-          ? { todayCount: today.count, todayAmount: today.total, outstanding: pending.total }
-          : { salesUnavailable: true }),
-        loketCode: code,
-      },
+    const body = {
+      ...balancePayload(balanceRead.balance),
+      ...(salesReady
+        ? { todayCount: today.count, todayAmount: today.total, outstanding: pending.total }
+        : { salesUnavailable: true }),
+      loketCode: code,
     };
+    if (!balanceRead.unavailable && salesReady) {
+      if (deskCache.size > 20_000) deskCache.clear();
+      deskCache.set(caller.id, { at: Date.now(), body });
+    }
+    return { status: 200, body };
   }
 
   if (pathname === "/api/loket-sales" && method === "GET") {

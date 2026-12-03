@@ -108,20 +108,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const token = accessToken || (await supabase.auth.getSession()).data.session?.access_token;
     if (token) {
-      const response = await fetch("/api/me", { headers: { Authorization: `Bearer ${token}` } });
-      if (response.ok) {
+      const response = await fetch("/api/me", { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+      if (response?.ok) {
         const body = await response.json().catch(() => null);
         if (body?.profile && canonicalRole(body.profile.role) !== "pending") return fromRow(body.profile);
       }
-    }
-
-    const narrow = await supabase
-      .from("profiles")
-      .select("*")
-      .eq("id", uid)
-      .maybeSingle();
-    if (!narrow.error && narrow.data && canonicalRole(narrow.data.role) !== "pending") {
-      return fromRow(narrow.data);
     }
 
     const metadataRole = roleFromMetadata(metadata);
@@ -139,7 +130,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    if (!narrow.error && narrow.data) return fromRow(narrow.data);
     return null;
   }, []);
 

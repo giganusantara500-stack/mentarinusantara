@@ -28,6 +28,9 @@ interface Bill {
 interface Collective {
   id: string;
   ownerId: string;
+  loketId: string;
+  submitraId: string;
+  mitraId: string;
   ownerName: string;
   loketCode: string;
   name: string;
@@ -66,7 +69,10 @@ function normalizeCollective(row: Partial<Collective> & { numbers?: string[] }):
     : (row.numbers ?? []).map((number) => ({ number, name: "" }));
   return {
     id: row.id || crypto.randomUUID(),
-    ownerId: row.ownerId || "",
+    ownerId: row.ownerId || row.loketId || "",
+    loketId: row.loketId || row.ownerId || "",
+    submitraId: row.submitraId || "",
+    mitraId: row.mitraId || "",
     ownerName: row.ownerName || "Loket",
     loketCode: row.loketCode || "",
     name: row.name || "Kolektif",
@@ -191,22 +197,29 @@ function activeNotices(notices: RunNotice[]) {
   return notices.filter((item) => item.text.trim() && Date.parse(item.expiresAt) > now);
 }
 
+const scopeCache = new Map<string, { at: number; mitraId: string | null }>();
+
 async function mitraScope(caller: { id: string; role: string }, env: { supabaseUrl: string; serviceRoleKey: string }) {
   if (caller.role === "super_admin") return null;
   if (caller.role === "mitra") return caller.id;
+  const hit = scopeCache.get(caller.id);
+  if (hit && Date.now() - hit.at < 60_000) return hit.mitraId;
   const headers = { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` };
-  const own = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${caller.id}`, { headers });
+  const own = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${caller.id}`, { headers, signal: AbortSignal.timeout(3_000) });
   const ownBody = await own.json().catch(() => null);
   const parentId = typeof ownBody?.user_metadata?.parent_id === "string" ? ownBody.user_metadata.parent_id : "";
-  if (!parentId) return "";
-  if (caller.role === "submitra") return parentId;
-  const parentProfile = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${parentId}&select=role`, { headers });
-  const parentRows = await parentProfile.json().catch(() => null);
-  const parentRole = Array.isArray(parentRows) ? parentRows[0]?.role : "";
-  if (parentRole === "mitra") return parentId;
-  const parentUser = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${parentId}`, { headers });
-  const parentBody = await parentUser.json().catch(() => null);
-  return typeof parentBody?.user_metadata?.parent_id === "string" ? parentBody.user_metadata.parent_id : "";
+  let mitraId = "";
+  if (parentId && caller.role === "submitra") mitraId = parentId;
+  else if (parentId) {
+    const parentProfile = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${parentId}&select=role,parent_id,mitra_id`, { headers, signal: AbortSignal.timeout(3_000) });
+    const parentRows = await parentProfile.json().catch(() => null);
+    const parent = Array.isArray(parentRows) ? parentRows[0] : null;
+    const parentRole = roleName(parent?.role);
+    if (parentRole === "mitra") mitraId = parentId;
+    else mitraId = typeof parent?.mitra_id === "string" ? parent.mitra_id : (typeof parent?.parent_id === "string" ? parent.parent_id : "");
+  }
+  scopeCache.set(caller.id, { at: Date.now(), mitraId });
+  return mitraId;
 }
 
 function noticeVisible(item: RunNotice, callerRole: string, mitraId: string | null, callerId: string) {
@@ -247,6 +260,199 @@ async function ownedLoket(authorization: string, env: { supabaseUrl: string; ano
   return rows.find((row) => row.id === ownerId && row.role === "loket") ?? null;
 }
 
+interface Chain { loketId: string; submitraId: string; mitraId: string }
+const chainCache = new Map<string, { at: number; chain: Chain | null }>();
+const collectiveReady = new Set<string>();
+const collectiveJobs = new Set<string>();
+
+function roleName(value: unknown) {
+  const stored = String(value ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (stored === "superadmin" || stored === "super_admin") return "super_admin";
+  if (stored === "sub_mitra" || stored === "submitra") return "submitra";
+  if (stored === "mitra" || stored === "loket") return stored;
+  return "";
+}
+
+async function profileBrief(env: { supabaseUrl: string; serviceRoleKey: string }, id: string) {
+  const response = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${id}&select=id,role,parent_id,mitra_id,created_by,full_name,username,loket_code`, {
+    headers: serviceHeaders(env),
+    signal: AbortSignal.timeout(4_000),
+  });
+  const rows = await response.json().catch(() => null);
+  return response.ok && Array.isArray(rows) ? rows[0] as { id?: string; role?: string; parent_id?: string | null; mitra_id?: string | null; created_by?: string | null; full_name?: string; username?: string; loket_code?: string } : null;
+}
+
+async function chainFor(env: { supabaseUrl: string; serviceRoleKey: string }, loketId: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(loketId)) return null;
+  const hit = chainCache.get(loketId);
+  if (hit && Date.now() - hit.at < (hit.chain ? 60_000 : 5_000)) return hit.chain;
+  let chain: Chain | null = null;
+  try {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/rpc/ledger_hierarchy`, {
+      method: "POST",
+      headers: serviceHeaders(env),
+      body: JSON.stringify({ p_loket: loketId }),
+      signal: AbortSignal.timeout(4_000),
+    });
+    const body = await response.json().catch(() => null);
+    const row = Array.isArray(body) ? body[0] : body;
+    if (response.ok && row?.loket_id) {
+      const self = await profileBrief(env, loketId);
+      if (roleName(self?.role) === "loket") {
+        chain = { loketId: String(row.loket_id), submitraId: row.submitra_id ? String(row.submitra_id) : "", mitraId: row.mitra_id ? String(row.mitra_id) : "" };
+      }
+    }
+  } catch {
+    chain = null;
+  }
+  if (!chain) {
+    const self = await profileBrief(env, loketId).catch(() => null);
+    if (self && roleName(self.role) === "loket") {
+      let submitraId = "";
+      let mitraId = self.mitra_id || "";
+      const parentId = self.parent_id || self.created_by || "";
+      if (parentId && parentId !== loketId) {
+        const parent = await profileBrief(env, parentId).catch(() => null);
+        const parentRole = roleName(parent?.role);
+        if (parentRole === "submitra") {
+          submitraId = parentId;
+          mitraId = mitraId || parent?.mitra_id || "";
+          const upId = parent?.parent_id || parent?.created_by || "";
+          if (!mitraId && upId) {
+            const up = await profileBrief(env, upId).catch(() => null);
+            if (roleName(up?.role) === "mitra") mitraId = upId;
+          }
+        } else if (parentRole === "mitra") mitraId = parentId;
+      }
+      chain = { loketId, submitraId, mitraId };
+    }
+  }
+  chainCache.set(loketId, { at: Date.now(), chain });
+  return chain;
+}
+
+function seesChain(caller: { id: string; role: string }, chain: Chain) {
+  if (caller.role === "super_admin") return true;
+  if (caller.role === "loket") return chain.loketId === caller.id;
+  if (caller.role === "submitra") return chain.submitraId === caller.id;
+  if (caller.role === "mitra") return chain.mitraId === caller.id;
+  return false;
+}
+
+function stampRow(row: Collective, chain: Chain) {
+  return normalizeCollective({ ...row, ownerId: chain.loketId, loketId: chain.loketId, submitraId: chain.submitraId, mitraId: chain.mitraId });
+}
+
+async function readCollectiveTable(env: { supabaseUrl: string; serviceRoleKey: string }, filter: string) {
+  const response = await fetch(`${env.supabaseUrl}/rest/v1/collective_groups?select=id,loket_id,submitra_id,mitra_id,payload&${filter}&order=updated_at.desc&limit=500`, {
+    headers: serviceHeaders(env),
+    signal: AbortSignal.timeout(4_000),
+  });
+  if (response.status === 404 || response.status === 400) return "missing" as const;
+  const body = await response.json().catch(() => null);
+  const missing = !response.ok && /collective_groups|schema cache|does not exist/i.test(JSON.stringify(body ?? ""));
+  if (missing) return "missing" as const;
+  if (!response.ok || !Array.isArray(body)) return "missing" as const;
+  return body.map((item) => {
+    const payload = item.payload && typeof item.payload === "object" ? item.payload as Partial<Collective> : {};
+    return normalizeCollective({
+      ...payload,
+      id: String(item.id || payload.id || ""),
+      ownerId: String(item.loket_id || payload.ownerId || ""),
+      loketId: String(item.loket_id || ""),
+      submitraId: item.submitra_id ? String(item.submitra_id) : "",
+      mitraId: item.mitra_id ? String(item.mitra_id) : "",
+    });
+  });
+}
+
+async function writeCollectiveTable(env: { supabaseUrl: string; serviceRoleKey: string }, row: Collective) {
+  const response = await fetch(`${env.supabaseUrl}/rest/v1/collective_groups?on_conflict=id`, {
+    method: "POST",
+    headers: { ...serviceHeaders(env), Prefer: "resolution=merge-duplicates,return=minimal" },
+    body: JSON.stringify({
+      id: row.id,
+      loket_id: row.loketId || row.ownerId,
+      submitra_id: row.submitraId || null,
+      mitra_id: row.mitraId || null,
+      name: row.name,
+      collector: row.collector,
+      category: row.category,
+      status: row.status,
+      payload: row,
+      updated_at: new Date().toISOString(),
+    }),
+    signal: AbortSignal.timeout(4_000),
+  });
+  if (response.status === 404) return "missing" as const;
+  const body = await response.text().catch(() => "");
+  if (!response.ok && /collective_groups|schema cache|does not exist/i.test(body)) return "missing" as const;
+  return response.ok ? "ok" as const : "error" as const;
+}
+
+async function deleteCollectiveTable(env: { supabaseUrl: string; serviceRoleKey: string }, id: string) {
+  await fetch(`${env.supabaseUrl}/rest/v1/collective_groups?id=eq.${id}`, {
+    method: "DELETE",
+    headers: serviceHeaders(env),
+    signal: AbortSignal.timeout(4_000),
+  }).catch(() => undefined);
+}
+
+async function mirrorOwner(env: { supabaseUrl: string; serviceRoleKey: string }, ownerId: string, rows: Collective[]) {
+  const headers = serviceHeaders(env);
+  const response = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${ownerId}`, { headers, signal: AbortSignal.timeout(4_000) });
+  const user = await response.json().catch(() => null);
+  if (!user?.id) return;
+  await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${ownerId}`, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({ user_metadata: { ...(user.user_metadata ?? {}), collectives: rows } }),
+    signal: AbortSignal.timeout(4_000),
+  }).catch(() => undefined);
+}
+
+function tableFilter(caller: { id: string; role: string }, search: string) {
+  const params = new URLSearchParams(search);
+  const requestedMitra = params.get("mitraId") || "";
+  const requestedSubmitra = params.get("submitraId") || "";
+  const requestedLoket = params.get("loketId") || "";
+  if (caller.role === "loket") return `loket_id=eq.${caller.id}`;
+  if (caller.role === "submitra") return `submitra_id=eq.${caller.id}`;
+  if (caller.role === "mitra") {
+    const loket = /^[0-9a-f-]{36}$/i.test(requestedLoket) ? `&loket_id=eq.${requestedLoket}` : "";
+    return `mitra_id=eq.${caller.id}${loket}`;
+  }
+  const parts = ["id=not.is.null"];
+  if (/^[0-9a-f-]{36}$/i.test(requestedMitra)) parts.push(`mitra_id=eq.${requestedMitra}`);
+  if (/^[0-9a-f-]{36}$/i.test(requestedSubmitra)) parts.push(`submitra_id=eq.${requestedSubmitra}`);
+  if (/^[0-9a-f-]{36}$/i.test(requestedLoket)) parts.push(`loket_id=eq.${requestedLoket}`);
+  return parts.join("&");
+}
+
+async function legacyScoped(env: { supabaseUrl: string; serviceRoleKey: string }, caller: { id: string; role: string }) {
+  if (caller.role === "loket") {
+    const owned = await loadOwnedCollectives(env, caller.id);
+    return owned.rows.filter((row) => row.ownerId === caller.id);
+  }
+  if (caller.role === "super_admin") {
+    const stored = await loadCollectiveUsers(env);
+    return stored.rows;
+  }
+  const headers = serviceHeaders(env);
+  const filter = caller.role === "submitra"
+    ? `role=eq.loket&or=(parent_id.eq.${caller.id},created_by.eq.${caller.id})&select=id`
+    : `role=eq.loket&or=(mitra_id.eq.${caller.id},parent_id.eq.${caller.id},created_by.eq.${caller.id})&select=id`;
+  const response = await fetch(`${env.supabaseUrl}/rest/v1/profiles?${filter}&limit=300`, { headers, signal: AbortSignal.timeout(4_000) });
+  const listed = await response.json().catch(() => null);
+  const ids = Array.isArray(listed) ? listed.map((row) => String(row.id || "")).filter(Boolean) : [];
+  const rows: Collective[] = [];
+  for (const id of ids) {
+    const owned = await loadOwnedCollectives(env, id);
+    rows.push(...owned.rows.filter((row) => row.ownerId === id));
+  }
+  return rows;
+}
+
 export async function handleOpsRequest(
   method: string,
   pathname: string,
@@ -254,83 +460,102 @@ export async function handleOpsRequest(
   caller: { id: string; role: string; username: string | null },
   authorization: string,
   env: { supabaseUrl: string; anonKey: string; serviceRoleKey: string },
+  search = "",
 ) {
   if (pathname === "/api/kolektif" || pathname === "/api/kolektif/bills") {
-    const scope = caller.role === "loket" ? [caller.id] : await networkLoketIds(authorization, env);
-    const visible = (row: Collective) => scope === null || scope.includes(row.ownerId) || row.ownerId === caller.id;
-    const stored = caller.role === "loket" ? await loadOwnedCollectives(env, caller.id) : await loadCollectiveUsers(env);
+    const groupsOf = async (ownerId: string) => {
+      const table = await readCollectiveTable(env, `loket_id=eq.${ownerId}`).catch(() => "missing" as const);
+      if (table !== "missing" && table.length > 0) return table;
+      const owned = await loadOwnedCollectives(env, ownerId);
+      return owned.rows.filter((row) => row.ownerId === ownerId);
+    };
+    const persist = async (row: Collective) => {
+      const ownerId = row.loketId || row.ownerId;
+      const current = await groupsOf(ownerId);
+      const next = [row, ...current.filter((item) => item.id !== row.id)];
+      await writeCollectiveTable(env, row).catch(() => "error" as const);
+      await mirrorOwner(env, ownerId, next);
+      return row;
+    };
     if (pathname === "/api/kolektif" && method === "GET") {
-      return { status: 200, body: { rows: stored.rows.filter(visible) } };
+      const table = await readCollectiveTable(env, tableFilter(caller, search)).catch(() => "missing" as const);
+      const migratedKey = caller.role === "super_admin" ? "super" : caller.id;
+      if (table !== "missing" && collectiveReady.has(migratedKey)) return { status: 200, body: { rows: table } };
+      const legacy = await legacyScoped(env, caller);
+      if (table !== "missing" && !collectiveJobs.has(migratedKey)) {
+        collectiveJobs.add(migratedKey);
+        void (async () => {
+          for (const row of legacy) await writeCollectiveTable(env, row).catch(() => undefined);
+          collectiveReady.add(migratedKey);
+        })();
+      }
+      return { status: 200, body: { rows: legacy } };
     }
     if (pathname === "/api/kolektif" && method === "POST") {
       if (caller.role !== "loket" && !management(caller.role)) return { status: 403, body: { error: "Anda tidak dapat menyimpan kolektif." } };
       const name = typeof body.name === "string" ? body.name.trim() : "";
       const existingId = typeof body.id === "string" ? body.id : "";
-      const rows = stored.rows;
       if (existingId) {
-        const row = rows.find((item) => item.id === existingId && (item.ownerId === caller.id || management(caller.role)));
-        if (!row) {
-          if (body.action === "delete" || !name) return { status: 404, body: { error: "Kelompok kolektif tidak ditemukan." } };
-        } else {
-          if ((caller.role === "loket" && row.ownerId !== caller.id) || !visible(row)) return { status: 404, body: { error: "Kelompok kolektif tidak ditemukan." } };
-          if (body.action === "delete") {
-            const next = rows.filter((item) => item.id !== existingId);
-            await saveCollectives(env, stored.users, next);
-            return { status: 200, body: { row } };
-          }
-          if (name) row.name = name;
-          if (typeof body.collector === "string" && body.collector.trim()) row.collector = body.collector.trim();
-          if (typeof body.category === "string" && body.category.trim()) row.category = body.category.trim();
-          if (body.status === "aktif" || body.status === "nonaktif") row.status = body.status;
-          const members = mapMembers(body, row.members);
-          if (members) {
-            row.members = members;
-            row.numbers = members.map((item) => item.number);
-          }
-          if (management(caller.role) && typeof body.ownerId === "string" && body.ownerId && body.ownerId !== row.ownerId) {
-            const loket = await ownedLoket(authorization, env, body.ownerId);
-            if (!loket) return { status: 403, body: { error: "Loket tujuan tidak ada di jaringan Anda." } };
-            row.ownerId = loket.id;
-            row.ownerName = loket.full_name || loket.username || "Loket";
-            row.loketCode = loket.loket_code || "";
-          }
-          await saveCollectives(env, stored.users, rows);
-          return { status: 200, body: { row } };
+        const located = caller.role === "loket" ? await groupsOf(caller.id) : await legacyScoped(env, caller);
+        const row = located.find((item) => item.id === existingId);
+        if (!row) return { status: 404, body: { error: "Kelompok kolektif tidak ditemukan." } };
+        const currentChain = await chainFor(env, row.loketId || row.ownerId);
+        if (!currentChain || !seesChain(caller, currentChain)) return { status: 404, body: { error: "Kelompok kolektif tidak ditemukan." } };
+        if (body.action === "delete") {
+          const ownerId = currentChain.loketId;
+          const next = (await groupsOf(ownerId)).filter((item) => item.id !== existingId);
+          await deleteCollectiveTable(env, existingId);
+          await mirrorOwner(env, ownerId, next);
+          return { status: 200, body: { row: stampRow(row, currentChain) } };
         }
+        if (name) row.name = name;
+        if (typeof body.collector === "string" && body.collector.trim()) row.collector = body.collector.trim();
+        if (typeof body.category === "string" && body.category.trim()) row.category = body.category.trim();
+        if (body.status === "aktif" || body.status === "nonaktif") row.status = body.status;
+        const members = mapMembers(body, row.members);
+        if (members) {
+          row.members = members;
+          row.numbers = members.map((item) => item.number);
+        }
+        let chain = currentChain;
+        if (management(caller.role) && typeof body.ownerId === "string" && body.ownerId && body.ownerId !== row.ownerId) {
+          const nextChain = await chainFor(env, body.ownerId);
+          if (!nextChain || !seesChain(caller, nextChain)) return { status: 403, body: { error: "Loket tujuan tidak ada di jaringan Anda." } };
+          const brief = await profileBrief(env, nextChain.loketId);
+          row.ownerName = brief?.full_name || brief?.username || "Loket";
+          row.loketCode = brief?.loket_code || "";
+          chain = nextChain;
+        }
+        const saved = await persist(stampRow(row, chain));
+        return { status: 200, body: { row: saved } };
       }
       if (!name) return { status: 400, body: { error: "Nama kolektif wajib diisi." } };
-      let ownerId = caller.id;
-      let ownerName = caller.username || "Akun";
-      let loketCode = caller.role === "loket" ? await ensureLoketCode(env, caller.id) : "";
-      if (management(caller.role)) {
-        const requested = typeof body.ownerId === "string" ? body.ownerId : "";
-        if (!requested) return { status: 400, body: { error: "Pilih loket pemilik grup." } };
-        const loket = await ownedLoket(authorization, env, requested);
-        if (!loket) return { status: 403, body: { error: "Loket tujuan tidak ada di jaringan Anda." } };
-        ownerId = loket.id;
-        ownerName = loket.full_name || loket.username || "Loket";
-        loketCode = loket.loket_code || "";
-      }
-      const row = normalizeCollective({
-        id: existingId || crypto.randomUUID(),
-        ownerId,
-        ownerName,
-        loketCode,
+      const requested = caller.role === "loket" ? caller.id : (typeof body.ownerId === "string" ? body.ownerId : "");
+      if (!requested) return { status: 400, body: { error: "Pilih loket pemilik grup." } };
+      const chain = await chainFor(env, requested);
+      if (!chain || !seesChain(caller, chain)) return { status: 403, body: { error: "Loket tujuan tidak ada di jaringan Anda." } };
+      const brief = await profileBrief(env, chain.loketId);
+      const row = stampRow(normalizeCollective({
+        id: crypto.randomUUID(),
+        ownerId: chain.loketId,
+        ownerName: brief?.full_name || brief?.username || caller.username || "Loket",
+        loketCode: brief?.loket_code || (caller.role === "loket" ? await ensureLoketCode(env, caller.id) : ""),
         name,
         collector: typeof body.collector === "string" && body.collector.trim() ? body.collector.trim() : name,
         category: typeof body.category === "string" ? body.category.trim() : "",
         members: mapMembers(body) ?? [],
         status: body.status === "nonaktif" ? "nonaktif" : "aktif",
         createdAt: new Date().toISOString(),
-      });
-      rows.unshift(row);
-      await saveCollectives(env, stored.users, rows);
-      return { status: 200, body: { row } };
+      }), chain);
+      return { status: 200, body: { row: await persist(row) } };
     }
     if (pathname === "/api/kolektif/bills" && method === "POST") {
       if (caller.role !== "loket") return { status: 403, body: { error: "Hanya Loket yang dapat memperbarui daftar tagihan." } };
-      const row = stored.rows.find((item) => item.id === String(body.id ?? "") && item.ownerId === caller.id);
+      const owned = await groupsOf(caller.id);
+      const row = owned.find((item) => item.id === String(body.id ?? "") && (item.ownerId === caller.id || item.loketId === caller.id));
       if (!row) return { status: 404, body: { error: "Kelompok kolektif tidak ditemukan." } };
+      const chain = await chainFor(env, caller.id);
+      if (!chain || !seesChain(caller, chain)) return { status: 404, body: { error: "Kelompok kolektif tidak ditemukan." } };
       const bills = Array.isArray(body.bills) ? body.bills as Bill[] : [];
       row.bills = bills.map((bill) => ({
         number: String(bill.number ?? ""),
@@ -361,14 +586,14 @@ export async function handleOpsRequest(
           total: Number.isFinite(total) && total > 0 ? total : paid.reduce((sum, bill) => sum + bill.total, 0),
         });
       }
-      await saveCollectives(env, stored.users, stored.rows);
+      await persist(stampRow(row, chain));
       return { status: 200, body: { row } };
     }
   }
 
-  if (!management(caller.role) && pathname !== "/api/runtext") return null;
+  if (!management(caller.role) && pathname !== "/api/runtext" && pathname !== "/api/runtime") return null;
 
-  if (pathname === "/api/runtext" && method === "GET") {
+  if ((pathname === "/api/runtext" || pathname === "/api/runtime") && method === "GET") {
     const data = readOps();
     const mitraId = await mitraScope(caller, env);
     const visible = activeNotices(data.runNotices)

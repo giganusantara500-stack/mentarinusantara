@@ -52,7 +52,8 @@ export async function handleApi(input: {
   if (!env.supabaseUrl || !env.anonKey || !env.serviceRoleKey) {
     return { status: 500, body: { error: "Konfigurasi Supabase di hosting belum lengkap." } };
   }
-  await importLegacyLedger(env);
+  const hotRead = input.method === "GET" && (input.pathname === "/api/desk-stats" || input.pathname === "/api/me" || input.pathname === "/api/runtext" || input.pathname === "/api/runtime" || input.pathname === "/api/health");
+  if (!hotRead) await importLegacyLedger(env);
   return routeApi(input);
 }
 
@@ -96,7 +97,7 @@ async function routeApi(input: {
   if (caller) {
     const biller = await handleBillerRequest(method, pathname, body, caller.id, env);
     if (biller) return biller;
-    const ops = await handleOpsRequest(method, pathname, body, caller, authorization, env);
+    const ops = await handleOpsRequest(method, pathname, body, caller, authorization, env, input.search || "");
     if (ops) return ops;
   }
   if (!caller) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };

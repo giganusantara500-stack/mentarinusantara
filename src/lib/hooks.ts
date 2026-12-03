@@ -151,39 +151,16 @@ function mapProfileRow(row: Record<string, unknown>): Profile {
   };
 }
 
-async function profileTableRows() {
-  const wide = await supabase.from("profiles").select("*");
-  if (wide.error) return { rows: [] as Profile[], error: wide.error.message };
-  return { rows: (wide.data ?? []).map((row) => mapProfileRow(row as Record<string, unknown>)), error: null };
-}
-
 async function loadProfiles() {
   const session = await supabase.auth.getSession();
   const token = session.data.session?.access_token;
-  const table = await profileTableRows();
-  if (token) {
-    const response = await fetch("/api/accounts", { headers: { Authorization: `Bearer ${token}` } });
-    const text = await response.text();
-    let body: { rows?: unknown; error?: string } | null = null;
-    try {
-      body = text ? JSON.parse(text) : null;
-    } catch {
-      body = null;
-    }
-    if (response.ok && Array.isArray(body?.rows)) {
-      const apiRows = (body.rows as Record<string, unknown>[]).map((row) => mapProfileRow(row));
-      const byId = new Map(table.rows.map((row) => [row.id, row]));
-      for (const row of apiRows) {
-        const current = byId.get(row.id);
-        byId.set(row.id, current ? { ...current, ...row, parent_id: row.parent_id || current.parent_id, mitra_id: row.mitra_id || current.mitra_id, created_by: row.created_by || current.created_by } : row);
-      }
-      return { rows: [...byId.values()], scoped: true, error: null as string | null };
-    }
-    if (table.rows.length > 0) return { rows: table.rows, scoped: true, error: null };
-    return { rows: [] as Profile[], scoped: true, error: body?.error || table.error || "Daftar akun gagal dimuat dari server." };
+  if (!token) return { rows: [] as Profile[], scoped: true, error: "Sesi tidak ada." };
+  const response = await fetch("/api/accounts", { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+  const body = await response?.json().catch(() => null) as { rows?: unknown; error?: string } | null;
+  if (!response?.ok || !Array.isArray(body?.rows)) {
+    return { rows: [] as Profile[], scoped: true, error: body?.error || "Daftar akun gagal dimuat dari server." };
   }
-  if (table.error) return { rows: [] as Profile[], scoped: true, error: table.error };
-  return { rows: table.rows, scoped: true, error: null };
+  return { rows: (body.rows as Record<string, unknown>[]).map((row) => mapProfileRow(row)), scoped: true, error: null as string | null };
 }
 export function useProfiles() {
   const { profile, isSuperAdmin } = useAuth();
@@ -306,17 +283,17 @@ export function useWallets() {
   const refresh = useCallback(async () => {
     if (!profile) return;
     setLoading(true);
-    let query = supabase.from("wallets").select("*");
-    if (isSuperAdmin) {
-      // semua wallet
-    } else {
-      const ids = [profile.id, ...descendantIds];
-      if (ids.length === 0) { setWallets([]); setLoading(false); return; }
-      query = query.in("user_id", ids);
-    }
-    const { data } = await query;
-    const rows = (data as WalletRow[]) ?? [];
-    setWallets(isSuperAdmin ? rows : rows.filter((row) => row.user_id === profile.id || descendantIds.includes(row.user_id)));
+    const session = await supabase.auth.getSession();
+    const response = await fetch("/api/balances", { headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` } }).catch(() => null);
+    const body = await response?.json().catch(() => null) as { wallets?: Record<string, number> } | null;
+    const rows = Object.entries(body?.wallets ?? {}).map(([userId, balance]) => ({
+      id: userId,
+      user_id: userId,
+      balance: Number(balance) || 0,
+      pending_balance: 0,
+      status: "active",
+    }));
+    setWallets(rows);
     setLoading(false);
   }, [profile, isSuperAdmin, descendantIds]);
 
@@ -333,12 +310,6 @@ export function useMyWallet() {
   const refresh = useCallback(async () => {
     if (!user) return;
     setLoading(true);
-    const { data, error } = await supabase.from("wallets").select("*").eq("user_id", user.id).maybeSingle();
-    if (!error && data) {
-      setWallet(data as WalletRow);
-      setLoading(false);
-      return;
-    }
     const session = await supabase.auth.getSession();
     const response = await fetch("/api/wallet", {
       headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` },
@@ -377,14 +348,7 @@ export function useLedger() {
   const refresh = useCallback(async () => {
     if (!profile) return;
     setLoading(true);
-    let query = supabase.from("wallet_ledger").select("*").order("created_at", { ascending: false }).limit(200);
-    if (!isSuperAdmin) {
-      const ids = [profile.id, ...descendantIds];
-      if (ids.length === 0) { setLedger([]); setLoading(false); return; }
-      query = query.in("user_id", ids);
-    }
-    const { data } = await query;
-    const rows = (data as LedgerRow[]) ?? [];
+    const rows: LedgerRow[] = [];
     const session = await supabase.auth.getSession();
     const response = await fetch("/api/deposits", { headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` } });
     const body = response.ok ? await response.json() : null;
@@ -422,15 +386,14 @@ export function useTransactions() {
   const refresh = useCallback(async () => {
     if (!profile) return;
     setLoading(true);
-    let query = supabase.from("transactions").select("*").order("created_at", { ascending: false }).limit(200);
-    if (!isSuperAdmin) {
-      const ids = [profile.id, ...descendantIds];
-      if (ids.length === 0) { setTx([]); setLoading(false); return; }
-      query = query.in("user_id", ids);
+    const session = await supabase.auth.getSession();
+    const response = await fetch("/api/transactions", { headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` } }).catch(() => null);
+    const body = await response?.json().catch(() => null) as { rows?: TransactionRow[]; unavailable?: boolean } | null;
+    if (!response?.ok || body?.unavailable || !Array.isArray(body?.rows)) {
+      setLoading(false);
+      return;
     }
-    const { data } = await query;
-    const rows = (data as TransactionRow[]) ?? [];
-    setTx(isSuperAdmin ? rows : rows.filter((row) => row.user_id === profile.id || descendantIds.includes(row.user_id)));
+    setTx(body.rows);
     setLoading(false);
   }, [profile, isSuperAdmin, descendantIds]);
 

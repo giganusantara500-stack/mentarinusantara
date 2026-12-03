@@ -713,6 +713,17 @@ function findBill(bills: GroupBill[], member: Member, peers: Member[]) {
   return bills.find((bill) => bill.number === member.number && !(bill.product || "").trim());
 }
 
+const CHECK_TTL_MS = 3 * 60 * 1000;
+const PAID_TTL_MS = 10 * 60 * 1000;
+const CHECK_QUEUE = 24;
+
+function releaseLoading(bill: GroupBill): GroupBill {
+  if (bill.period !== "Memuat") return bill;
+  if (bill.status === "LUNAS") return { ...bill, period: "Lunas" };
+  if ((bill.total || 0) >= 1000 || (bill.tagihan || 0) >= 1000) return { ...bill, period: "Tagihan" };
+  return { ...bill, period: "Belum dicek", status: "LAINNYA", note: bill.note || "" };
+}
+
 function quoteSettled(bill: GroupBill | undefined) {
   if (!bill) return false;
   if (bill.status === "LUNAS" || bill.status === "LAINNYA") return true;
@@ -1472,6 +1483,33 @@ export function LoketKolektifPage() {
     commitLocal(next, message, active.id);
   };
 
+  const openCollector = (id: string) => {
+    const now = Date.now();
+    let marked = 0;
+    const next = groupsRef.current.map((group) => {
+      if (group.id !== id) return { ...group, bills: group.bills.map(releaseLoading) };
+      return {
+        ...group,
+        bills: group.bills.map((bill) => {
+          const at = bill.checkedAt || 0;
+          const paid = bill.status === "LUNAS";
+          const fresh = at > 0 && now - at < (paid ? PAID_TTL_MS : CHECK_TTL_MS) && bill.period !== "Belum dicek";
+          if (fresh || marked >= CHECK_QUEUE) return bill;
+          marked += 1;
+          return { ...bill, period: "Memuat" };
+        }),
+      };
+    });
+    setPicked([]);
+    setSessionOmit([]);
+    if (marked === 0 && activeIdRef.current === id) {
+      tell("Tagihan kolektor ini masih baru. Tekan Cek Ulang bila perlu dibaca lagi.", "ok");
+      return;
+    }
+    const label = groupsRef.current.find((group) => group.id === id)?.collector || "kolektor";
+    commitLocal(next, marked > 0 ? `Mengecek ${label} bertahap, dua ID sekaligus.` : `${label} dipilih.`, id);
+  };
+
   const recheckBills = () => {
     queueRecheck(null, "Tagihan yang belum dicek atau gagal akan dibaca dua ID sekaligus. Tagihan yang sudah terbaca tidak diubah.");
   };
@@ -1629,7 +1667,7 @@ export function LoketKolektifPage() {
         <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5">
           {sidebarGroups.length === 0 && <p className="text-xs text-slate-400">{productFilter === "semua" ? "Belum ada kolektor." : `Belum ada kolektor ${productFilter}.`}</p>}
           {sidebarGroups.map((group) => (
-            <button key={group.id} onClick={() => { setActiveId(group.id); setPicked([]); setSessionOmit([]); }} className={`block w-full rounded-md border px-2 py-1 text-left text-xs leading-4 ${activeId === group.id ? "border-amber-600 bg-amber-500 font-semibold text-white shadow-sm ring-2 ring-amber-300" : "border-transparent text-slate-700 hover:bg-slate-50"}`}>
+            <button key={group.id} onClick={() => openCollector(group.id)} className={`block w-full rounded-md border px-2 py-1 text-left text-xs leading-4 ${activeId === group.id ? "border-amber-600 bg-amber-500 font-semibold text-white shadow-sm ring-2 ring-amber-300" : "border-transparent text-slate-700 hover:bg-slate-50"}`}>
               {group.collector || group.name}
               <div className={`text-[11px] leading-4 ${activeId === group.id ? "text-amber-100" : "text-slate-400"}`}>{group.members.length} pelanggan{productFilter === "semua" && group.category ? ` ${group.category}` : ""}</div>
             </button>
@@ -1832,7 +1870,7 @@ export function LoketKolektifPage() {
                   const selected = activeId === group.id;
                   return (
                     <div key={group.id} className={`flex items-center justify-between rounded-lg border px-2 py-2 text-sm ${selected ? "border-amber-600 bg-amber-500 text-white shadow-sm ring-2 ring-amber-300" : "border-transparent text-slate-700 hover:bg-slate-50"}`}>
-                      <button type="button" onClick={() => { setActiveId(group.id); setPicked([]); setSessionOmit([]); }} className="min-w-0 flex-1 truncate text-left font-semibold">{group.collector || group.name}</button>
+                      <button type="button" onClick={() => openCollector(group.id)} className="min-w-0 flex-1 truncate text-left font-semibold">{group.collector || group.name}</button>
                       <button type="button" onClick={() => removeGroup(group.id)} className={`shrink-0 text-xs font-semibold ${selected ? "text-white" : "text-rose-600"}`}>Hapus</button>
                     </div>
                   );
