@@ -184,20 +184,27 @@ function jakartaDayStartIso(now = new Date()) {
   return `${parts}T00:00:00+07:00`;
 }
 
+function countedMoney(value: unknown) {
+  if (value == null || value === "") return 0;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? Math.round(numeric) : null;
+}
+
 async function amountsFor(env: Env, filter: string) {
   try {
-    const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?${filter}&select=amount.sum(),id.count()`, {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?${filter}&select=amount&limit=1000`, {
       headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}`, Accept: "application/json" },
-      signal: AbortSignal.timeout(4_000),
+      signal: AbortSignal.timeout(8_000),
     });
     const body = await response.json().catch(() => null);
-    const row = Array.isArray(body) ? body[0] : body;
-    if (!response.ok || !row || typeof row !== "object") return null;
-    const record = row as Record<string, unknown>;
-    const total = Number(record.sum ?? record.amount_sum ?? record.amount);
-    const count = Number(record.count ?? record.id_count ?? record.id ?? 0);
-    if (!Number.isFinite(total) || !Number.isFinite(count)) return null;
-    return { total: Math.round(total), count: Math.round(count) };
+    if (!response.ok || !Array.isArray(body)) return null;
+    let total = 0;
+    for (const row of body) {
+      const amount = countedMoney(row && typeof row === "object" ? (row as { amount?: unknown }).amount : null);
+      if (amount == null) return null;
+      total += amount;
+    }
+    return { total, count: body.length };
   } catch {
     return null;
   }

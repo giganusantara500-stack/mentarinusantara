@@ -118,6 +118,10 @@ function unavailable(product: PlnProduct, customerNumber: string, message: strin
   };
 }
 
+function providerReady(name: PlnProviderName) {
+  return name === "rajabiller" ? rajabillerReady() : digiflazzReady();
+}
+
 async function askDigiflazz(input: PlnRequest, product: PlnProduct, ref: string): Promise<PlnBill> {
   if (!digiflazzReady()) return unavailable(product, input.customerNumber, "DigiFlazz belum dikonfigurasi.", "digiflazz");
   const kind = product === "prepaid" ? "prepaid" : "postpaid";
@@ -125,7 +129,16 @@ async function askDigiflazz(input: PlnRequest, product: PlnProduct, ref: string)
   const quote = await inquireDigiflazz({ kind, sku, customerNumber: input.customerNumber, refId: ref, category: input.category, product: input.product });
   const paid = paidBillMessage(quote.message) || (billIsPaid(quote.message) ? quote.message : "");
   const pokok = quote.amount >= 1000 ? quote.amount : nominalFor(product, input.product, input.amount);
-  const phase = paid ? "paid" : quote.outcome === "not_found" ? "not_found" : quote.outcome === "success" && (pokok >= 1000 || quote.customerName.trim().length > 1) ? "found" : "unavailable";
+  const retryable = quote.outcome === "failed" && /coba lagi|tidak dapat dibaca|timeout|belum menjawab/i.test(quote.message || "");
+  const phase = paid
+    ? "paid"
+    : quote.outcome === "not_found"
+      ? "not_found"
+      : quote.outcome === "success" && (pokok >= 1000 || quote.customerName.trim().length > 1)
+        ? "found"
+        : quote.outcome === "failed" && !retryable
+          ? "failed"
+          : "unavailable";
   const money = applyPlnFees(product, {
     sellAdmin: input.adminFee,
     pokok,
@@ -180,13 +193,16 @@ export async function inquirePln(input: PlnRequest): Promise<PlnBill> {
   const key = cacheKey(input, product);
   const hit = cached(key);
   if (hit) return { ...hit, message: hit.message || "Tagihan dari cache singkat." };
+  const order = priority().filter(providerReady);
+  const first = order[0] || "digiflazz";
+  if (order.length === 0) return unavailable(product, input.customerNumber, "Biller PLN belum dikonfigurasi di server.", first);
   const slot = await takeInquiry();
-  if (!slot) return unavailable(product, input.customerNumber, "Antrean cek PLN sedang penuh. ID ini belum dicek dan saldo tidak berubah.", priority()[0] || "digiflazz");
+  if (!slot) return unavailable(product, input.customerNumber, "Antrean cek PLN sedang penuh. ID ini belum dicek dan saldo tidak berubah.", first);
   try {
     const again = cached(key);
     if (again) return again;
-    let last = unavailable(product, input.customerNumber, "Tidak ada biller PLN yang menjawab.", priority()[0] || "digiflazz");
-    for (const name of priority()) {
+    let last = unavailable(product, input.customerNumber, "Tidak ada biller PLN yang menjawab.", first);
+    for (const name of order) {
       const ref = input.ref || newRefId();
       try {
         const bill = name === "rajabiller" ? await askRajabiller(input, product, ref) : await askDigiflazz(input, product, ref);
