@@ -257,7 +257,7 @@ function requestKind(method: string, pathname: string): ProxyKind {
 function waitBudget(kind: ProxyKind) {
   // Harus lebih lama dari batas VPS supaya Worker menerima JSON, bukan soket yang sudah ditutup.
   if (kind === "payment") return 80_000;
-  if (kind === "inquiry") return 42_000;
+  if (kind === "inquiry") return 30_000;
   if (kind === "deposit") return 30_000;
   return 18_000;
 }
@@ -334,6 +334,12 @@ async function exchange(method: string, path: string, request: Request, body: Ui
     pending.catch(() => undefined);
     await writer.write(encodeRequest(method, path, request, body));
     await writer.ready;
+    try {
+      await writer.close();
+    } catch {
+      try { writer.releaseLock(); } catch { /* penulis sudah lepas */ }
+    }
+    writer = undefined;
     return await pending;
   } finally {
     try {

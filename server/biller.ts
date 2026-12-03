@@ -319,7 +319,7 @@ function takeInquirySlot() {
       const index = inquiryGate.queue.indexOf(grant);
       if (index >= 0) inquiryGate.queue.splice(index, 1);
       resolve(false);
-    }, 20_000);
+    }, 4_000);
     const grant = () => {
       clearTimeout(timer);
       inquiryGate.active += 1;

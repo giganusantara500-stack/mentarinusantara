@@ -51,7 +51,7 @@ function bounded(name: string, fallback: number, min: number, max: number) {
 function responseBudget(lane: ReturnType<typeof requestLane>, method: string, pathname: string) {
   if (lane === "money") return bounded("API_MONEY_TIMEOUT_MS", 12_000, 2_000, 20_000);
   if (lane === "desk") return bounded("API_DESK_TIMEOUT_MS", 12_000, 2_000, 20_000);
-  if (lane === "inquiry") return bounded("API_INQUIRY_TIMEOUT_MS", 32_000, 5_000, 40_000);
+  if (lane === "inquiry") return bounded("API_INQUIRY_TIMEOUT_MS", 22_000, 5_000, 28_000);
   if (method === "POST" && pathname === "/api/deposits") return bounded("API_DEPOSIT_TIMEOUT_MS", 20_000, 5_000, 30_000);
   if (method === "POST" && (pathname === "/api/loket-sales" || pathname === "/api/biller/pay")) return bounded("API_PAYMENT_TIMEOUT_MS", 65_000, 15_000, 75_000);
   return bounded("API_REQUEST_TIMEOUT_MS", 15_000, 3_000, 30_000);

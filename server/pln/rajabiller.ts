@@ -19,7 +19,7 @@ export function rajabillerConfig(): RajabillerConfig {
     baseUrl: (process.env.RAJABILLER_BASE_URL || "").trim().replace(/\/$/, ""),
     uid: (process.env.RAJABILLER_UID || "").trim(),
     pin: (process.env.RAJABILLER_PIN || "").trim(),
-    inquiryTimeoutMs: timeout("RAJABILLER_INQUIRY_TIMEOUT_MS", 12_000),
+    inquiryTimeoutMs: timeout("RAJABILLER_INQUIRY_TIMEOUT_MS", 8_000),
     payTimeoutMs: timeout("RAJABILLER_PAY_TIMEOUT_MS", 20_000),
     codes: {
       postpaid: (process.env.PLN_RAJABILLER_POSTPAID_CODE || "PLNPASCH").trim() || "PLNPASCH",

@@ -106,7 +106,7 @@ async function accountIdentity(env: Env, id: string) {
   if (!isUuid(id)) return null;
   const response = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${id}&select=id,role,parent_id,full_name,username,loket_code`, {
     headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(2_500),
   });
   const rows = await readJson(response);
   if (!Array.isArray(rows)) return null;

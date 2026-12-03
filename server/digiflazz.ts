@@ -739,7 +739,7 @@ async function plnSubscriber(customerNumber: string) {
     username: config.username,
     customer_no: customerNo,
     sign: digiflazzSign(config.username, config.apiKey, customerNo),
-  });
+  }, 8_000);
   const message = text(data.message);
   const status = text(data.status);
   const rc = text(data.rc);
@@ -796,7 +796,7 @@ export async function inquireDigiflazz(input: { kind: DigiKind; sku: string; cus
       sn: "",
     };
   }
-  const data = await postDigi("/transaction", signedTransaction(input.refId, input.sku, input.customerNumber, "inq-pasca", true));
+  const data = await postDigi("/transaction", signedTransaction(input.refId, input.sku, input.customerNumber, "inq-pasca", true), 8_000);
   return quoteFrom(data, input);
 }
 

@@ -72,7 +72,7 @@ async function takeInquiry() {
       const index = inquiryWaiters.indexOf(grant);
       if (index >= 0) inquiryWaiters.splice(index, 1);
       resolve(false);
-    }, intEnv("PLN_INQUIRY_WAIT_MS", 8_000, 1000, 20_000));
+    }, intEnv("PLN_INQUIRY_WAIT_MS", 3_000, 1000, 8_000));
     const grant = () => {
       clearTimeout(timer);
       inquiryActive += 1;

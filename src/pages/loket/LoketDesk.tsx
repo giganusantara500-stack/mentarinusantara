@@ -1021,9 +1021,8 @@ export function LoketKolektifPage() {
     void (async () => {
       const answers = new Map<string, GroupBill>();
       try {
-        for (let index = 0; index < slice.length; index += 1) {
-          const row = slice[index];
-          if (index > 0) await new Promise((resolve) => window.setTimeout(resolve, 1200));
+        await Promise.all(slice.map(async (row, index) => {
+          if (index > 0) await new Promise((resolve) => window.setTimeout(resolve, 400));
           const key = memberKey(row);
           const flightKey = `${groupId}:${key}`;
           const menu = menuForMember(row.product || "", groupCategory);
@@ -1055,19 +1054,12 @@ export function LoketKolektifPage() {
                   buyerSkuCode: catalog?.sku || "",
                   kind: catalog?.kind || "",
                 }),
-              }, 55_000);
+              }, 34_000);
               const body = await readInquiryBody(response);
               return { response, body, chosenAdmin };
             };
             try {
-              let result: Awaited<ReturnType<typeof ask>>;
-              try {
-                result = await ask();
-              } catch {
-                await new Promise((resolve) => window.setTimeout(resolve, 1500));
-                result = await ask();
-              }
-              const { response, body, chosenAdmin } = result;
+              const { response, body, chosenAdmin } = await ask();
               const quote = body.bill && typeof body.bill === "object" ? body.bill as Record<string, unknown> : {};
               const detail = String(body.detail || "").trim();
               const reported = String(body.message || body.error || "");
@@ -1112,7 +1104,7 @@ export function LoketKolektifPage() {
           }
           answers.set(key, bill);
           inquiryFlight.current.delete(flightKey);
-        }
+        }));
         const current = groupsRef.current.find((group) => group.id === groupId);
         if (!current) return;
         const billsNext = current.members.map((member) => {
