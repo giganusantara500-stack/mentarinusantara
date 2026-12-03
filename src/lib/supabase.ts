@@ -7,11 +7,21 @@ if (!supabaseUrl || !supabaseAnonKey) {
   throw new Error("Supabase URL atau anon key belum dikonfigurasi di .env");
 }
 
+const authTails = new Map<string, Promise<unknown>>();
+
+function authLock<R>(name: string, _acquireTimeout: number, fn: () => Promise<R>): Promise<R> {
+  const previous = authTails.get(name) ?? Promise.resolve();
+  const run = previous.then(() => fn(), () => fn());
+  authTails.set(name, run.then(() => undefined, () => undefined));
+  return run;
+}
+
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
     persistSession: true,
     autoRefreshToken: true,
     detectSessionInUrl: true,
+    lock: authLock,
   },
 });
 

@@ -305,36 +305,7 @@ function aborted(error: unknown) {
   return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError" || error.message === "timeout");
 }
 
-async function fetchUpstream(method: string, path: string, request: Request, body: Uint8Array | null, waitMs: number) {
-  const headers = new Headers();
-  const authorization = authorizationValue(request);
-  if (authorization) headers.set("authorization", authorization);
-  const contentType = headerValue(request, "content-type");
-  if (body && body.byteLength > 0 && contentType) headers.set("content-type", contentType);
-  const callbackSecret = headerValue(request, "x-callback-secret");
-  if (callbackSecret) headers.set("x-callback-secret", callbackSecret);
-  headers.set("accept", "application/json");
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), waitMs);
-  try {
-    const response = await fetch(`http://${UPSTREAM_HOST}:${UPSTREAM_PORT}${path}`, {
-      method,
-      headers,
-      body: body && body.byteLength > 0 ? body : undefined,
-      signal: controller.signal,
-      redirect: "manual",
-      cache: "no-store",
-    });
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    const out = new Headers();
-    out.set("content-type", response.headers.get("content-type") || "application/json; charset=utf-8");
-    return new Response(bytes, { status: response.status, statusText: response.statusText, headers: out });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function exchange(method: string, path: string, request: Request, body: Uint8Array | null, waitMs: number) {
+async function exchange(method: string, path: string, request: Request, body: Uint8Array | null, waitMs: number, halfClose: boolean) {
   const socket = connect({ hostname: UPSTREAM_HOST, port: UPSTREAM_PORT }, { secureTransport: "off", allowHalfOpen: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending: Promise<Uint8Array> | undefined;
@@ -342,10 +313,14 @@ async function exchange(method: string, path: string, request: Request, body: Ui
     await socket.opened;
     const writer = socket.writable.getWriter();
     await writer.write(encodeRequest(method, path, request, body));
-    try {
-      await writer.close();
-    } catch {
-      try { writer.releaseLock(); } catch { /* penulis sudah lepas */ }
+    if (halfClose) {
+      try {
+        await writer.close();
+      } catch {
+        try { writer.releaseLock(); } catch { /* penulis sudah lepas */ }
+      }
+    } else {
+      writer.releaseLock();
     }
     pending = readHttpMessage(socket.readable);
     return await Promise.race([
@@ -377,31 +352,24 @@ async function proxyApi(request: Request): Promise<Response> {
   const body = hasBody ? new Uint8Array(await request.arrayBuffer()) : null;
   const kind = requestKind(method, incoming.pathname);
   const waitMs = waitBudget(kind);
+  const relay = async (halfClose: boolean) => parseHttpResponse(await exchange(method, path, request, body, waitMs, halfClose), kind);
   try {
-    const upstream = await fetchUpstream(method, path, request, body, waitMs);
-    const type = upstream.headers.get("content-type") || "";
-    if (upstream.status >= 500 && !type.includes("json")) {
-      const text = await upstream.clone().text();
-      if (!text.trim().startsWith("{") && !text.trim().startsWith("[")) {
-        return transportFailure(kind, upstream.status === 522 || upstream.status === 524, `HTTP ${upstream.status}`);
-      }
-    }
-    return upstream;
+    const parsed = await relay(true);
+    if (parsed.headers.get("x-mentari-proxy") !== "incomplete" || kind === "payment") return parsed;
+    console.log(`[proxy] ulang ${incoming.pathname} jawaban tidak utuh`);
   } catch (error) {
     const timedOut = aborted(error);
     const detail = error instanceof Error ? error.message : "gangguan";
-    console.log(`[proxy] fetch ${timedOut ? "waktu habis" : "gagal"} ${incoming.pathname} ${detail.slice(0, 120)}`);
+    console.log(`[proxy] ${timedOut ? "waktu habis" : "sambungan putus"} ${incoming.pathname} ${detail.slice(0, 120)}`);
     if (timedOut || kind === "payment") return transportFailure(kind, timedOut, detail);
-    try {
-      console.log(`[proxy] soket ${incoming.pathname}`);
-      const raw = await exchange(method, path, request, body, waitMs);
-      return parseHttpResponse(raw, kind);
-    } catch (socketError) {
-      const socketTimedOut = aborted(socketError);
-      const socketDetail = socketError instanceof Error ? socketError.message : detail;
-      console.log(`[proxy] soket ${socketTimedOut ? "waktu habis" : "putus"} ${incoming.pathname} ${socketDetail.slice(0, 120)}`);
-      return transportFailure(kind, socketTimedOut, socketDetail);
-    }
+  }
+  try {
+    return await relay(false);
+  } catch (error) {
+    const timedOut = aborted(error);
+    const detail = error instanceof Error ? error.message : "gangguan";
+    console.log(`[proxy] ulang gagal ${incoming.pathname} ${detail.slice(0, 120)}`);
+    return transportFailure(kind, timedOut, detail);
   }
 }
 

@@ -32,16 +32,21 @@ export function LoginPage({ variant }: { variant: "monitor" | "loket" }) {
 
     if (input && !isEmail(input)) {
       const username = input.toLowerCase();
-      const { data: found, error: lookupErr } = await supabase.rpc("lookup_email_by_username", { p_username: username });
-      const usernameExists = found === true || (Array.isArray(found) && found.length > 0);
-      if (lookupErr || !usernameExists) {
-        setError(lookupErr ? "Gagal memverifikasi pengguna. Coba lagi." : "Username tidak ditemukan.");
-        setLoading(false);
-        return;
-      }
       loginEmail = username === "giganusantara"
         ? "gigamentarinusantara@gmail.com"
         : `${username}@gigamentarinusantara.id`;
+      const lookup = await Promise.race([
+        supabase.rpc("lookup_email_by_username", { p_username: username }),
+        new Promise<{ data: null; error: { message: string } }>((resolve) => {
+          window.setTimeout(() => resolve({ data: null, error: { message: "timeout" } }), 4_000);
+        }),
+      ]);
+      const found = lookup.data === true || (Array.isArray(lookup.data) && lookup.data.length > 0);
+      if (!lookup.error && !found) {
+        setError("Username tidak ditemukan.");
+        setLoading(false);
+        return;
+      }
     }
 
     const res = await signIn(loginEmail, password);
@@ -50,8 +55,9 @@ export function LoginPage({ variant }: { variant: "monitor" | "loket" }) {
       setError(res.error);
       return;
     }
-    const signed = await supabase.auth.getUser();
-    const role = canonicalRole(typeof signed.data.user?.user_metadata?.role === "string" ? signed.data.user.user_metadata.role : null);
+    const { data: sessionData } = await supabase.auth.getSession();
+    const signedRole = sessionData.session?.user?.user_metadata?.role;
+    const role = canonicalRole(typeof signedRole === "string" ? signedRole : null);
     window.location.hash = role === "pending" ? (variant === "loket" ? LOKET_HOME : MONITOR_HOME) : homeForRole(role);
   };
 
