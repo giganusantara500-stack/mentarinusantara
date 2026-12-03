@@ -26,6 +26,24 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+export async function saveOwnAccount(input: { city?: string; password?: string; mfaEnabled?: boolean; mfaStatus?: string }) {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token ?? "";
+  if (!token) return { error: "Sesi tidak valid. Silakan login ulang." };
+  try {
+    const response = await fetch("/api/self", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    const body = await response.json().catch(() => null) as { error?: string } | null;
+    if (!response.ok) return { error: body?.error || "Profil gagal disimpan." };
+    return {};
+  } catch {
+    return { error: "Server belum menjawab. Profil tidak diubah." };
+  }
+}
+
 function metadataText(metadata: User["user_metadata"] | undefined, key: string) {
   const value = metadata?.[key];
   return typeof value === "string" && value.trim() ? value.trim() : null;
@@ -305,7 +323,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const verifyMFAEnroll = useCallback(async (factorId: string, code: string) => {
     const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId, code });
     if (error) return { error: error.message };
-    await supabase.auth.updateUser({ data: { mfa_enabled: true, mfa_status: "active" } });
+    await saveOwnAccount({ mfaEnabled: true, mfaStatus: "active" });
     setMfaState("enrolled");
     return {};
   }, []);

@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { supabase } from "@/lib/supabase";
+import { saveOwnAccount } from "@/lib/auth";
 import { PLATFORM_NAME } from "@/lib/brand";
 import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/Form";
@@ -68,10 +69,10 @@ export function ResetPasswordPage() {
       return;
     }
     setLoading(true);
-    const { error: err } = await supabase.auth.updateUser({ password });
+    const { error: err } = await saveOwnAccount({ password });
     setLoading(false);
     if (err) {
-      setError(err.message);
+      setError(err);
       return;
     }
     setDone(true);

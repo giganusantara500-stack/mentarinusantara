@@ -7,7 +7,7 @@ import { handleReporting } from "./reporting";
 import { handleFeeAudit } from "./feeAudit";
 import { importLegacyLedger } from "./ledgerSync";
 import { handleOpsRequest } from "./ops";
-import { allocateBalance, assignOwnRole, getUserDetail, listAccounts, sessionProfile, updateUserDetails } from "./accountAdmin";
+import { allocateBalance, assignOwnRole, getUserDetail, listAccounts, sessionProfile, updateSelf, updateUserDetails } from "./accountAdmin";
 
 export interface ApiEnv {
   supabaseUrl: string;
@@ -53,7 +53,8 @@ export async function handleApi(input: {
     return { status: 500, body: { error: "Konfigurasi Supabase di hosting belum lengkap." } };
   }
   const hotRead = input.method === "GET" && (input.pathname === "/api/desk-stats" || input.pathname === "/api/me" || input.pathname === "/api/runtext" || input.pathname === "/api/runtime" || input.pathname === "/api/health");
-  if (!hotRead) await importLegacyLedger(env);
+  const selfWrite = input.method === "POST" && input.pathname === "/api/self";
+  if (!hotRead && !selfWrite) await importLegacyLedger(env);
   return routeApi(input);
 }
 
@@ -74,6 +75,7 @@ async function routeApi(input: {
     return handleDigiflazzCallback(method, pathname, body, input.callbackSecret || "", env);
   }
   if (pathname === "/api/me" && method === "GET") return sessionProfile(authorization, env);
+  if (pathname === "/api/self" && method === "POST") return updateSelf(authorization, body, env);
   if (pathname === "/api/assign-role" && method === "POST") return assignOwnRole(authorization, String(body.role ?? ""), env);
   if (pathname === "/api/create-account" && method === "POST") return createNetworkAccount(authorization, body as CreateAccountInput, env);
   if (pathname === "/api/forgot-password" && method === "POST") return requestPasswordReset(String(body.email ?? ""), env);

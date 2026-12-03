@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { supabase } from "@/lib/supabase";
-import { useAuth } from "@/lib/auth";
+import { saveOwnAccount, useAuth } from "@/lib/auth";
 import { useLoketRefresh } from "@/components/layout/LoketShell";
 import { Button } from "@/components/ui/Button";
 import { Field, Input, Select } from "@/components/ui/Form";
@@ -715,7 +715,6 @@ function findBill(bills: GroupBill[], member: Member, peers: Member[]) {
 
 const CHECK_TTL_MS = 3 * 60 * 1000;
 const PAID_TTL_MS = 10 * 60 * 1000;
-const CHECK_QUEUE = 24;
 
 function releaseLoading(bill: GroupBill): GroupBill {
   if (bill.period !== "Memuat") return bill;
@@ -743,7 +742,7 @@ function buildBills(group: Group): GroupBill[] {
   return group.members.map((member) => {
     const existing = findBill(group.bills, member, group.members);
     const name = storedName(existing?.name || member.name || "");
-    if (existing && quoteSettled(existing)) {
+    if (existing && (existing.period === "Memuat" || quoteSettled(existing))) {
       return { ...existing, name, product: member.product || existing.product };
     }
     return { number: member.number, name, product: member.product || "", period: "Belum dicek", total: 0, status: "LAINNYA" as const, note: "" };
@@ -908,10 +907,6 @@ export function LoketKolektifPage() {
     setSessionOmit([]);
     setNotice("");
   };
-
-  const mirrorAccount = (rows: Group[]) => supabase.auth.updateUser({
-    data: { collectives: rows.map((row) => ({ ...row, ownerId: userId })) },
-  }).then(() => undefined, () => undefined);
 
   const load = async () => {
     const revAtStart = revision.current;
@@ -1124,7 +1119,7 @@ export function LoketKolektifPage() {
           const hit = answers.get(memberKey(member));
           if (hit) return hit;
           const previous = findBill(current.bills, member, current.members);
-          return previous && quoteSettled(previous) ? previous : { number: member.number, name: storedName(member.name), product: member.product || "", period: "Belum dicek", total: 0, status: "LAINNYA" as const, note: "" };
+          return previous && (previous.period === "Memuat" || quoteSettled(previous)) ? previous : { number: member.number, name: storedName(member.name), product: member.product || "", period: "Belum dicek", total: 0, status: "LAINNYA" as const, note: "" };
         });
         const members = current.members.map((member) => {
           const bill = billsNext.find((item) => memberKey(item) === memberKey(member));
@@ -1136,7 +1131,9 @@ export function LoketKolektifPage() {
         const missing = answered.filter((item) => billKind(item) === "unavailable").length;
         const review = answered.filter((item) => billKind(item) === "failed").length;
         tell(`${readable} tagihan terbaca, ${settledCount} sudah lunas, ${missing} belum tersedia, ${review} perlu diperiksa.`, review > 0 && readable === 0 && settledCount === 0 ? "error" : "ok");
-        commitLocal(groupsRef.current.map((group) => group.id === groupId ? { ...group, members, bills: billsNext } : group));
+        const nextRows = groupsRef.current.map((group) => group.id === groupId ? { ...group, members, bills: billsNext } : group);
+        const pendingLeft = billsNext.some((bill) => bill.period === "Memuat");
+        commitLocal(nextRows, undefined, undefined, pendingLeft);
       } finally {
         slice.forEach((row) => inquiryFlight.current.delete(`${groupId}:${memberKey(row)}`));
         inquiryBusy.current = false;
@@ -1152,7 +1149,7 @@ export function LoketKolektifPage() {
   const publish = async (rows: Group[], rev: number) => {
     const keepLocal = async () => {
       if (revision.current !== rev) return;
-      await mirrorAccount(groupsRef.current);
+      writeCollectiveCache(userId, groupsRef.current, true);
     };
     try {
       const listed = await readApi(await apiFetch("/api/kolektif", { headers: await authHeader() }));
@@ -1204,13 +1201,12 @@ export function LoketKolektifPage() {
       }
       removedIds.current = [];
       writeCollectiveCache(userId, latest, false);
-      await mirrorAccount(latest);
     } catch {
       await keepLocal();
     }
   };
 
-  const commitLocal = (rows: Group[], message?: string, nextActive?: string) => {
+  const commitLocal = (rows: Group[], message?: string, nextActive?: string, quiet = false) => {
     revision.current += 1;
     const rev = revision.current;
     const ready = rows.map((row) => withBills(row));
@@ -1219,7 +1215,7 @@ export function LoketKolektifPage() {
     if (nextActive !== undefined) setActiveId(nextActive);
     writeCollectiveCache(userId, ready, true);
     if (message) tell(message, "ok");
-    void publish(ready, rev);
+    if (!quiet) void publish(ready, rev);
   };
 
   const storeMembers = (incoming: Member[], seedName: string) => {
@@ -1480,7 +1476,7 @@ export function LoketKolektifPage() {
       tell("Tidak ada tagihan gagal untuk dicek ulang. Tagihan yang sudah terbaca tidak diubah.");
       return;
     }
-    commitLocal(next, message, active.id);
+    commitLocal(next, message, active.id, true);
   };
 
   const openCollector = (id: string) => {
@@ -1494,7 +1490,7 @@ export function LoketKolektifPage() {
           const at = bill.checkedAt || 0;
           const paid = bill.status === "LUNAS";
           const fresh = at > 0 && now - at < (paid ? PAID_TTL_MS : CHECK_TTL_MS) && bill.period !== "Belum dicek";
-          if (fresh || marked >= CHECK_QUEUE) return bill;
+          if (fresh) return bill;
           marked += 1;
           return { ...bill, period: "Memuat" };
         }),
@@ -1507,7 +1503,7 @@ export function LoketKolektifPage() {
       return;
     }
     const label = groupsRef.current.find((group) => group.id === id)?.collector || "kolektor";
-    commitLocal(next, marked > 0 ? `Mengecek ${label} bertahap, dua ID sekaligus.` : `${label} dipilih.`, id);
+    commitLocal(next, marked > 0 ? `Mengecek ${marked} ID pada ${label}, dua sekaligus, sampai selesai.` : `${label} dipilih.`, id, marked > 0);
   };
 
   const recheckBills = () => {
@@ -2290,8 +2286,8 @@ export function LoketSettingPage() {
     const email = `${profile.username}@gigamentarinusantara.id`;
     const signed = await supabase.auth.signInWithPassword({ email, password: oldPassword });
     if (signed.error) { setError("Password lama tidak sesuai."); return; }
-    const updated = await supabase.auth.updateUser({ password: nextPassword });
-    if (updated.error) { setError(updated.error.message); return; }
+    const updated = await saveOwnAccount({ password: nextPassword });
+    if (updated.error) { setError(updated.error); return; }
     setError("");
     setMessage("Password berhasil diubah.");
     setOldPassword("");

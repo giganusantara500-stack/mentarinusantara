@@ -492,6 +492,55 @@ export async function sessionProfile(authorization: string, env: Env) {
   return result;
 }
 
+export async function updateSelf(authorization: string, input: Record<string, unknown>, env: Env) {
+  const token = authorization.replace(/^Bearer\s+/i, "").trim();
+  if (!token) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
+  const session = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
+    headers: { apikey: env.anonKey, Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(4_000),
+  });
+  const user = await readJson(session);
+  if (!session.ok || !user?.id) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
+  const password = typeof input.password === "string" ? input.password : "";
+  const city = typeof input.city === "string" ? input.city.trim().slice(0, 80) : undefined;
+  const mfaEnabled = typeof input.mfaEnabled === "boolean" ? input.mfaEnabled : undefined;
+  const mfaStatus = typeof input.mfaStatus === "string" ? input.mfaStatus.trim().slice(0, 32) : undefined;
+  if (!password && city === undefined && mfaEnabled === undefined && mfaStatus === undefined) {
+    return { status: 400, body: { error: "Tidak ada perubahan profil." } };
+  }
+  if (password && (password.length < 6 || password.length > 72)) {
+    return { status: 400, body: { error: "Password minimal 6 karakter." } };
+  }
+  const headers = serviceHeaders(env);
+  const current = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${user.id}`, { headers, signal: AbortSignal.timeout(4_000) });
+  const row = await readJson(current);
+  if (!current.ok || !row?.id) return { status: 502, body: { error: "Profil belum terbaca. Tidak ada yang diubah." } };
+  const metadata = { ...((row.user_metadata ?? {}) as Record<string, unknown>) };
+  if (city !== undefined) metadata.city = city;
+  if (mfaEnabled !== undefined) metadata.mfa_enabled = mfaEnabled;
+  if (mfaStatus !== undefined) metadata.mfa_status = mfaStatus;
+  const payload: Record<string, unknown> = {};
+  if (city !== undefined || mfaEnabled !== undefined || mfaStatus !== undefined) payload.user_metadata = metadata;
+  if (password) payload.password = password;
+  const saved = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${user.id}`, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!saved.ok) return { status: 502, body: { error: "Perubahan profil belum tersimpan. Coba lagi." } };
+  if (city !== undefined) {
+    await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${user.id}`, {
+      method: "PATCH",
+      headers: { ...headers, Prefer: "return=minimal" },
+      body: JSON.stringify({ city }),
+      signal: AbortSignal.timeout(4_000),
+    }).catch(() => undefined);
+  }
+  sessionCache.delete(token);
+  return { status: 200, body: { ok: true } };
+}
+
 export async function assignOwnRole(_authorization: string, _requested: string, _env: Env) {
   return { status: 403, body: { error: "Peran akun ditentukan oleh atasan, bukan dipilih sendiri saat login." } };
 }

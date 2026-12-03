@@ -304,7 +304,13 @@ async function exchange(method: string, path: string, request: Request, body: Ui
     await socket.opened;
     const writer = socket.writable.getWriter();
     await writer.write(encodeRequest(method, path, request, body));
-    writer.releaseLock();
+    // write() hanya mengantre. Tanpa close(), permintaan kecil (GET /api/me) tidak pernah
+    // sampai ke VPS, lalu seluruh endpoint 504. allowHalfOpen menjaga sisi baca tetap hidup.
+    try {
+      await writer.close();
+    } catch {
+      try { writer.releaseLock(); } catch { /* penulis sudah lepas */ }
+    }
     return await Promise.race([
       pending,
       new Promise<Uint8Array>((_resolve, reject) => {
@@ -359,10 +365,24 @@ async function proxyApi(request: Request): Promise<Response> {
   return transportFailure(kind, false, detail);
 }
 
+const corsHeaders: Record<string, string> = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-headers": "authorization, content-type, x-callback-secret, apikey, x-client-info",
+  "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
+  "access-control-max-age": "86400",
+};
+
+function withCors(response: Response) {
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(corsHeaders)) headers.set(key, value);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
-    if (isApiPath(pathname)) return proxyApi(request);
-    return env.ASSETS.fetch(request);
+    if (!isApiPath(pathname)) return env.ASSETS.fetch(request);
+    if (request.method.toUpperCase() === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
+    return withCors(await proxyApi(request));
   },
 };

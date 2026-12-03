@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import { dbRoleToAppRole, mfaIssuer, useAuth } from "@/lib/auth";
-import { supabase } from "@/lib/supabase";
+import { dbRoleToAppRole, mfaIssuer, saveOwnAccount, useAuth } from "@/lib/auth";
 import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/Form";
 import { Modal } from "@/components/ui/Modal";
@@ -89,10 +88,10 @@ export function SecurityPage() {
     if (newPwd.length < 6) { setPwdError("Password minimal 6 karakter."); return; }
     if (newPwd !== confirmPwd) { setPwdError("Konfirmasi password tidak cocok."); return; }
     setPwdLoading(true);
-    const { error } = await supabase.auth.updateUser({ password: newPwd });
+    const { error } = await saveOwnAccount({ password: newPwd });
     setPwdLoading(false);
     if (error) {
-      setPwdError(error.message);
+      setPwdError(error);
     } else {
       setPwdSuccess(true);
       setNewPwd(""); setConfirmPwd("");

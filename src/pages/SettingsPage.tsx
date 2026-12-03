@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { supabase } from "@/lib/supabase";
-import { useAuth } from "@/lib/auth";
+import { saveOwnAccount, useAuth } from "@/lib/auth";
 import { useMyWallet, roleToUi } from "@/lib/hooks";
 import { PageContainer } from "@/components/PageContainer";
 import { PageHeader } from "@/components/ui/Common";
@@ -29,10 +29,10 @@ export function SettingsPage() {
   const save = async () => {
     setBusy(true);
     setError("");
-    const updated = await supabase.auth.updateUser({ data: { city: city.trim() } });
+    const updated = await saveOwnAccount({ city: city.trim() });
     if (updated.error) {
       setBusy(false);
-      setError(updated.error.message);
+      setError(updated.error);
       return;
     }
     if (name.trim() && name.trim() !== profile.full_name) {
