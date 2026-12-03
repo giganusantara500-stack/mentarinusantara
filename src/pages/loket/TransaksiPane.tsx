@@ -655,23 +655,25 @@ export function LoketTransaksiPage() {
     try {
       const response = await postJson("/api/biller/sync", {}, 100_000);
       const body = await response.json().catch(() => ({})) as { error?: string; sales?: Sale[] };
-      if (!response.ok) {
-        if (announce) setError(body.error || "Status belum tersinkron.");
+      const incoming = Array.isArray(body.sales) ? body.sales : [];
+      if (incoming.length > 0) {
+        const before = new Map(salesRef.current.map((sale) => [sale.id, sale.status]));
+        const next = [
+          ...incoming,
+          ...salesRef.current.filter((sale) => sale.status === "simulated" && !incoming.some((row) => row.id === sale.id)),
+        ];
+        salesRef.current = next;
+        setSales(next);
+        const fresh = next.filter((sale) => (sale.status === "success" || sale.status === "simulated") && (before.get(sale.id) === "pending" || before.get(sale.id) === "failed"));
+        if (fresh.length > 0 && !printPaid(fresh)) setError("Struk belum terbuka. Gunakan Cetak Ulang.");
+        else if (!response.ok) setError(body.error || "Sinkron gagal. Saldo loket tidak berubah.");
+        else if (announce && fresh.length === 0) setError("Tidak ada status yang berubah. Saldo loket tidak dipotong.");
+        else if (announce) setError("");
+        setPendingRef(next.find((sale) => sale.status === "pending" && sale.clientRef)?.clientRef || "");
+        if (announce || fresh.length > 0) requestRefresh();
         return;
       }
-      const incoming = Array.isArray(body.sales) ? body.sales : [];
-      const before = new Map(salesRef.current.map((sale) => [sale.id, sale.status]));
-      const next = [
-        ...incoming,
-        ...salesRef.current.filter((sale) => sale.status === "simulated" && !incoming.some((row) => row.id === sale.id)),
-      ];
-      salesRef.current = next;
-      setSales(next);
-      const fresh = next.filter((sale) => (sale.status === "success" || sale.status === "simulated") && (before.get(sale.id) === "pending" || before.get(sale.id) === "failed"));
-      if (fresh.length > 0 && !printPaid(fresh)) setError("Struk belum terbuka. Gunakan Cetak Ulang.");
-      else if (announce && fresh.length === 0) setError("");
-      setPendingRef(next.find((sale) => sale.status === "pending" && sale.clientRef)?.clientRef || "");
-      if (announce || fresh.length > 0) requestRefresh();
+      if (!response.ok || announce) setError(body.error || "Status belum tersinkron. Saldo loket tidak berubah.");
     } catch {
       if (announce) setError("Sinkronisasi status belum mendapat jawaban. Coba lagi.");
     } finally {

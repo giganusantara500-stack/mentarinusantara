@@ -229,7 +229,7 @@ export async function handleFeeAudit(method: string, pathname: string, search: s
   if (!env.supabaseUrl || !env.serviceRoleKey) return { status: 500, body: { error: "Konfigurasi database belum lengkap." } };
   if (pathname === "/api/fee-audit/sync" && method === "POST") {
     const checked = await syncOpenNetworkSales(env, true);
-    return { status: 200, body: { checked } };
+    return { status: 200, body: { checked: checked.changed } };
   }
   if (pathname === "/api/fee-report" && method === "GET") return feeReport(env);
   if (pathname !== "/api/fee-audit" || method !== "GET") return null;

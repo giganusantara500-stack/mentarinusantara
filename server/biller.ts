@@ -798,17 +798,18 @@ export async function handleBillerRequest(method: string, pathname: string, body
     return applyDigiflazzStatus(env, row);
   }
   if (pathname === "/api/biller/sync" && method === "POST") {
-    const changed = await syncPendingSales(env, actorId, true);
+    const synced = await syncPendingSales(env, actorId, true);
     const [listed, balance] = await Promise.all([
       readNetworkSales(env, actorId),
       walletBalance(env, actorId),
     ]);
     const rows = listed.sales;
     if (!rows) {
-      return { status: 503, body: { error: "Transaksi belum terbaca. Daftar di layar tidak dikosongkan dan saldo tidak diubah menjadi Rp0.", salesUnavailable: true, ...balancePayload(balance), checked: changed } };
+      return { status: 503, body: { error: synced.error || "Transaksi belum terbaca. Daftar di layar tidak dikosongkan dan saldo tidak diubah menjadi Rp0.", salesUnavailable: true, ...balancePayload(balance), checked: synced.changed } };
     }
     const sales = (await attachSaleReceipts(env, rows).catch(() => rows)).map(omitFeeBreakdown);
-    return { status: 200, body: { sales, ...balancePayload(balance), checked: changed } };
+    if (synced.error) return { status: 409, body: { error: synced.error, sales, ...balancePayload(balance), checked: synced.changed } };
+    return { status: 200, body: { sales, ...balancePayload(balance), checked: synced.changed } };
   }
   return null;
 }
@@ -1098,12 +1099,17 @@ async function confirmRecorded(env: LedgerEnv, actorId: string, sale: Parameters
       if (settled.sale) settled = { ...settled, sale: { ...settled.sale, status: "success" }, error: undefined };
     }
   }
-  if (outcome === "success" && recorded === "failed" && id && !(await debitExists(env, sale.clientRef)) && await reopenFailedSale(env, id)) {
+  if (outcome === "success" && recorded === "failed" && id && !(await debitExists(env, sale.clientRef))) {
+    await reopenFailedSale(env, id);
     const again = await recordLoketSale(env, actorId, payload);
     if (again.sale?.status) {
       settled = again;
       recorded = again.sale.status;
     }
+    if (again.error) settled = { ...again, sale: again.sale || settled.sale };
+  }
+  if (outcome === "success" && recorded !== "success" && !settled.error) {
+    settled = { ...settled, error: `Pembukuan masih ${recorded || "tertahan"}. Saldo loket tidak berubah.` };
   }
   return { settled, recorded };
 }
@@ -1190,8 +1196,7 @@ async function settleDigiflazzQuote(env: LedgerEnv, row: StoredDigiSale, quote: 
   const balance = Number.isFinite(Number(settled.balance)) ? Number(settled.balance) : balanceNow;
   console.log(`[bayar] sinkron ${outcome} ref···${tail}${sn ? " sn=ada" : ""}`);
   if (outcome === "success" && recorded !== "success") {
-    const balanceBlocked = /saldo/i.test(settled.error || "");
-    return { status: 409, body: { error: balanceBlocked ? settled.error : "DigiFlazz sudah Sukses, tetapi saldo loket belum terpotong. Tekan Sinkronkan.", statusText: recorded || row.status, balance, sale } };
+    return { status: 409, body: { error: settled.error || "DigiFlazz sudah Sukses, tetapi saldo loket belum terpotong.", statusText: recorded || row.status, balance, sale } };
   }
   if (settled.error) return { status: settled.status || 409, body: { error: settled.error, statusText: recorded || (row.status === "pending" ? "pending" : outcome), balance, sale } };
   return { status: 200, body: { sale, balance, statusText: recorded || outcome, message: ready.message } };
@@ -1285,7 +1290,7 @@ async function applyDigiflazzStatus(env: LedgerEnv, row: StoredDigiSale) {
   return settleDigiflazzQuote(env, enriched, quote);
 }
 
-const syncJobs = new Map<string, Promise<number>>();
+const syncJobs = new Map<string, Promise<{ changed: number; error: string }>>();
 const syncAt = new Map<string, number>();
 
 async function listOpenDigiSales(env: LedgerEnv, actorId: string, status: "pending" | "failed", limit: number) {
@@ -1323,17 +1328,20 @@ async function runSync(env: LedgerEnv, actorId: string, limit: number) {
     return true;
   });
   let changed = 0;
+  let error = "";
   for (const row of rows) {
     try {
       const applied = await applyDigiflazzStatus(env, row);
       const statusText = String(applied.body.statusText || "");
       if (statusText === "success" || statusText === "failed" || statusText === "refunded") changed += 1;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "gagal";
+      else if (applied.body.error) error = error || String(applied.body.error);
+    } catch (errorValue) {
+      const message = errorValue instanceof Error ? errorValue.message : "gagal";
+      error = error || message;
       console.log(`[bayar] sinkron tertunda ${message.replace(/\s+/g, " ").slice(0, 120)}`);
     }
   }
-  return changed;
+  return { changed, error };
 }
 
 const MAX_SYNC_JOBS = 32;
@@ -1341,7 +1349,7 @@ const MAX_SYNC_JOBS = 32;
 export function syncPendingSales(env: LedgerEnv, actorId: string, force = false) {
   const current = syncJobs.get(actorId);
   if (current) return current;
-  if (!force && (Date.now() - (syncAt.get(actorId) || 0) < 60_000 || syncJobs.size >= MAX_SYNC_JOBS)) return Promise.resolve(0);
+  if (!force && (Date.now() - (syncAt.get(actorId) || 0) < 60_000 || syncJobs.size >= MAX_SYNC_JOBS)) return Promise.resolve({ changed: 0, error: "" });
   const job = runSync(env, actorId, force ? 20 : 8).finally(() => {
     syncJobs.delete(actorId);
     syncAt.set(actorId, Date.now());
@@ -1362,7 +1370,7 @@ export function syncOpenNetworkSales(env: LedgerEnv, force = false) {
   const key = "__network__";
   const current = syncJobs.get(key);
   if (current) return current;
-  if (!force && Date.now() - (syncAt.get(key) || 0) < 30_000) return Promise.resolve(0);
+  if (!force && Date.now() - (syncAt.get(key) || 0) < 30_000) return Promise.resolve({ changed: 0, error: "" });
   const job = runSync(env, "", 8).finally(() => {
     syncJobs.delete(key);
     syncAt.set(key, Date.now());

@@ -175,8 +175,8 @@ function loketWalletBlocked(error: string) {
 
 function waitingBill(row: GroupBill) {
   if (row.status === "LUNAS" || alreadyPaid(row.note || "")) return false;
-  if ((row.tagihan || 0) >= 1000 || (row.total || 0) >= 1000) return false;
   if (row.period === "Memuat") return true;
+  if ((row.tagihan || 0) >= 1000 || (row.total || 0) >= 1000) return false;
   return transportInquiry(row.note || "") || /limitasi transaksi|membatasi cek transaksi|coba\s+\d+\s*menit/i.test(row.note || "");
 }
 
@@ -934,6 +934,7 @@ export function LoketKolektifPage() {
     if (revision.current !== revAtStart) return;
     const cached = readCollectiveCache(userId);
     if (cached?.dirty) {
+      if (groupsRef.current.some((group) => group.bills.some((bill) => bill.period === "Memuat"))) return;
       applyGroups(cached.rows);
       return;
     }
@@ -997,6 +998,7 @@ export function LoketKolektifPage() {
     const shown = bill
       ? { ...bill, name: storedName(member.name) || storedName(bill.name), product: member.product || bill.product }
       : { number: member.number, name: storedName(member.name), product: member.product || "", period: "Belum dicek", total: 0, status: "LAINNYA" as const, note: "" };
+    if (shown.period === "Memuat") return shown;
     if (!quoteSettled(shown)) return { ...shown, period: "Belum dicek", total: 0, status: "LAINNYA" as const, providerRef: "", note: shown.note || "" };
     return shown;
   });
@@ -1031,7 +1033,10 @@ export function LoketKolektifPage() {
     const groupId = active.id;
     const groupCategory = active.category;
     const slice = bills.filter((row) => waitingBill(row) && !inquiryFlight.current.has(`${groupId}:${memberKey(row)}`)).slice(0, 2);
-    if (slice.length === 0) return;
+    if (slice.length === 0) {
+      const timer = window.setTimeout(() => setInquiryTick((value) => value + 1), 1500);
+      return () => window.clearTimeout(timer);
+    }
     inquiryBusy.current = true;
     slice.forEach((row) => inquiryFlight.current.add(`${groupId}:${memberKey(row)}`));
     const waiting = pendingKey.split("|").filter(Boolean).length;
@@ -1169,6 +1174,15 @@ export function LoketKolektifPage() {
       }
     })();
   }, [active?.id, pendingKey, inquiryTick]);
+  const queueLeft = useRef("");
+  queueLeft.current = pendingKey;
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (Date.now() < inquiryPauseUntil.current || inquiryBusy.current || !queueLeft.current) return;
+      setInquiryTick((value) => value + 1);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [active?.id]);
   const nextBatch = payable.slice(0, 10);
   const nextBatchTotal = nextBatch.reduce((sum, row) => sum + row.total, 0);
   const remainder = payable.slice(10);
