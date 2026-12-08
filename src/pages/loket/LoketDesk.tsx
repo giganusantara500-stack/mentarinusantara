@@ -2330,8 +2330,8 @@ export function LoketTransferPage() {
 
 function statusLabel(status: string) {
   const key = status.toLowerCase();
-  if (key === "success") return "Success";
-  if (key === "pending") return "Pending";
+  if (key === "success") return "Sukses";
+  if (key === "pending") return "Pending/OS";
   if (key === "simulated" || key === "simulasi") return "Simulasi";
   if (key === "refunded" || key === "refund") return "Refund";
   if (key === "gagal" || key === "failed" || key === "cancelled") return "Gagal";
@@ -2387,6 +2387,7 @@ export function LoketStatusPage() {
     if (!reconciled.current) {
       reconciled.current = true;
       await fetch("/api/biller/sync", { method: "POST", headers: await authHeader(), body: "{}" }).catch(() => undefined);
+      requestRefresh();
     }
     const response = await fetch("/api/loket-sales", { headers: await authHeader() });
     const body = response.ok ? await response.json() : { sales: [], simulations: [] };
@@ -2425,6 +2426,7 @@ export function LoketStatusPage() {
     if (appliedStatus === "success" && !isProductionSuccess(sale.status)) return false;
     if (appliedStatus === "pending" && sale.status !== "pending") return false;
     if (appliedStatus === "gagal" && !/fail|gagal|cancel/i.test(sale.status)) return false;
+    if (appliedStatus === "refund" && !/refund/i.test(sale.status)) return false;
     const needle = appliedQuery.trim().toLowerCase();
     if (needle && !`${sale.customerNumber} ${sale.customerName}`.toLowerCase().includes(needle)) return false;
     return true;
@@ -2488,6 +2490,7 @@ export function LoketStatusPage() {
               <option value="success">Sukses</option>
               <option value="pending">Pending</option>
               <option value="gagal">Gagal</option>
+              <option value="refund">Refund</option>
               <option value="semua">Semua</option>
             </Select>
           </Field>
@@ -2535,8 +2538,8 @@ export function LoketStatusPage() {
                   ) : (
                     <>
                       <td className="px-3 py-2">{sale.customerName}</td>
-                      <td className="px-3 py-2 font-semibold">{formatRupiah(sale.amount)}</td>
-                      <td className="px-3 py-2">{statusLabel(sale.status)}{isPrepaidSale(sale) ? " · Prepaid" : " · Postpaid"}</td>
+                      <td className="px-3 py-2 font-semibold">{formatRupiah(sale.amount)}{Number(sale.adminFee) > 0 ? <div className="text-[11px] font-normal text-slate-500">Admin {formatRupiah(Number(sale.adminFee))}</div> : null}</td>
+                      <td className="px-3 py-2">{statusLabel(sale.status)}{isPrepaidSale(sale) && sale.sn ? <div className="font-mono text-[11px] text-slate-500">SN ····{sale.sn.replace(/\D/g, "").slice(-4)}</div> : null}</td>
                     </>
                   )}
                   <td className="px-3 py-2">{formatWaktu(sale.createdAt)}</td>

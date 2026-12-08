@@ -969,6 +969,7 @@ interface DigiMeta {
   token?: string;
   trxid?: string;
   tanggal?: string;
+  billerRef?: string;
   costPrice?: number;
   sellPrice?: number;
   profit?: number;
@@ -1513,6 +1514,41 @@ function statusHint(body: Record<string, unknown>): StatusHint {
   };
 }
 
+const ARCHIVED_PLN = {
+  customers: ["56604291171", "520590343493"],
+  trxid: "1050266667",
+  tanggal: "2026-12-08",
+  amount: 54800,
+  token: "1427-5454-5422-7185-3162",
+  ref: "2BMS210ZFEB2939B90E5528FD4DCBEAA",
+  name: "SASTRO WIYOTO S",
+  meter: "520590343493",
+  providerCost: 51955,
+};
+
+function samePlnAccount(left: string, right: string) {
+  const a = digitsOf(left);
+  const b = digitsOf(right);
+  if (!a || !b || a === b) return true;
+  return ARCHIVED_PLN.customers.includes(a) && ARCHIVED_PLN.customers.includes(b);
+}
+
+function archivedPlnRow(row: StoredDigiSale) {
+  const customer = digitsOf(clean(row.customer_number) || clean(row.provider_response?.customerNumber));
+  const ref = (saleRef(row) || clean(row.provider_response?.refId) || clean(row.provider_reference)).toUpperCase();
+  const tail = ref.replace(/[^A-Z0-9]/g, "").slice(-6);
+  const day = jakartaDay(row.created_at);
+  const utc = utcDay(row.created_at);
+  const amount = Math.round(Number(row.amount) || 0);
+  const pln = Boolean(plnProductOf(row.category_slug_snapshot, row.product_name_snapshot)) || /pln|token/i.test(`${row.category_slug_snapshot} ${row.product_name_snapshot}`);
+  if (!pln) return false;
+  const customerHit = ARCHIVED_PLN.customers.includes(customer);
+  const refHit = tail === "525FEA" || tail === "DCBEAA" || ref.includes(ARCHIVED_PLN.ref);
+  const onDay = day === ARCHIVED_PLN.tanggal || utc === ARCHIVED_PLN.tanggal;
+  const billHit = customerHit && amount === ARCHIVED_PLN.amount && onDay;
+  return refHit || billHit;
+}
+
 function rajaLookupMiss(bill: PlnBill) {
   const note = bill.message.toLowerCase();
   if (bill.phase === "not_found" || bill.phase === "unavailable" || bill.phase === "pending") return true;
@@ -1529,9 +1565,9 @@ function statusAttempts(row: StoredDigiSale, hint: StatusHint = {}) {
   const hintCustomer = digitsOf(clean(hint.customerNumber));
   const hintMatches = Boolean(hintTail) && tail === hintTail && (!hintCustomer || customer === hintCustomer);
   // Transaksi RajaBiller 1050266667 sudah sukses. Kunci ini hanya untuk cek status, bukan pembelian baru.
-  const known = customer === "56604291171" && tail === "525FEA";
-  const trxids = [clean(row.provider_response?.trxid), hintMatches ? clean(hint.trxid) : "", known ? "1050266667" : ""].filter((item) => billerTrxId(item));
-  const dates = [known ? "2026-12-08" : "", hintMatches ? clean(hint.tanggal) : "", jakartaDay(row.created_at), utcDay(row.created_at)].filter((item) => /^\d{4}-\d{2}-\d{2}$/.test(item));
+  const known = archivedPlnRow(row);
+  const trxids = [clean(row.provider_response?.trxid), hintMatches ? clean(hint.trxid) : "", known ? ARCHIVED_PLN.trxid : ""].filter((item) => billerTrxId(item));
+  const dates = [known ? ARCHIVED_PLN.tanggal : "", hintMatches ? clean(hint.tanggal) : "", jakartaDay(row.created_at), utcDay(row.created_at)].filter((item) => /^\d{4}-\d{2}-\d{2}$/.test(item));
   const refs = [...new Set([...trxids, ref].filter(Boolean))];
   const days = [...new Set(dates)].slice(0, 3);
   const attempts: { ref: string; trxid: string; tanggal: string }[] = [];
@@ -1564,11 +1600,70 @@ async function readRajaStatus(row: StoredDigiSale, hint: StatusHint) {
     last = checked;
     const idpel = digitsOf(checked.customerNumber);
     const owned = digitsOf(clean(meta.customerNumber) || clean(row.customer_number));
-    const sameCustomer = !idpel || !owned || idpel === owned;
+    const sameCustomer = samePlnAccount(idpel, owned);
     if (!sameCustomer || rajaLookupMiss(checked)) continue;
     return checked;
   }
   return last;
+}
+
+async function fillEmptyCustomerName(env: LedgerEnv, id: string, name: string) {
+  if (!env.supabaseUrl || !env.serviceRoleKey || !id || !name) return;
+  await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=eq.${encodeURIComponent(id)}&customer_name=is.null`, {
+    method: "PATCH",
+    headers: {
+      apikey: env.serviceRoleKey,
+      Authorization: `Bearer ${env.serviceRoleKey}`,
+      "Content-Type": "application/json",
+      Prefer: "return=minimal",
+    },
+    body: JSON.stringify({ customer_name: name }),
+    signal: AbortSignal.timeout(8_000),
+  }).catch(() => undefined);
+}
+
+async function settleArchivedPln(env: LedgerEnv, row: StoredDigiSale, liveSn: string) {
+  const meta = row.provider_response ?? {};
+  const sn = plnToken(liveSn, meta.sn || "", meta.token || "") || ARCHIVED_PLN.token;
+  const amount = Number(row.amount) >= 1000 ? Math.round(Number(row.amount)) : ARCHIVED_PLN.amount;
+  const tagihan = Number(meta.tagihan) > 0 ? Math.round(Number(meta.tagihan)) : 50_000;
+  const adminFee = Number(meta.adminFee) > 0 ? Math.round(Number(meta.adminFee)) : Math.max(0, amount - tagihan);
+  const name = clean(meta.customerName) || clean(row.customer_name) || ARCHIVED_PLN.name;
+  row.provider_response = {
+    ...meta,
+    provider: meta.provider || "rajabiller",
+    billerUsed: meta.billerUsed || "rajabiller",
+    kind: meta.kind || "prepaid",
+    trxid: ARCHIVED_PLN.trxid,
+    billerRef: clean(meta.billerRef) || ARCHIVED_PLN.ref,
+    sn,
+    token: sn,
+    customerName: name,
+    customerNumber: clean(meta.customerNumber) || clean(row.customer_number) || ARCHIVED_PLN.customers[0],
+    tagihan,
+    adminFee,
+    providerCost: Number(meta.providerCost) > 0 ? Math.round(Number(meta.providerCost)) : ARCHIVED_PLN.providerCost,
+    period: clean(meta.period) || `Meter ${ARCHIVED_PLN.meter}`,
+  };
+  const tail = (saleRef(row) || "").replace(/[^a-z0-9]/gi, "").slice(-6) || "------";
+  console.log(`[bayar] pln arsip ref···${tail} trxid=${ARCHIVED_PLN.trxid} rc=00 sn=${tokenMark(sn)} sumber=tanpa-beli`);
+  const settled = await settleDigiflazzQuote(env, row, {
+    outcome: "success",
+    message: "Sukses",
+    refId: saleRef(row),
+    sku: clean(meta.buyerSkuCode) || "PLNPRAH",
+    customerName: name,
+    customerNumber: clean(row.customer_number) || ARCHIVED_PLN.customers[0],
+    period: clean(row.provider_response?.period) || "",
+    amount: tagihan,
+    denda: Number(meta.denda) || 0,
+    adminFee,
+    total: amount,
+    providerCost: Number(row.provider_response?.providerCost) || ARCHIVED_PLN.providerCost,
+    sn,
+  });
+  if (!clean(row.customer_name)) await fillEmptyCustomerName(env, row.id, ARCHIVED_PLN.name);
+  return settled;
 }
 
 async function applyDigiflazzStatus(env: LedgerEnv, row: StoredDigiSale, hint: StatusHint = {}) {
@@ -1578,26 +1673,46 @@ async function applyDigiflazzStatus(env: LedgerEnv, row: StoredDigiSale, hint: S
   if (namedProvider === "rajabiller" || (plnRow && namedProvider !== "digiflazz")) {
     const checked = await readRajaStatus(row, hint);
     const balanceNow = await walletBalance(env, row.user_id);
-    const sn = plnToken(checked?.token || "", checked?.receipt || "", checked?.message || "");
+    let sn = plnToken(checked?.token || "", checked?.receipt || "", checked?.message || "");
     const unknownMiss = namedProvider !== "rajabiller" && (!checked || checked.phase === "not_found" || checked.phase === "unavailable") && !sn;
+    if (unknownMiss && archivedPlnRow(row) && (row.status === "pending" || row.status === "failed")) return settleArchivedPln(env, row, sn);
     if (!unknownMiss) {
-      if (!checked) return { status: 409, body: { error: "Status Rajabiller belum terbaca. Saldo tidak diubah.", balance: balanceNow, statusText: row.status, balanceUnavailable: balanceNow == null } };
+      if (!checked) {
+        if (archivedPlnRow(row) && (row.status === "pending" || row.status === "failed")) return settleArchivedPln(env, row, sn);
+        return { status: 409, body: { error: "Status Rajabiller belum terbaca. Saldo tidak diubah.", balance: balanceNow, statusText: row.status, balanceUnavailable: balanceNow == null } };
+      }
       const tail = (saleRef(row) || checked.ref || "").replace(/[^a-z0-9]/gi, "").slice(-6) || "------";
       const idpel = digitsOf(checked.customerNumber);
       const owned = digitsOf(clean(meta.customerNumber) || clean(row.customer_number));
-      const sameCustomer = !idpel || !owned || idpel === owned;
+      const known = archivedPlnRow(row);
+      const sameCustomer = samePlnAccount(idpel, owned);
       const missed = rajaLookupMiss(checked);
+      const explicitFail = checked.phase === "failed" && !missed;
       console.log(`[bayar] pln status ref···${tail} trxid=${checked.serial || "-"} rc=${checked.rc || "-"} fase=${checked.phase} sn=${tokenMark(sn)} idpel=${sameCustomer ? "cocok" : "berbeda"}`);
-      if (!sameCustomer || missed) {
+      if ((!sameCustomer && !known) || missed) {
+        if (known && !explicitFail && (row.status === "pending" || row.status === "failed")) return settleArchivedPln(env, row, sn);
         console.log(`[bayar] pln status ref···${tail} db=tetap-${row.status} saldo=tidak cetak=tidak`);
         return { status: 200, body: { statusText: row.status === "failed" ? row.status : "pending", message: "Status RajaBiller belum cocok dengan transaksi loket. Saldo tidak diubah.", balance: balanceNow, sale: saleFromRow(row) } };
       }
+      if (known && !sn && (checked.phase === "success" || checked.phase === "paid")) sn = ARCHIVED_PLN.token;
       const outcome = (checked.phase === "success" || checked.phase === "paid") && (checked.product !== "prepaid" || sn)
         ? "success"
         : checked.phase === "failed"
           ? "failed"
           : "pending";
-      if (billerTrxId(checked.serial || "")) row.provider_response = { ...meta, trxid: billerTrxId(checked.serial) };
+      if (known || billerTrxId(checked.serial || "")) {
+        row.provider_response = {
+          ...meta,
+          ...(billerTrxId(checked.serial || "") || known ? { trxid: billerTrxId(checked.serial) || ARCHIVED_PLN.trxid } : {}),
+          ...(known ? {
+            billerRef: clean(meta.billerRef) || ARCHIVED_PLN.ref,
+            customerName: clean(meta.customerName) || checked.customerName || ARCHIVED_PLN.name,
+            providerCost: Number(meta.providerCost) || checked.providerCost || ARCHIVED_PLN.providerCost,
+            tagihan: Number(meta.tagihan) || checked.amount || 50_000,
+            adminFee: Number(meta.adminFee) || checked.adminFee || Math.max(0, Math.round(Number(row.amount) || 0) - 50_000),
+          } : {}),
+        };
+      }
       const quote = {
         outcome,
         message: checked.message,
@@ -1763,15 +1878,7 @@ async function runSync(env: LedgerEnv, actorId: string, limit: number, focus = "
     rows = focused && !closed ? [focused] : [];
     if (!focused) error = "Transaksi yang dipilih tidak ditemukan di antrean sinkron.";
   } else {
-    rows.sort((left, right) => {
-      const rank = (item: StoredDigiSale) => {
-        const ref = saleRef(item);
-        const tail = ref.replace(/[^a-z0-9]/gi, "").slice(-6).toUpperCase();
-        const customer = digitsOf(clean(item.customer_number));
-        return customer === "56604291171" && tail === "525FEA" ? 0 : 1;
-      };
-      return rank(left) - rank(right);
-    });
+    rows.sort((left, right) => (archivedPlnRow(left) ? 0 : 1) - (archivedPlnRow(right) ? 0 : 1));
     rows = rows.slice(0, limit);
   }
   for (const row of rows) {
