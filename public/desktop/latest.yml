@@ -1,4 +1,5 @@
 version: 1.0.2
+minVersion: 1.0.2
 files:
   - url: MentariNusantara-Loket-Setup.exe
     sha512: ""

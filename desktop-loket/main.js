@@ -264,15 +264,16 @@ function paperFromFormat(format) {
   return null;
 }
 
-function printOptions(silent, deviceName, size) {
+function printOptions(silent, deviceName, size, dpi) {
   const options = {
     silent,
-    printBackground: true,
+    printBackground: !silent,
     margins: { marginType: "none" },
     landscape: false,
     copies: 1,
   };
   if (deviceName) options.deviceName = deviceName;
+  if (dpi) options.dpi = { horizontal: dpi, vertical: dpi };
   if (size) {
     options.pageSize = {
       width: Math.round(size.widthMm * 1000),
@@ -288,9 +289,9 @@ function logPrint(message, detail) {
   console.error("[loket-print]", message, detail || "");
 }
 
-function sendToPrinter(contents, options) {
+function sendToPrinter(contents, options, timeoutMs) {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve({ ok: false, reason: "timeout" }), 25000);
+    const timer = setTimeout(() => resolve({ ok: false, reason: "timeout" }), timeoutMs || 12000);
     try {
       contents.print(options, (success, failureReason) => {
         clearTimeout(timer);
@@ -303,41 +304,56 @@ function sendToPrinter(contents, options) {
   });
 }
 
+let preferredAttempt = null;
+let printerCache = { at: 0, list: [] };
+
+async function printerList(page) {
+  if (Date.now() - printerCache.at < 20000 && printerCache.list.length) return printerCache.list;
+  try {
+    printerCache = { at: Date.now(), list: await page.getPrintersAsync() };
+  } catch {
+    printerCache = { at: Date.now(), list: [] };
+  }
+  return printerCache.list;
+}
+
 async function silentPrint(contents, deviceName, size) {
-  const attempts = [
-    { deviceName, size, label: "ukuran struk" },
-    { deviceName, size: null, label: "kertas bawaan printer" },
-    { deviceName: "", size, label: "printer default, ukuran struk" },
-    { deviceName: "", size: null, label: "printer default" },
-  ];
+  const attempts = [];
+  if (preferredAttempt) attempts.push(Object.assign({ label: "pengaturan terakhir", timeout: 8000 }, preferredAttempt));
+  attempts.push(
+    { deviceName, size, dpi: 180, timeout: 6000, label: "ukuran struk" },
+    { deviceName, size, dpi: 0, timeout: 6000, label: "ukuran struk ulang" },
+    { deviceName, size: null, dpi: 0, timeout: 10000, label: "kertas bawaan printer" },
+    { deviceName: "", size, dpi: 0, timeout: 6000, label: "printer default, ukuran struk" },
+    { deviceName: "", size: null, dpi: 0, timeout: 10000, label: "printer default" },
+  );
   let last = { ok: false, reason: "Print job failed", printer: deviceName || "" };
+  const seen = new Set();
   for (const attempt of attempts) {
-    const options = printOptions(true, attempt.deviceName, attempt.size);
-    const result = await sendToPrinter(contents, options);
+    const key = `${attempt.deviceName || ""}|${attempt.size ? "size" : "default"}|${attempt.dpi || 0}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const options = printOptions(true, attempt.deviceName, attempt.size, attempt.dpi);
+    const result = await sendToPrinter(contents, options, attempt.timeout);
     const printer = options.deviceName || deviceName || "printer default";
     last = { ok: result.ok, reason: result.reason || last.reason, printer };
     logPrint(result.ok ? "terkirim" : "gagal", { label: attempt.label, printer, reason: result.reason || "" });
-    if (result.ok) return last;
+    if (result.ok) {
+      preferredAttempt = { deviceName: attempt.deviceName, size: attempt.size, dpi: attempt.dpi || 0 };
+      return last;
+    }
   }
   return last;
 }
 
 async function printPrepared(page, job) {
-  let printers = [];
-  try {
-    printers = await page.getPrintersAsync();
-  } catch {
-    printers = [];
-  }
-  if (printers.length === 0) logPrint("daftar printer kosong, coba printer default", job.deviceName);
-  const device = matchPrinter(printers, job.deviceName);
-  const deviceName = device && device.name ? device.name : "";
+  const listed = printerList(page);
   const printWin = new BrowserWindow({
     show: false,
     frame: false,
     skipTaskbar: true,
     width: 900,
-    height: 700,
+    height: 420,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -345,7 +361,7 @@ async function printPrepared(page, job) {
       backgroundThrottling: false,
     },
   });
-  try {
+  const loadJob = async () => {
     const dataUrl = "data:text/html;charset=utf-8," + encodeURIComponent(job.html);
     try {
       await printWin.loadURL(dataUrl);
@@ -354,19 +370,28 @@ async function printPrepared(page, job) {
       await printWin.loadURL("about:blank");
       await printWin.webContents.executeJavaScript(`document.open();document.write(${JSON.stringify(job.html)});document.close();true;`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await Promise.race([
+      printWin.webContents.executeJavaScript("document.fonts && document.fonts.ready ? document.fonts.ready.then(function () { return true; }) : true").catch(function () { return true; }),
+      new Promise((resolve) => setTimeout(resolve, 80)),
+    ]);
+  };
+  try {
+    const [printers] = await Promise.all([listed, loadJob()]);
+    if (!printers.length) logPrint("daftar printer kosong, coba printer default", job.deviceName);
+    const device = matchPrinter(printers, job.deviceName);
+    const deviceName = device && device.name ? device.name : "";
     if (!job.silent) {
-      const dialog = await sendToPrinter(printWin.webContents, printOptions(false, deviceName, { widthMm: job.widthMm, heightMm: job.heightMm }));
-      if (dialog.ok) await new Promise((resolve) => setTimeout(resolve, 1200));
+      const dialog = await sendToPrinter(printWin.webContents, printOptions(false, deviceName, { widthMm: job.widthMm, heightMm: job.heightMm }, 0), 20000);
+      if (dialog.ok) await new Promise((resolve) => setTimeout(resolve, 700));
       return { ok: dialog.ok, reason: dialog.reason || "", printer: deviceName || "printer default" };
     }
     const sent = await silentPrint(printWin.webContents, deviceName, { widthMm: job.widthMm, heightMm: job.heightMm });
-    if (sent.ok) await new Promise((resolve) => setTimeout(resolve, 1500));
+    if (sent.ok) await new Promise((resolve) => setTimeout(resolve, 500));
     return sent;
   } catch (error) {
     const reason = error && error.message ? error.message : "Print job failed";
     logPrint("exception", reason);
-    return { ok: false, reason, printer: deviceName };
+    return { ok: false, reason, printer: job.deviceName || "" };
   } finally {
     if (!printWin.isDestroyed()) printWin.close();
   }
@@ -553,6 +578,7 @@ function parseLatestYml(text) {
     url: fileUrl ? fileUrl.trim() : "",
     sha512: pick("sha512"),
     size: sizeMatch ? Number(sizeMatch[1]) : 0,
+    minVersion: pick("minVersion"),
   };
 }
 
@@ -568,7 +594,21 @@ function asRelease(raw, base) {
     url,
     sha512: String(raw.sha512 || "").replace(/\s+/g, ""),
     size: Number(raw.size) || 0,
+    minVersion: String(raw.minVersion || "").trim(),
   };
+}
+
+function floorVersion(feeds) {
+  return feeds.reduce((floor, item) => {
+    if (!item.minVersion) return floor;
+    if (!floor || compareVersion(item.minVersion, floor) > 0) return item.minVersion;
+    return floor;
+  }, "");
+}
+
+function downloadMessage(required, percent) {
+  const head = required ? "Pembaruan wajib. Sedang mengunduh pembaruan..." : "Ada pembaruan baru. Sedang mengunduh pembaruan...";
+  return percent > 0 && percent < 100 ? `${head} ${percent}%` : head;
 }
 
 function preferRelease(best, item) {
@@ -653,7 +693,12 @@ function fileSha512(file) {
 }
 
 function finishUpdate(result) {
-  publishStatus({ phase: result.updating ? "install" : result.ok ? "done" : "error", message: result.message, percent: result.updating ? 100 : 0 });
+  publishStatus({
+    phase: result.updating ? "install" : result.ok ? "done" : "error",
+    message: result.message,
+    percent: result.updating ? 100 : 0,
+    required: Boolean(result.required),
+  });
   lastUpdateResult = result;
   return result;
 }
@@ -665,24 +710,25 @@ async function performUpdate() {
     return finishUpdate({ ok: false, message: "Pembaruan belum bisa dicek. Periksa koneksi internet. Aplikasi tetap bisa dipakai." });
   }
   const newest = feeds.reduce((best, item) => preferRelease(best, item), null);
+  const minimum = floorVersion(feeds);
+  const required = Boolean(minimum) && compareVersion(APP_VERSION, minimum) < 0;
   if (!newest || compareVersion(newest.version, APP_VERSION) <= 0) {
-    return finishUpdate({ ok: true, message: `Aplikasi sudah yang terbaru (${APP_VERSION}). Tidak perlu dihapus atau dipasang ulang.` });
+    return finishUpdate({ ok: true, required, message: `Aplikasi sudah yang terbaru (${APP_VERSION}). Tidak perlu dihapus atau dipasang ulang.` });
   }
   const download = allowedDownload(newest.url);
   if (!download) {
-    return finishUpdate({ ok: false, message: `Versi ${newest.version} sedang disiapkan. Aplikasi tetap bisa dipakai. Tidak perlu menghapus aplikasi lama.` });
+    const message = required
+      ? `Pembaruan wajib ${newest.version} sedang disiapkan. Aplikasi tetap bisa dipakai. Tidak perlu menghapus aplikasi lama.`
+      : `Ada pembaruan ${newest.version}. Pemasangan sedang disiapkan. Aplikasi tetap bisa dipakai. Tidak perlu menghapus aplikasi lama.`;
+    return finishUpdate({ ok: false, required, message });
   }
   const dest = path.join(app.getPath("temp"), `MentariNusantara-Loket-Setup-${newest.version}.exe`);
   const part = `${dest}.download`;
-  publishStatus({ phase: "download", message: "Sedang mengunduh pembaruan...", percent: 0 });
+  publishStatus({ phase: "download", message: downloadMessage(required, 0), percent: 0, required });
   try {
     await fs.promises.rm(part, { force: true }).catch(() => undefined);
     await downloadTo(download, part, (percent) => {
-      publishStatus({
-        phase: "download",
-        message: percent > 0 && percent < 100 ? `Sedang mengunduh pembaruan... ${percent}%` : "Sedang mengunduh pembaruan...",
-        percent,
-      });
+      publishStatus({ phase: "download", message: downloadMessage(required, percent), percent, required });
     });
     const stat = await fs.promises.stat(part);
     if (stat.size < 200_000 || (newest.size > 0 && stat.size + 4096 < newest.size)) {
@@ -702,12 +748,12 @@ async function performUpdate() {
     await fs.promises.rm(part, { force: true }).catch(() => undefined);
     return finishUpdate({ ok: false, message: "Pembaruan belum terunduh. Periksa koneksi internet. Aplikasi tetap bisa dipakai." });
   }
-  return installDownloaded(dest);
+  return installDownloaded(dest, required);
 }
 
-function installDownloaded(file) {
+function installDownloaded(file, required) {
   const message = "Memasang pembaruan otomatis, aplikasi akan terbuka kembali...";
-  publishStatus({ phase: "install", message, percent: 100 });
+  publishStatus({ phase: "install", message, percent: 100, required: Boolean(required) });
   let child;
   try {
     child = spawn(file, ["/S", "--force-run"], { detached: true, stdio: "ignore", windowsHide: true });
@@ -720,7 +766,7 @@ function installDownloaded(file) {
   }
   child.unref();
   setTimeout(() => app.quit(), 800);
-  return finishUpdate({ ok: true, updating: true, message });
+  return finishUpdate({ ok: true, updating: true, required: Boolean(required), message });
 }
 
 function runUpdate(interactive) {

@@ -27,6 +27,8 @@ const releasePath = path.join(root, "public", "desktop-release.json");
 const release = fs.existsSync(releasePath) ? JSON.parse(fs.readFileSync(releasePath, "utf8")) : {};
 const version = (text.match(/^version:\s*['"]?([^'"\n#]+)/m) || [])[1] || release.version || "";
 release.version = version.trim();
+const ymlMin = (text.match(/^minVersion:\s*['"]?([^'"\n#]+)/m) || [])[1] || "";
+release.minVersion = (process.env.LOKET_MIN_VERSION || ymlMin || release.minVersion || "").trim();
 if (setup) release.url = setup;
 release.notes = "Jika ada versi baru, aplikasi mengunduh dan memasang sendiri. Tidak perlu menghapus aplikasi lama.";
 fs.writeFileSync(releasePath, `${JSON.stringify(release, null, 2)}\n`);
