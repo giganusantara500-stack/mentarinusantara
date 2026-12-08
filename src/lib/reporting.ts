@@ -26,6 +26,8 @@ export interface ReportLine {
   customerNumber: string;
   customerName: string;
   period: string;
+  token: string;
+  fee: number;
   lembar: number;
   tagihan: number;
   harga: number;
@@ -42,6 +44,7 @@ export interface ReportSummary {
   tagihan: number;
   admin: number;
   denda: number;
+  fee: number;
   gap: number;
 }
 
@@ -87,6 +90,7 @@ export interface RecapGroup {
   tagihan: number;
   admin: number;
   denda: number;
+  fee: number;
   total: number;
 }
 
@@ -154,6 +158,8 @@ export function normalizeLine(raw: Record<string, unknown>): ReportLine {
     customerNumber: text(raw.customerNumber),
     customerName: text(raw.customerName),
     period: text(raw.period),
+    token: text(raw.token),
+    fee: Math.max(0, Math.round(Number(raw.fee) || 0)),
     ...money,
   };
 }
@@ -225,7 +231,7 @@ export function detailLines(lines: ReportLine[], query: DetailQuery) {
     const blob = [
       line.picId, line.picName, line.loketCode, line.loketName, line.operatorCode,
       line.referenceNo, line.switcherRef, line.qrisReference, line.productCode, line.productName,
-      line.customerNumber, line.customerName, line.period, line.status,
+      line.customerNumber, line.customerName, line.period, line.token, line.status,
     ].join(" ").toLowerCase();
     return blob.includes(search);
   });
@@ -233,13 +239,14 @@ export function detailLines(lines: ReportLine[], query: DetailQuery) {
 
 export function summarize(lines: ReportLine[]): ReportSummary {
   const loket = new Set<string>();
-  const summary: ReportSummary = { lembar: 0, nominal: 0, loket: 0, tagihan: 0, admin: 0, denda: 0, gap: 0 };
+  const summary: ReportSummary = { lembar: 0, nominal: 0, loket: 0, tagihan: 0, admin: 0, denda: 0, fee: 0, gap: 0 };
   for (const line of lines) {
     summary.lembar += line.lembar;
     summary.nominal += line.total;
     summary.tagihan += line.tagihan;
     summary.admin += line.admin;
     summary.denda += line.denda;
+    summary.fee += line.fee;
     if (line.gap !== 0) summary.gap += 1;
     if (line.loketId) loket.add(line.loketId);
   }
@@ -260,11 +267,12 @@ export function groupLines(lines: ReportLine[], mode: "tanggal" | "loket" | "lay
       : mode === "loket"
         ? [line.loketCode, line.loketName].filter(Boolean).join(" - ") || "Loket"
         : line.category || "Lainnya";
-    const current = grouped.get(key) ?? { label, lembar: 0, tagihan: 0, admin: 0, denda: 0, total: 0 };
+    const current = grouped.get(key) ?? { label, lembar: 0, tagihan: 0, admin: 0, denda: 0, fee: 0, total: 0 };
     current.lembar += line.lembar;
     current.tagihan += line.tagihan;
     current.admin += line.admin;
     current.denda += line.denda;
+    current.fee += line.fee;
     current.total += line.total;
     grouped.set(key, current);
   }

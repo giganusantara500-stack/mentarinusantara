@@ -74,9 +74,10 @@ function SummaryCards({ lines }: { lines: ReportLine[] }) {
     ["Tagihan", formatRupiah(summary.tagihan)],
     ["Admin", formatRupiah(summary.admin)],
     ["Denda", formatRupiah(summary.denda)],
+    ["Fee", formatRupiah(summary.fee)],
   ];
   return (
-    <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-6">
+    <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-7">
       {cards.map(([label, value]) => (
         <Card key={label} className="p-3">
           <div className="text-[11px] uppercase tracking-wide text-slate-500">{label}</div>
@@ -138,10 +139,10 @@ export function TransactionRecap() {
   const exportRows = () => {
     downloadCsv(
       "rekap-transaksi.csv",
-      ["Kelompok", "Lembar", "Tagihan", "Admin", "Denda", "Total"],
+      ["Kelompok", "Lembar", "Tagihan", "Admin", "Denda", "Fee", "Total"],
       [
-        ...groups.map((row) => [row.label, row.lembar, row.tagihan, row.admin, row.denda, row.total]),
-        ["Jumlah", summary.lembar, summary.tagihan, summary.admin, summary.denda, summary.nominal],
+        ...groups.map((row) => [row.label, row.lembar, row.tagihan, row.admin, row.denda, row.fee, row.total]),
+        ["Jumlah", summary.lembar, summary.tagihan, summary.admin, summary.denda, summary.fee, summary.nominal],
       ],
     );
   };
@@ -202,10 +203,10 @@ export function TransactionRecap() {
         <div className="w-full overflow-x-auto">
           <table className="w-full min-w-[720px] text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-              <tr>{["Kelompok", "Lembar", "Tagihan", "Admin", "Denda", "Total"].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}</tr>
+              <tr>{["Kelompok", "Lembar", "Tagihan", "Admin", "Denda", "Fee", "Total"].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}</tr>
             </thead>
             <tbody>
-              {groups.length === 0 && <tr><td colSpan={6} className="px-3 py-8 text-center text-slate-500">{loading ? "Memuat..." : "Belum ada transaksi berhasil pada filter ini."}</td></tr>}
+              {groups.length === 0 && <tr><td colSpan={7} className="px-3 py-8 text-center text-slate-500">{loading ? "Memuat..." : "Belum ada transaksi berhasil pada filter ini."}</td></tr>}
               {groups.map((row) => (
                 <tr key={row.label} className="border-t border-slate-100">
                   <td className="px-3 py-2 font-medium">{row.label}</td>
@@ -213,6 +214,7 @@ export function TransactionRecap() {
                   <td className="px-3 py-2">{formatRupiah(row.tagihan)}</td>
                   <td className="px-3 py-2">{formatRupiah(row.admin)}</td>
                   <td className="px-3 py-2">{formatRupiah(row.denda)}</td>
+                  <td className="px-3 py-2">{formatRupiah(row.fee)}</td>
                   <td className="px-3 py-2 font-semibold">{formatRupiah(row.total)}</td>
                 </tr>
               ))}
@@ -225,6 +227,7 @@ export function TransactionRecap() {
                   <td className="px-3 py-2">{formatRupiah(summary.tagihan)}</td>
                   <td className="px-3 py-2">{formatRupiah(summary.admin)}</td>
                   <td className="px-3 py-2">{formatRupiah(summary.denda)}</td>
+                  <td className="px-3 py-2">{formatRupiah(summary.fee)}</td>
                   <td className="px-3 py-2">{formatRupiah(summary.nominal)}</td>
                 </tr>
               </tfoot>
@@ -303,16 +306,16 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
   const exportRows = () => {
     downloadCsv(
       "detail-transaksi.csv",
-      ["ID PIC", "Nama PIC", "Kode Loket", "Nama Loket", "Kode Operator", "Reference No", "Switcher Ref", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Total", "Waktu Transaksi"],
+      ["ID PIC", "Nama PIC", "Kode Loket", "Nama Loket", "Kode Operator", "Reference No", "Switcher Ref", "Token", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Fee", "Total", "Waktu Transaksi"],
       filtered.map((row) => [
-        row.picId, row.picName, row.loketCode, row.loketName, row.operatorCode, row.referenceNo, row.switcherRef, row.qrisReference,
+        row.picId, row.picName, row.loketCode, row.loketName, row.operatorCode, row.referenceNo, row.switcherRef, row.token, row.qrisReference,
         row.productCode, row.productName, statusLabel[row.status] || row.status, row.customerNumber, row.customerName, row.period,
-        row.tagihan, row.harga, row.admin, row.denda, row.total, formatWaktu(row.at),
+        row.tagihan, row.harga, row.admin, row.denda, row.fee, row.total, formatWaktu(row.at),
       ]),
     );
   };
 
-  const heads = ["ID PIC", "Nama PIC", "Kode Loket", "Nama Loket", "Kode Operator", "Reference No", "Switcher Ref", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Total", "Waktu Transaksi", "Action"];
+  const heads = ["ID PIC", "Nama PIC", "Kode Loket", "Nama Loket", "Kode Operator", "Reference No", "Switcher Ref", "Token", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Fee", "Total", "Waktu Transaksi", "Action"];
 
   return (
     <PageContainer>
@@ -385,6 +388,7 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
                   <td className="whitespace-nowrap px-2 py-2 font-mono">{row.operatorCode || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2 font-mono">{row.referenceNo || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2 font-mono">{row.switcherRef || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2 font-mono">{row.token || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2 font-mono">{row.qrisReference || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2">{row.productCode || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2">{row.productName || "—"}</td>
@@ -396,6 +400,7 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
                   <td className="whitespace-nowrap px-2 py-2">{formatRupiah(row.harga)}</td>
                   <td className="whitespace-nowrap px-2 py-2">{formatRupiah(row.admin)}</td>
                   <td className="whitespace-nowrap px-2 py-2">{formatRupiah(row.denda)}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{formatRupiah(row.fee)}</td>
                   <td className="whitespace-nowrap px-2 py-2 font-semibold">{formatRupiah(row.total)}</td>
                   <td className="whitespace-nowrap px-2 py-2">{formatWaktu(row.at)}</td>
                   <td className="whitespace-nowrap px-2 py-2"><Button size="sm" variant="outline" onClick={() => void openTrail(row.id)}>Jejak</Button></td>
@@ -413,7 +418,7 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
         {trailError && <p className="mb-3 text-sm text-rose-600">{trailError}</p>}
         {trailLine && (
           <p className="mb-3 text-xs text-slate-500">
-            Loket {trailLine.loketCode || "—"} · Operator {trailLine.operatorCode || "—"} · Sub Mitra {trailLine.submitraId ? trailLine.submitraId.slice(0, 8) : "—"} · Mitra {trailLine.picName || "—"} · Super Admin {trailLine.superAdminId ? trailLine.superAdminId.slice(0, 8) : "—"}
+            {statusLabel[trailLine.status] || trailLine.status || "—"} · Loket {trailLine.loketCode || "—"} {trailLine.loketName || ""} · Mitra {trailLine.picName || "—"} · {formatRupiah(trailLine.total)} · Fee {formatRupiah(trailLine.fee)}{trailLine.token ? ` · Token ${trailLine.token}` : ""}
           </p>
         )}
         <div className="max-h-80 overflow-auto">

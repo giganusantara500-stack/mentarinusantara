@@ -120,7 +120,15 @@ function metaOf(row: Record<string, unknown>) {
 
 function moneyOf(total: number, tagihan: number, admin: number, denda: number) {
   const bill = tagihan > 0 ? tagihan : Math.max(0, total - admin - denda);
-  return { lembar: 1, tagihan: bill, harga: bill, admin, denda, total, gap: bill + admin + denda - total };
+  const bank = admin > 0 ? admin : (tagihan > 0 ? Math.max(0, total - bill - denda) : 0);
+  const priced = tagihan > 0 ? tagihan : Math.max(0, total - bank - denda);
+  return { lembar: 1, tagihan: priced, harga: priced, admin: bank, denda, total, gap: priced + bank + denda - total };
+}
+
+function tokenText(value: string) {
+  const digits = value.replace(/\D/g, "");
+  if (digits.length < 16 || digits.length > 24) return "";
+  return digits.replace(/(\d{4})(?=\d)/g, "$1 ").trim();
 }
 
 export function lineFromTransaction(row: Record<string, unknown>, people: Map<string, Person>) {
@@ -137,12 +145,15 @@ export function lineFromTransaction(row: Record<string, unknown>, people: Map<st
   const productName = text(row.product_name_snapshot);
   const category = text(row.category_slug_snapshot);
   const referenceNo = text(row.reference_no) || text(row.client_ref) || text(row.idempotency_key) || text(row.invoice_code);
-  const switcherRef = text(row.switcher_ref) || text(row.provider_reference) || text(meta.refId) || text(meta.sn);
+  const switcherRef = text(row.switcher_ref) || text(meta.billerRef) || text(row.provider_reference) || text(meta.refId);
   const qris = /qris/i.test(`${productName} ${category}`);
   const total = num(row.amount);
   const admin = num(row.admin_fee) || num(meta.adminFee);
   const denda = num(row.denda) || num(meta.denda);
   const tagihan = num(row.tagihan) || num(meta.tagihan);
+  const storedFee = num(row.profit) || num(meta.profit);
+  const cost = num(row.cost_price) || num(meta.providerCost) || num(meta.costPrice);
+  const fee = storedFee > 0 ? storedFee : (cost > 0 && total >= cost ? total - cost : 0);
   return {
     id: text(row.id),
     at: text(row.created_at),
@@ -166,6 +177,8 @@ export function lineFromTransaction(row: Record<string, unknown>, people: Map<st
     customerNumber: text(row.customer_number),
     customerName: text(row.customer_name) || text(meta.customerName),
     period: text(row.period) || text(meta.period),
+    token: tokenText(text(meta.sn) || text(meta.token) || ""),
+    fee,
     ...moneyOf(total, tagihan, admin, denda),
   };
 }
@@ -183,7 +196,16 @@ async function peopleByIds(env: LedgerEnv, ids: string[]) {
   const people = new Map<string, Person>();
   for (let index = 0; index < unique.length; index += 80) {
     const chunk = unique.slice(index, index + 80).map((id) => encodeURIComponent(id)).join(",");
-    const loaded = await readRows(env, `profiles?select=id,role,full_name,username,loket_code,parent_id,mitra_id,created_by&id=in.(${chunk})`);
+    const selects = [
+      "id,role,full_name,username,loket_code,parent_id,mitra_id,created_by",
+      "id,role,username,loket_code,parent_id,mitra_id,created_by",
+      "id,role,username,parent_id,created_by",
+    ];
+    let loaded = { rows: [] as Record<string, unknown>[], error: "Profil belum terbaca." };
+    for (const select of selects) {
+      loaded = await readRows(env, `profiles?select=${select}&id=in.(${chunk})`);
+      if (!loaded.error) break;
+    }
     for (const row of loaded.rows) {
       const person = personFrom(row);
       if (person.id) people.set(person.id, person);
@@ -228,7 +250,16 @@ async function accountIds(env: LedgerEnv, role: string, raw: string) {
   const query = quoted(raw);
   if (!query || query === "semua") return { ids: [] as string[], open: true };
   if (isUuid(query)) return { ids: [query], open: false };
-  const loaded = await readRows(env, `profiles?select=id&role=eq.${encodeURIComponent(role)}&or=(full_name.ilike.*${encodeURIComponent(query)}*,username.ilike.*${encodeURIComponent(query)}*,loket_code.ilike.*${encodeURIComponent(query)}*)&limit=41`);
+  const looks = [
+    `or=(full_name.ilike.*${encodeURIComponent(query)}*,username.ilike.*${encodeURIComponent(query)}*,loket_code.ilike.*${encodeURIComponent(query)}*)`,
+    `or=(username.ilike.*${encodeURIComponent(query)}*,loket_code.ilike.*${encodeURIComponent(query)}*)`,
+    `username=ilike.*${encodeURIComponent(query)}*`,
+  ];
+  let loaded = { rows: [] as Record<string, unknown>[], error: "Akun belum terbaca." };
+  for (const look of looks) {
+    loaded = await readRows(env, `profiles?select=id&role=eq.${encodeURIComponent(role)}&${look}&limit=41`);
+    if (!loaded.error) break;
+  }
   if (loaded.error && loaded.rows.length === 0) return { ids: [] as string[], open: false, error: loaded.error };
   const ids = loaded.rows.map((row) => text(row.id)).filter(isUuid);
   return { ids, open: false, overflow: ids.length > 40 };
@@ -364,28 +395,27 @@ async function reportLines(env: LedgerEnv, caller: Caller, search: string) {
     return { status: 200, body: { lines: [], complete: true, notice: "" } };
   }
   const params = new URLSearchParams();
-  params.set("select", "id,created_at,status,channel,loket_id,user_id,operator_id,submitra_id,mitra_id,super_admin_id,product_name_snapshot,category_slug_snapshot,product_code,reference_no,client_ref,idempotency_key,invoice_code,switcher_ref,provider_reference,qris_reference,customer_number,customer_name,period,amount,admin_fee,denda,tagihan,provider_response");
-  params.set("channel", "neq.simulation");
+  const columns = ["id", "created_at", "status", "channel", "loket_id", "user_id", "operator_id", "submitra_id", "mitra_id", "super_admin_id", "loket_code", "loket_name", "product_name_snapshot", "category_slug_snapshot", "product_code", "reference_no", "client_ref", "idempotency_key", "invoice_code", "switcher_ref", "provider_reference", "qris_reference", "customer_number", "customer_name", "period", "amount", "admin_fee", "denda", "tagihan", "profit", "cost_price", "note", "provider_response"];
   params.set("created_at", `gte.${window.start}`);
   params.append("created_at", `lt.${window.end}`);
   params.set("order", "created_at.desc");
-  if (caller.role === "mitra") params.set("mitra_id", `eq.${caller.id}`);
-  else if (!mitra.open) params.set("mitra_id", mitra.ids.length === 1 ? `eq.${mitra.ids[0]}` : `in.(${mitra.ids.join(",")})`);
-  if (caller.role === "submitra") params.set("submitra_id", `eq.${caller.id}`);
-  else if (!submitra.open) params.set("submitra_id", submitra.ids.length === 1 ? `eq.${submitra.ids[0]}` : `in.(${submitra.ids.join(",")})`);
-  if (caller.role === "loket") params.set("loket_id", `eq.${caller.id}`);
-  else if (!loket.open) params.set("loket_id", loket.ids.length === 1 ? `eq.${loket.ids[0]}` : `in.(${loket.ids.join(",")})`);
+  const scope = (column: string, ids: string[]) => ids.length === 1 ? `${column}.eq.${ids[0]}` : `${column}.in.(${ids.join(",")})`;
+  const groups: string[] = ["or(channel.neq.simulation,channel.is.null)"];
+  if (caller.role === "mitra") groups.push(`or(mitra_id.eq.${caller.id},user_id.eq.${caller.id})`);
+  else if (!mitra.open) groups.push(`or(${scope("mitra_id", mitra.ids)})`);
+  if (caller.role === "submitra") groups.push(`or(submitra_id.eq.${caller.id},user_id.eq.${caller.id})`);
+  else if (!submitra.open) groups.push(`or(${scope("submitra_id", submitra.ids)})`);
+  if (caller.role === "loket") groups.push(`or(loket_id.eq.${caller.id},user_id.eq.${caller.id})`);
+  else if (!loket.open) groups.push(`or(${scope("loket_id", loket.ids)},${scope("user_id", loket.ids)})`);
   const operator = quoted(query.get("operator") || query.get("operatorId") || "");
   if (operator && operator !== "semua") {
     const matched = await accountIds(env, "loket", operator);
     if (matched.error) return { status: 502, body: { error: "Akun pada filter belum dapat dibaca." } };
     if (matched.overflow) return { status: 400, body: { error: "Terlalu banyak akun cocok. Perjelas kode atau nama." } };
     if (!matched.open && matched.ids.length === 0) return { status: 200, body: { lines: [], complete: true, notice: "" } };
-    if (matched.ids.length === 1) params.set("operator_id", `eq.${matched.ids[0]}`);
-    else if (matched.ids.length > 1) params.set("operator_id", `in.(${matched.ids.join(",")})`);
+    if (matched.ids.length > 0) groups.push(`or(${scope("operator_id", matched.ids)},${scope("user_id", matched.ids)})`);
   }
   if (status && status !== "semua") params.set("status", `eq.${status}`);
-  const groups: string[] = [];
   if (product) {
     const term = encodeURIComponent(product);
     groups.push(`or(product_name_snapshot.ilike.*${term}*,category_slug_snapshot.ilike.*${term}*,product_code.ilike.*${term}*)`);
@@ -398,16 +428,27 @@ async function reportLines(env: LedgerEnv, caller: Caller, search: string) {
   const cap = 2000;
   const rows: Record<string, unknown>[] = [];
   let complete = true;
+  let select = columns;
   for (let offset = 0; offset < cap; offset += 1000) {
-    const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?${params.toString()}${filter}`, {
-      headers: { ...headers(env), Range: `${offset}-${Math.min(offset + 999, cap - 1)}`, Prefer: "count=exact" },
-      signal: AbortSignal.timeout(20_000),
-    });
-    const body = await response.json().catch(() => null);
-    if (!response.ok || !Array.isArray(body)) {
-      const message = body && typeof body === "object" && "message" in body ? String((body as { message?: unknown }).message) : "Data laporan tidak terbaca.";
-      return { status: 502, body: { error: message } };
+    let response: Response | null = null;
+    let body: unknown = null;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      params.set("select", select.join(","));
+      response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?${params.toString()}${filter}`, {
+        headers: { ...headers(env), Range: `${offset}-${Math.min(offset + 999, cap - 1)}`, Prefer: "count=exact" },
+        signal: AbortSignal.timeout(20_000),
+      });
+      body = await response.json().catch(() => null);
+      if (response.ok && Array.isArray(body)) break;
+      const message = body && typeof body === "object" && "message" in body ? String((body as { message?: unknown }).message) : "";
+      const missing = /column ["']?(?:\w+\.)?([a-z_]+)["']?/i.exec(message)?.[1] || "";
+      const next = select.filter((column) => column !== missing);
+      if (!missing || next.length === select.length || ["id", "created_at", "status", "user_id", "amount"].includes(missing)) {
+        return { status: 502, body: { error: message || "Data laporan tidak terbaca." } };
+      }
+      select = next;
     }
+    if (!response || !Array.isArray(body)) return { status: 502, body: { error: "Data laporan tidak terbaca." } };
     rows.push(...body);
     const total = Number(String(response.headers.get("content-range") || "").split("/")[1]);
     if (body.length < 1000 || offset + body.length >= cap) {
