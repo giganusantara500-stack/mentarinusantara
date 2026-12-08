@@ -384,9 +384,9 @@ export function useTransactions() {
   const [tx, setTx] = useState<TransactionRow[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (silent = false) => {
     if (!profile) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     const session = await supabase.auth.getSession();
     const response = await fetch("/api/transactions", { headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` } }).catch(() => null);
     const body = await response?.json().catch(() => null) as { rows?: TransactionRow[]; unavailable?: boolean } | null;
@@ -398,7 +398,12 @@ export function useTransactions() {
     setLoading(false);
   }, [profile, isSuperAdmin, descendantIds]);
 
-  useEffect(() => { if (!scopeLoading) refresh(); }, [scopeLoading, refresh]);
+  useEffect(() => {
+    if (scopeLoading) return;
+    void refresh(false);
+    const timer = window.setInterval(() => void refresh(true), 12_000);
+    return () => window.clearInterval(timer);
+  }, [scopeLoading, refresh]);
   return { transactions: tx, loading: loading || scopeLoading, refresh };
 }
 

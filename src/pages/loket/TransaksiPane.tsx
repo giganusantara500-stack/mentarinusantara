@@ -410,6 +410,7 @@ export function LoketTransaksiPage() {
   const [storedGroups, setStoredGroups] = useState<unknown[]>([]);
   const [reprintId, setReprintId] = useState("");
   const [reprintDate, setReprintDate] = useState("");
+  const [reprintProduct, setReprintProduct] = useState("");
   const [reprintHits, setReprintHits] = useState<Sale[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -515,19 +516,37 @@ export function LoketTransaksiPage() {
   const rows = priceRows(cart.filter((row) => row.category === category), appliedAdmin);
   const total = rows.reduce((sum, row) => sum + row.total, 0);
   const checkReprint = () => {
-    if (!reprintId.trim() && !reprintDate) {
-      setError("Isi Customer ID atau tanggal transaksi.");
+    if (!reprintId.trim() && !reprintDate && !reprintProduct.trim()) {
+      setError("Isi Customer ID, tanggal, atau produk.");
       setReprintHits([]);
       return;
     }
     setError("");
     setReprintHits(sales.filter((sale) => {
       if (sale.status !== "success") return false;
-      if (sale.category && sale.category.toLowerCase() !== category.toLowerCase()) return false;
-      if (reprintId.trim() && !sale.customerNumber.includes(reprintId.trim())) return false;
+      if (reprintId.trim() && !`${sale.customerNumber} ${sale.clientRef || ""}`.toLowerCase().includes(reprintId.trim().toLowerCase())) return false;
       if (reprintDate && !sale.createdAt.slice(0, 10).startsWith(reprintDate)) return false;
+      if (reprintProduct.trim() && !`${sale.category} ${sale.product}`.toLowerCase().includes(reprintProduct.trim().toLowerCase())) return false;
       return true;
     }));
+  };
+  const printSale = (sale: Sale) => {
+    const admin = Number(sale.adminFee ?? 0);
+    const denda = Number(sale.denda ?? 0);
+    const collfee = Number(sale.collfee ?? 0);
+    const opened = printReceipts(loadPrinterSettings(loketCode), [{
+      id: sale.customerNumber,
+      name: customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)),
+      product: `${sale.category ? `${sale.category} ` : ""}${sale.product}`.trim(),
+      period: sale.period || formatWaktu(sale.createdAt),
+      tagihan: Number(sale.tagihan) || Math.max(0, Number(sale.amount) - admin - denda - collfee),
+      admin,
+      total: Number(sale.amount),
+      sn: sale.sn || "",
+      ref: sale.clientRef || sale.id,
+      at: formatWaktu(sale.createdAt),
+    }], `${loketCode} - ${loketName}`);
+    setError(opened ? "" : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
   };
 
   const lookup = async () => {
@@ -1013,7 +1032,7 @@ export function LoketTransaksiPage() {
           <div className="grid h-[78px] shrink-0 grid-cols-4 items-end gap-2 overflow-hidden px-2 py-1.5">
             <Field label="Customer ID"><Input value={reprintId} onChange={(event) => setReprintId(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); checkReprint(); } }} /></Field>
             <Field label="Tanggal Transaksi"><Input type="date" value={reprintDate} onChange={(event) => setReprintDate(event.target.value)} /></Field>
-            <div />
+            <Field label="Produk"><Input value={reprintProduct} onChange={(event) => setReprintProduct(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); checkReprint(); } }} placeholder="PLN, PDAM, pulsa" /></Field>
             <button type="button" onClick={checkReprint} className="h-10 rounded-lg bg-amber-500 px-4 text-sm font-bold text-white">CEK</button>
           </div>
         )}
@@ -1054,7 +1073,7 @@ export function LoketTransaksiPage() {
                 <tr>{["No", "Produk", "Cust.ID", "Nama", "Tanggal", "Total", "Status", "SN/Ref", "Aksi"].map((head) => <th key={head} className="px-3 py-2 font-semibold">{head}</th>)}</tr>
               </thead>
               <tbody>
-                {reprintHits.length === 0 && <tr><td colSpan={9} className="px-3 py-8 text-center text-slate-400">Belum ada transaksi sukses. Isi Customer ID atau tanggal, lalu tekan CEK.</td></tr>}
+                {reprintHits.length === 0 && <tr><td colSpan={9} className="px-3 py-8 text-center text-slate-400">Isi Customer ID, tanggal, atau produk, lalu tekan CEK. Token dan struk muncul di baris yang cocok.</td></tr>}
                 {reprintHits.map((sale, index) => (
                   <tr key={sale.id} className="border-t border-slate-100 text-slate-700">
                     <td className="px-3 py-2">{index + 1}</td>
@@ -1066,18 +1085,7 @@ export function LoketTransaksiPage() {
                     <td className="px-3 py-2">{paymentLabel(sale.status)}</td>
                     <td className="break-all px-3 py-2 font-mono text-[11px]">{sale.sn || "—"}</td>
                     <td className="px-3 py-2">
-                      <button type="button" onClick={() => printReceipts(loadPrinterSettings(loketCode), [{
-                        id: sale.customerNumber,
-                        name: customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)),
-                        product: sale.product,
-                        period: sale.period || formatWaktu(sale.createdAt),
-                        tagihan: Number(sale.tagihan) || Math.max(0, Number(sale.amount) - Number(sale.adminFee ?? 0) - Number(sale.denda ?? 0)),
-                        admin: Number(sale.adminFee ?? 0),
-                        total: Number(sale.amount),
-                        sn: sale.sn || "",
-                        ref: sale.clientRef || "",
-                        at: formatWaktu(sale.createdAt),
-                      }], `${loketCode} - ${loketName}`)} className="rounded-md bg-sky-700 px-2 py-1 text-[11px] font-bold text-white">Cetak Ulang</button>
+                      <button type="button" onClick={() => printSale(sale)} className="rounded-md bg-sky-700 px-2 py-1 text-[11px] font-bold text-white">Cetak Ulang</button>
                     </td>
                   </tr>
                 ))}

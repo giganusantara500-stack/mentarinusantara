@@ -17,7 +17,7 @@ import { ticketPhase } from "@/lib/depositStatus";
 import { ROLE_LABELS } from "@/lib/nav";
 import { networkOwners, profileLabel, profilesWithSelf } from "@/lib/network";
 import { HierarchyPanel, useDrill } from "@/lib/hierarchy";
-import { isLivePending } from "@/lib/saleWindow";
+import { isOutstanding } from "@/lib/saleWindow";
 import { NetworkReconcileCard } from "@/components/dashboard/NetworkReconcileCard";
 import { Users, Pencil, Trash2, Plus } from "lucide-react";
 
@@ -628,7 +628,7 @@ export function OutstandingPage() {
   const drill = useDrill(profiles);
   const [nodeSearch, setNodeSearch] = useState("");
   const rows = useMemo(() => {
-    const pending = transactions.filter((row) => isLivePending(row.status, row.created_at) && drill.loketIds.includes(row.user_id));
+    const pending = transactions.filter((row) => isOutstanding(row.status) && drill.loketIds.includes(row.user_id));
     const grouped = new Map<string, { count: number; amount: number }>();
     pending.forEach((row) => {
       const current = grouped.get(row.user_id) ?? { count: 0, amount: 0 };
@@ -648,7 +648,7 @@ export function OutstandingPage() {
   });
   const total = rows.reduce((sum, row) => sum + row.amount, 0);
   return (
-    <Shell title="Monitoring OS" description="Outstanding transaksi yang masih pending.">
+    <Shell title="Monitoring OS" description="Transaksi yang masih pending. Angka ini turun sendiri saat transaksi menjadi sukses atau gagal.">
       <HierarchyPanel drill={drill} rows={panelRows} search={nodeSearch} onSearch={setNodeSearch} />
       {drill.showNodes ? null : <Card>
         <CardHeader title="Outstanding" subtitle={loading ? "Memuat..." : formatRupiah(total)} />

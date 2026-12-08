@@ -11,7 +11,7 @@ import { BILLER_CATEGORIES, BILLER_CATALOG, collectiveProductChoices, collective
 import { PDAM_AREAS } from "@/lib/pdam";
 import { depositRequest } from "@/lib/depositApi";
 import { apiUrl } from "@/lib/apiBase";
-import { isLivePending, isProductionSuccess } from "@/lib/saleWindow";
+import { isProductionSuccess } from "@/lib/saleWindow";
 import { moneyParts } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
 import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, loadPrinterSettings, printReceipts, renderReceipts, sampleBill, savePrinterSettings, type PrinterSettings } from "@/lib/printer";
@@ -2367,6 +2367,29 @@ function statusLabel(status: string) {
   return status;
 }
 
+function isPrepaidSale(sale: Sale) {
+  return /prepaid|token|pulsa|voucher|e-money|e-wallet|gopay|dana|ovo|shopee|linkaja/i.test(`${sale.category} ${sale.product}`);
+}
+
+function receiptOf(sale: Sale) {
+  const admin = Number(sale.adminFee ?? 0);
+  const denda = Number(sale.denda ?? 0);
+  const collfee = Number(sale.collfee ?? 0);
+  const tagihan = Number(sale.tagihan) || Math.max(0, Number(sale.amount) - admin - denda - collfee);
+  return {
+    id: sale.customerNumber,
+    name: sale.customerName || "Pelanggan",
+    product: `${sale.category ? `${sale.category} ` : ""}${sale.product}`.trim(),
+    period: sale.period || formatWaktu(sale.createdAt),
+    tagihan,
+    admin,
+    total: Number(sale.amount),
+    sn: sale.sn || "",
+    ref: sale.clientRef || sale.id,
+    at: formatWaktu(sale.createdAt),
+  };
+}
+
 export function LoketStatusPage() {
   const { profile } = useAuth();
   const { tick, loketCode, requestRefresh } = useLoketRefresh();
@@ -2376,7 +2399,14 @@ export function LoketStatusPage() {
   const [appliedQuery, setAppliedQuery] = useState("");
   const [status, setStatus] = useState("success");
   const [appliedStatus, setAppliedStatus] = useState("success");
+  const [kind, setKind] = useState("semua");
+  const [appliedKind, setAppliedKind] = useState("semua");
+  const [manualId, setManualId] = useState("");
+  const [manualDate, setManualDate] = useState("");
+  const [manualProduct, setManualProduct] = useState("");
+  const [manualApplied, setManualApplied] = useState({ id: "", date: "", product: "" });
   const [cleanupNote, setCleanupNote] = useState("");
+  const [printNote, setPrintNote] = useState("");
   const [page, setPage] = useState(1);
   const [picked, setPicked] = useState<string[]>([]);
 
@@ -2403,14 +2433,25 @@ export function LoketStatusPage() {
 
   const rows = useMemo(() => sales.filter((sale) => {
     if (sale.status === "simulated") return false;
-    if (sale.status === "pending" && !isLivePending(sale.status, sale.createdAt)) return false;
-    if (appliedStatus === "semua" && sale.status !== "success" && sale.status !== "pending") return false;
+    if (tab === "manual") {
+      if (!isProductionSuccess(sale.status)) return false;
+      const id = manualApplied.id.trim().toLowerCase();
+      const product = manualApplied.product.trim().toLowerCase();
+      if (!id && !manualApplied.date && !product) return false;
+      if (id && !`${sale.customerNumber} ${sale.clientRef || ""} ${sale.id}`.toLowerCase().includes(id)) return false;
+      if (manualApplied.date && !sale.createdAt.slice(0, 10).startsWith(manualApplied.date)) return false;
+      if (product && !`${sale.category} ${sale.product}`.toLowerCase().includes(product)) return false;
+      return true;
+    }
+    if (appliedKind === "prepaid" && !isPrepaidSale(sale)) return false;
+    if (appliedKind === "postpaid" && isPrepaidSale(sale)) return false;
     if (appliedStatus === "success" && !isProductionSuccess(sale.status)) return false;
+    if (appliedStatus === "pending" && sale.status !== "pending") return false;
+    if (appliedStatus === "gagal" && !/fail|gagal|cancel/i.test(sale.status)) return false;
     const needle = appliedQuery.trim().toLowerCase();
-    if (needle && !sale.customerNumber.toLowerCase().includes(needle) && !sale.customerName.toLowerCase().includes(needle)) return false;
-    if (appliedStatus !== "semua" && appliedStatus !== "success" && statusLabel(sale.status).toLowerCase() !== appliedStatus) return false;
+    if (needle && !`${sale.customerNumber} ${sale.customerName}`.toLowerCase().includes(needle)) return false;
     return true;
-  }), [sales, appliedQuery, appliedStatus]);
+  }), [sales, appliedQuery, appliedStatus, appliedKind, tab, manualApplied]);
   const pageCount = Math.max(1, Math.ceil(rows.length / 8));
   const safePage = Math.min(page, pageCount);
   const slice = rows.slice((safePage - 1) * 8, safePage * 8);
@@ -2418,32 +2459,35 @@ export function LoketStatusPage() {
   const selectedTotal = selected.reduce((sum, sale) => sum + Number(sale.amount), 0);
 
   const search = () => {
-    setAppliedQuery(query);
-    setAppliedStatus(status);
+    setPrintNote("");
+    if (tab === "manual") {
+      setManualApplied({ id: manualId.trim(), date: manualDate, product: manualProduct.trim() });
+    } else {
+      setAppliedQuery(query);
+      setAppliedStatus(status);
+      setAppliedKind(kind);
+    }
     setPage(1);
     load();
   };
 
-  const billFromSale = (sale: Sale) => ({
-    id: sale.customerNumber,
-    name: sale.customerName,
-    product: sale.product,
-    period: sale.period || formatWaktu(sale.createdAt),
-    tagihan: sale.tagihan ?? Math.max(0, Number(sale.amount) - Number(sale.adminFee ?? 0)),
-    admin: Number(sale.adminFee ?? 0),
-    total: Number(sale.amount),
-    sn: sale.sn || "",
-    ref: sale.clientRef || "",
-    at: formatWaktu(sale.createdAt),
-  });
-
   const reprintOne = (sale: Sale) => {
-    printReceipts(loadPrinterSettings(loketCode), [billFromSale(sale)], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
+    if (!isProductionSuccess(sale.status)) {
+      setPrintNote("Struk dicetak setelah transaksi sukses.");
+      return;
+    }
+    const opened = printReceipts(loadPrinterSettings(loketCode), [receiptOf(sale)], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
+    setPrintNote(opened ? "Perintah cetak dikirim ke printer loket." : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
   };
 
   const reprint = () => {
-    if (selected.length === 0) return;
-    printReceipts(loadPrinterSettings(loketCode), selected.map(billFromSale), identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
+    const ready = selected.filter((sale) => isProductionSuccess(sale.status));
+    if (ready.length === 0) {
+      setPrintNote("Pilih transaksi sukses untuk dicetak.");
+      return;
+    }
+    const opened = printReceipts(loadPrinterSettings(loketCode), ready.map(receiptOf), identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
+    setPrintNote(opened ? "Perintah cetak dikirim ke printer loket." : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
   };
 
   return (
@@ -2452,44 +2496,72 @@ export function LoketStatusPage() {
         <button onClick={() => setTab("list")} className={`px-3 py-3 text-xs font-bold ${tab === "list" ? "border-b-2 border-amber-500 text-amber-600" : "text-slate-400"}`}>List Transaksi</button>
         <button onClick={() => setTab("manual")} className={`px-3 py-3 text-xs font-bold ${tab === "manual" ? "border-b-2 border-amber-500 text-amber-600" : "text-slate-400"}`}>Cetak Ulang Manual</button>
       </div>
-      <div className="grid h-[68px] shrink-0 grid-cols-[1.4fr_12rem_auto] items-end gap-2 overflow-hidden px-2 py-1.5">
-        <Field label="Cari nomor pelanggan"><Input value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") search(); }} placeholder="Cari nomor pelanggan" /></Field>
-        <Field label="Status">
-          <Select value={status} onChange={(event) => setStatus(event.target.value)}>
-            <option value="success">Sukses</option>
-            <option value="pending">Pending baru</option>
-            <option value="gagal">Gagal</option>
-            <option value="semua">Sukses dan pending baru</option>
-          </Select>
-        </Field>
-        <div className="flex gap-2">
-          <button type="button" onClick={search} className="h-10 rounded-lg bg-amber-500 px-4 text-sm font-bold text-white">Cari / Refresh</button>
-          <button type="button" onClick={() => void cleanupTrials()} className="h-10 rounded-lg border border-slate-300 px-3 text-sm font-bold text-slate-700">Bersihkan percobaan</button>
+      {tab === "list" ? (
+        <div className="grid h-[68px] shrink-0 grid-cols-[1.2fr_9rem_9rem_auto] items-end gap-2 overflow-hidden px-2 py-1.5">
+          <Field label="Cari nomor pelanggan"><Input value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") search(); }} placeholder="Nomor pelanggan" /></Field>
+          <Field label="Jenis">
+            <Select value={kind} onChange={(event) => setKind(event.target.value)}>
+              <option value="semua">Semua</option>
+              <option value="prepaid">Prepaid</option>
+              <option value="postpaid">Postpaid</option>
+            </Select>
+          </Field>
+          <Field label="Status">
+            <Select value={status} onChange={(event) => setStatus(event.target.value)}>
+              <option value="success">Sukses</option>
+              <option value="pending">Pending</option>
+              <option value="gagal">Gagal</option>
+              <option value="semua">Semua</option>
+            </Select>
+          </Field>
+          <div className="flex gap-2">
+            <button type="button" onClick={search} className="h-10 rounded-lg bg-amber-500 px-4 text-sm font-bold text-white">Cari / Refresh</button>
+            <button type="button" onClick={() => void cleanupTrials()} className="h-10 rounded-lg border border-slate-300 px-3 text-sm font-bold text-slate-700">Bersihkan percobaan</button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="grid h-[68px] shrink-0 grid-cols-[1fr_10rem_1fr_auto] items-end gap-2 overflow-hidden px-2 py-1.5">
+          <Field label="ID / nomor pelanggan"><Input value={manualId} onChange={(event) => setManualId(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") search(); }} placeholder="ID pelanggan atau referensi" /></Field>
+          <Field label="Tanggal"><Input type="date" value={manualDate} onChange={(event) => setManualDate(event.target.value)} /></Field>
+          <Field label="Produk"><Input value={manualProduct} onChange={(event) => setManualProduct(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") search(); }} placeholder="PLN, PDAM, pulsa" /></Field>
+          <button type="button" onClick={search} className="h-10 rounded-lg bg-amber-500 px-4 text-sm font-bold text-white">Cari struk</button>
+        </div>
+      )}
       {cleanupNote && <p className="px-3 text-xs font-semibold text-slate-600">{cleanupNote}</p>}
+      {printNote && <p className="px-3 text-xs font-semibold text-slate-700">{printNote}</p>}
       <div className="min-h-0 flex-1 overflow-auto">
         <table className="w-full table-fixed text-left text-xs">
           <thead className="sticky top-0 z-10 bg-slate-100 text-slate-500">
-            <tr>{["Aksi", "Produk", "ID Pelanggan", "Nama Pelanggan", "Nominal", "Status", "Tanggal/Jam"].map((head) => <th key={head} className="px-3 py-2 font-semibold">{head}</th>)}</tr>
+            <tr>{(tab === "manual" ? ["Aksi", "Produk", "ID Pelanggan", "Token/SN", "Ref", "Total", "Tanggal/Jam"] : ["Aksi", "Produk", "ID Pelanggan", "Nama Pelanggan", "Nominal", "Status", "Tanggal/Jam"]).map((head) => <th key={head} className="px-3 py-2 font-semibold">{head}</th>)}</tr>
           </thead>
           <tbody>
-            {slice.length === 0 && <tr><td colSpan={7} className="px-3 py-8 text-center text-slate-400">Belum ada transaksi pada filter ini.</td></tr>}
+            {slice.length === 0 && <tr><td colSpan={7} className="px-3 py-8 text-center text-slate-400">{tab === "manual" ? "Isi ID, tanggal, atau produk, lalu tekan Cari struk." : "Belum ada transaksi pada filter ini."}</td></tr>}
             {slice.map((sale) => {
               const on = picked.includes(sale.id);
+              const slip = receiptOf(sale);
               return (
                 <tr key={sale.id} className={`border-t border-slate-100 text-slate-700 ${on ? "bg-amber-50" : ""}`}>
                   <td className="px-3 py-2">
                     <div className="flex flex-wrap gap-1">
-                      <button type="button" onClick={() => setPicked((rows) => rows.includes(sale.id) ? rows.filter((id) => id !== sale.id) : [...rows, sale.id])} className={`rounded-md px-2 py-1 text-[11px] font-bold ${on ? "bg-amber-500 text-white" : "bg-slate-800 text-white"}`}>{on ? "DIPILIH" : "PILIH"}</button>
-                      <button type="button" onClick={() => reprintOne(sale)} className="rounded-md bg-sky-700 px-2 py-1 text-[11px] font-bold text-white">Cetak Ulang</button>
+                      {tab === "manual" && <button type="button" onClick={() => setPicked((rows) => rows.includes(sale.id) ? rows.filter((id) => id !== sale.id) : [...rows, sale.id])} className={`rounded-md px-2 py-1 text-[11px] font-bold ${on ? "bg-amber-500 text-white" : "bg-slate-800 text-white"}`}>{on ? "DIPILIH" : "PILIH"}</button>}
+                      <button type="button" onClick={() => reprintOne(sale)} disabled={!isProductionSuccess(sale.status)} className="rounded-md bg-sky-700 px-2 py-1 text-[11px] font-bold text-white disabled:opacity-40">Cetak Ulang</button>
                     </div>
                   </td>
-                  <td className="px-3 py-2">{sale.product}</td>
+                  <td className="px-3 py-2">{slip.product}</td>
                   <td className="px-3 py-2 font-mono">{sale.customerNumber}</td>
-                  <td className="px-3 py-2">{sale.customerName}</td>
-                  <td className="px-3 py-2 font-semibold">{formatRupiah(sale.amount)}</td>
-                  <td className="px-3 py-2">{statusLabel(sale.status)}</td>
+                  {tab === "manual" ? (
+                    <>
+                      <td className="break-all px-3 py-2 font-mono text-[11px]">{slip.sn || "—"}</td>
+                      <td className="break-all px-3 py-2 font-mono text-[11px]">{slip.ref}</td>
+                      <td className="px-3 py-2 font-semibold">{formatRupiah(slip.total)}<div className="text-[11px] font-normal text-slate-500">Tagihan {formatRupiah(slip.tagihan)} · Admin {formatRupiah(slip.admin)}</div></td>
+                    </>
+                  ) : (
+                    <>
+                      <td className="px-3 py-2">{sale.customerName}</td>
+                      <td className="px-3 py-2 font-semibold">{formatRupiah(sale.amount)}</td>
+                      <td className="px-3 py-2">{statusLabel(sale.status)}{isPrepaidSale(sale) ? " · Prepaid" : " · Postpaid"}</td>
+                    </>
+                  )}
                   <td className="px-3 py-2">{formatWaktu(sale.createdAt)}</td>
                 </tr>
               );
@@ -2509,7 +2581,7 @@ export function LoketStatusPage() {
         <div className="text-base font-black">{tab === "manual" ? `${selected.length} transaksi dipilih · Total ${formatRupiah(selectedTotal)}` : `${rows.length} transaksi`}</div>
         {tab === "manual" ? (
           <button type="button" onClick={reprint} disabled={selected.length === 0} className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-bold text-slate-900 disabled:opacity-40">Cetak Ulang ({selected.length})</button>
-        ) : <span className="text-xs text-slate-400">Cetak ulang memakai data struk di server</span>}
+        ) : <span className="text-xs text-slate-300">Cetak Ulang langsung membuka printer sesuai format loket</span>}
       </div>
     </section>
   );

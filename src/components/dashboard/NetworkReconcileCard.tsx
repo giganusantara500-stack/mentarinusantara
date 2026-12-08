@@ -85,12 +85,12 @@ export function NetworkReconcileCard() {
           <div className="rounded-xl border border-slate-200 px-3 py-3">
             <div className="text-xs text-slate-500">Total Saldo Beredar di Jaringan</div>
             <div className="text-2xl font-black text-slate-950">{data ? formatRupiah(data.network) : "—"}</div>
-            <p className="mt-1 text-xs text-slate-500">Loket + Sub Mitra + Mitra.</p>
+            <p className="mt-1 text-xs text-slate-500">Saldo aktif Mitra + Sub Mitra + Loket. Bukan Saldo Utama.</p>
           </div>
           <div className="rounded-xl border border-slate-200 px-3 py-3">
             <div className="text-xs text-slate-500">Saldo Utama Super Admin</div>
             <div className="text-2xl font-black text-slate-950">{data ? formatRupiah(data.utama) : "—"}</div>
-            <p className="mt-1 text-xs text-slate-500">Akumulasi fee / selisih admin. Mutasinya ada di riwayat Saldo Utama.</p>
+            <p className="mt-1 text-xs text-slate-500">Khusus akumulasi fee/profit. Bukan saldo loket.</p>
           </div>
           <div className="rounded-xl border border-slate-200 px-3 py-3">
             <div className="text-xs text-slate-500">Total Saldo Penyedia H2H</div>
@@ -105,7 +105,7 @@ export function NetworkReconcileCard() {
           <Metric
             label="Outstanding aktif"
             value={data ? (data.outstandingReady ? formatRupiah(data.outstanding) : "Belum terbaca") : "—"}
-            hint={data?.outstandingReady ? `${data.outstandingCount} transaksi pending dalam 15 menit terakhir` : "Transaksi pending belum terbaca"}
+            hint={data?.outstandingReady ? `${data.outstandingCount} transaksi pending. Hilang dari OS saat sukses atau gagal.` : "Transaksi pending belum terbaca"}
           />
         </div>
         {data?.providers && data.providers.length > 0 && (

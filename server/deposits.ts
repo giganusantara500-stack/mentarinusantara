@@ -1,7 +1,6 @@
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { DEPOSIT_ACCOUNTS } from "../src/lib/banks";
-import { LIVE_PENDING_MS } from "../src/lib/saleWindow";
 import { networkLoketIds, touchActivity } from "./accountAdmin";
 import { attachSaleReceipts, omitFeeBreakdown, requestedMode, runBillerPayment, syncPendingSales } from "./biller";
 import { digiflazzDeposit } from "./digiflazz";
@@ -244,7 +243,7 @@ export async function networkReconcile(env: Env, fresh = false) {
     readPages(env, "profiles?select=id,role,is_active,status").then((rows) => rows ?? readPages(env, "profiles?select=id,role,status")),
     readPages(env, "wallets?select=user_id,balance,status"),
     readPages(env, "platform_accounts?select=id,balance&id=in.(__pusat__,__fee__)"),
-    readPages(env, `transactions?select=amount&status=eq.pending&created_at=gte.${encodeURIComponent(new Date(Date.now() - LIVE_PENDING_MS).toISOString())}`),
+    readPages(env, "transactions?select=amount&status=eq.pending&channel=eq.production"),
     digiflazzDeposit(fresh).catch(() => ({ balance: null as number | null, error: "Saldo DigiFlazz tidak dapat dihubungi." })),
     rajabillerBalance(fresh).catch(() => ({ balance: null as number | null, error: "Saldo RajaBiller tidak dapat dihubungi." })),
   ]);
@@ -351,14 +350,27 @@ export async function handleDepositRequest(method: string, pathname: string, bod
           ? `&or=(submitra_id.eq.${caller.id},user_id.eq.${caller.id})`
           : `&or=(loket_id.eq.${caller.id},user_id.eq.${caller.id})`;
     try {
-      const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?select=id,invoice_code,user_id,product_id,product_name_snapshot,category_slug_snapshot,customer_number,amount,cost_price,sell_price,profit,status,provider_reference,note,created_at,completed_at,submitra_id,mitra_id,super_admin_id&order=created_at.desc&limit=100${scope}`, {
-        headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
-        signal: AbortSignal.timeout(4_000),
-      });
-      const rows = await response.json().catch(() => null);
-      if (!response.ok || !Array.isArray(rows)) {
+      const select = "id,invoice_code,user_id,product_id,product_name_snapshot,category_slug_snapshot,customer_number,amount,cost_price,sell_price,profit,status,provider_reference,note,created_at,completed_at,submitra_id,mitra_id,super_admin_id";
+      const headers = { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` };
+      const [recentRes, pendingRes] = await Promise.all([
+        fetch(`${env.supabaseUrl}/rest/v1/transactions?select=${select}&order=created_at.desc&limit=100${scope}`, { headers, signal: AbortSignal.timeout(4_000) }),
+        fetch(`${env.supabaseUrl}/rest/v1/transactions?select=${select}&status=eq.pending&channel=eq.production&order=created_at.desc&limit=200${scope}`, { headers, signal: AbortSignal.timeout(4_000) }),
+      ]);
+      const recent = await recentRes.json().catch(() => null);
+      const pending = await pendingRes.json().catch(() => null);
+      if (!recentRes.ok || !Array.isArray(recent)) {
         return { status: 200, body: { rows: [], unavailable: true, error: "Transaksi belum terbaca. Daftar di layar tidak diubah menjadi kosong." } };
       }
+      const merged = new Map<string, Record<string, unknown>>();
+      for (const row of recent) {
+        if (row && typeof row === "object" && typeof (row as { id?: string }).id === "string") merged.set((row as { id: string }).id, row as Record<string, unknown>);
+      }
+      if (pendingRes.ok && Array.isArray(pending)) {
+        for (const row of pending) {
+          if (row && typeof row === "object" && typeof (row as { id?: string }).id === "string") merged.set((row as { id: string }).id, row as Record<string, unknown>);
+        }
+      }
+      const rows = [...merged.values()].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
       return { status: 200, body: { rows } };
     } catch {
       return { status: 200, body: { rows: [], unavailable: true, error: "Transaksi belum terbaca. Daftar di layar tidak diubah menjadi kosong." } };
@@ -370,12 +382,11 @@ export async function handleDepositRequest(method: string, pathname: string, bod
     const cached = deskCache.get(caller.id);
     if (cached && Date.now() - cached.at < 8_000) return { status: 200, body: cached.body };
     const dayStart = encodeURIComponent(jakartaDayStartIso());
-    const pendingSince = encodeURIComponent(new Date(Date.now() - LIVE_PENDING_MS).toISOString());
     const owner = `user_id=eq.${caller.id}&channel=eq.production`;
     const [balanceRead, today, pending, identity] = await Promise.all([
       readWalletBalance(env, caller.id),
       amountsFor(env, `${owner}&status=eq.success&created_at=gte.${dayStart}`),
-      amountsFor(env, `${owner}&status=eq.pending&created_at=gte.${pendingSince}`),
+      amountsFor(env, `${owner}&status=eq.pending`),
       caller.role === "loket" ? accountIdentity(env, caller.id) : Promise.resolve(null),
     ]);
     const salesReady = today != null && pending != null;

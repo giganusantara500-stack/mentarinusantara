@@ -9,3 +9,7 @@ export function isLivePending(status: string | undefined, createdAt: string | un
   const at = new Date(createdAt).getTime();
   return Number.isFinite(at) && now - at >= 0 && now - at < LIVE_PENDING_MS;
 }
+
+export function isOutstanding(status: string | undefined) {
+  return status === "pending";
+}

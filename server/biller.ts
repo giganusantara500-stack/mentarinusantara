@@ -1139,8 +1139,8 @@ async function readSaleStatus(env: LedgerEnv, id: string) {
   }
 }
 
-async function debitExists(env: LedgerEnv, refId: string) {
-  if (!env.supabaseUrl || !env.serviceRoleKey || !refId) return false;
+async function debitTrail(env: LedgerEnv, refId: string): Promise<"present" | "missing" | "unread"> {
+  if (!env.supabaseUrl || !env.serviceRoleKey || !refId) return "unread";
   const key = `${refId}:debit`;
   try {
     const response = await fetch(`${env.supabaseUrl}/rest/v1/fund_entries?idempotency_key=eq.${encodeURIComponent(key)}&select=id&limit=1`, {
@@ -1148,10 +1148,15 @@ async function debitExists(env: LedgerEnv, refId: string) {
       signal: AbortSignal.timeout(8_000),
     });
     const rows = await response.json().catch(() => null);
-    return response.ok && Array.isArray(rows) && rows.length > 0;
+    if (!response.ok || !Array.isArray(rows)) return "unread";
+    return rows.length > 0 ? "present" : "missing";
   } catch {
-    return false;
+    return "unread";
   }
+}
+
+async function debitExists(env: LedgerEnv, refId: string) {
+  return (await debitTrail(env, refId)) === "present";
 }
 
 async function markSaleSuccess(env: LedgerEnv, id: string) {
@@ -1209,10 +1214,60 @@ async function confirmRecorded(env: LedgerEnv, actorId: string, sale: Parameters
     }
     if (again.error) settled = { ...again, sale: again.sale || settled.sale };
   }
+  if (outcome === "success" && recorded === "success") {
+    const trail = await debitTrail(env, sale.clientRef);
+    if (trail === "missing") {
+      if (id) await markSalePending(env, id);
+      recorded = "pending";
+      settled = {
+        ...settled,
+        error: "Mutasi saldo tidak tercatat. Transaksi tidak dianggap sukses. Saldo tidak dipotong.",
+        sale: settled.sale ? { ...settled.sale, status: "pending" } : settled.sale,
+        status: 409,
+      };
+    }
+  }
+  if (outcome !== "success" && recorded === "success") {
+    const trail = await debitTrail(env, sale.clientRef);
+    if (trail === "missing") {
+      if (id && outcome === "failed") await markSaleFailed(env, id);
+      recorded = outcome;
+    }
+  }
   if (outcome === "success" && recorded !== "success" && !settled.error) {
     settled = { ...settled, error: `Pembukuan masih ${recorded || "tertahan"}. Saldo loket tidak berubah.` };
   }
   return { settled, recorded };
+}
+
+async function markSaleFailed(env: LedgerEnv, id: string) {
+  if (!env.supabaseUrl || !env.serviceRoleKey || !id) return;
+  await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=eq.${encodeURIComponent(id)}&status=eq.success`, {
+    method: "PATCH",
+    headers: {
+      apikey: env.serviceRoleKey,
+      Authorization: `Bearer ${env.serviceRoleKey}`,
+      "Content-Type": "application/json",
+      Prefer: "return=minimal",
+    },
+    body: JSON.stringify({ status: "failed", completed_at: new Date().toISOString() }),
+    signal: AbortSignal.timeout(8_000),
+  }).catch(() => undefined);
+}
+
+async function markSalePending(env: LedgerEnv, id: string) {
+  if (!env.supabaseUrl || !env.serviceRoleKey || !id) return;
+  await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=eq.${encodeURIComponent(id)}&status=eq.success`, {
+    method: "PATCH",
+    headers: {
+      apikey: env.serviceRoleKey,
+      Authorization: `Bearer ${env.serviceRoleKey}`,
+      "Content-Type": "application/json",
+      Prefer: "return=minimal",
+    },
+    body: JSON.stringify({ status: "pending", completed_at: null }),
+    signal: AbortSignal.timeout(8_000),
+  }).catch(() => undefined);
 }
 
 async function reopenFailedSale(env: LedgerEnv, id: string) {

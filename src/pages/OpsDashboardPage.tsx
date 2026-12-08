@@ -5,7 +5,7 @@ import { supabase } from "@/lib/supabase";
 import { PageContainer } from "@/components/PageContainer";
 import { CapaianChart } from "@/components/dashboard/CapaianChart";
 import { WelcomeGreeting } from "@/components/dashboard/WelcomeGreeting";
-import { isLivePending } from "@/lib/saleWindow";
+import { isOutstanding } from "@/lib/saleWindow";
 import { formatRupiah, knownMoney } from "@/lib/format";
 import { apiUrl } from "@/lib/apiBase";
 import { buildThreeMonthSheets, buildThreeMonthSums, isCountedSale } from "@/lib/sheetChart";
@@ -254,7 +254,8 @@ export function OpsDashboardPage() {
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const today = archive.filter((row) => row.status === "success" && new Date(row.created_at) >= todayStart);
   const month = archive.filter((row) => row.status === "success" && new Date(row.created_at) >= monthStart);
-  const outstanding = transactions.filter((row) => isLivePending(row.status, row.created_at) && (!networkView || networkLoketIds.has(row.user_id))).reduce((sum, row) => sum + Number(row.amount), 0);
+  const outstandingRows = transactions.filter((row) => isOutstanding(row.status) && (!networkView || networkLoketIds.has(row.user_id)));
+  const outstanding = outstandingRows.reduce((sum, row) => sum + Number(row.amount), 0);
   const approved = scopedTickets.filter((ticket) => ticket.status === "approved");
   const cmsToday = approved.filter((ticket) => cmsWhen(ticket) >= todayStart);
   const cmsMonth = approved.filter((ticket) => cmsWhen(ticket) >= monthStart);
@@ -266,7 +267,8 @@ export function OpsDashboardPage() {
   const todayAmount = rollup ? rollup.today.amount : sum(today);
   const monthCount = rollup ? rollup.month.count : month.length;
   const monthAmount = rollup ? rollup.month.amount : sum(month);
-  const pendingAmount = rollup ? rollup.pending.amount : outstanding;
+  const pendingAmount = loading && rollup ? rollup.pending.amount : outstanding;
+  const pendingCount = loading && rollup ? rollup.pending.count : outstandingRows.length;
   const cmsWaiting = !cmsReady || (networkView && profilesLoading);
   const cards = networkView
     ? [
@@ -274,13 +276,13 @@ export function OpsDashboardPage() {
         { label: "Transaksi Bulan Ini", value: txWaiting ? "—" : formatRupiah(monthAmount), hint: `${monthCount} transaksi jaringan`, href: "/rekap", icon: CalendarDays, tone: "from-violet-600 to-purple-700" },
         { label: "CMS Hari Ini", value: cmsWaiting ? "—" : formatRupiah(sumCms(cmsToday)), hint: `${cmsToday.length} setoran disetujui`, href: "/deposit", icon: Landmark, tone: "from-amber-500 to-orange-600" },
         { label: "CMS Bulan Ini", value: cmsWaiting ? "—" : formatRupiah(sumCms(cmsMonth)), hint: `${cmsMonth.length} setoran disetujui`, href: "/deposit", icon: Wallet, tone: "from-emerald-500 to-teal-600" },
-        { label: "Total Outstanding", value: txWaiting ? "—" : formatRupiah(pendingAmount), hint: "Transaksi pending jaringan", href: "/outstanding", icon: BadgeAlert, tone: "from-rose-500 to-pink-600" },
+        { label: "Total Outstanding", value: txWaiting ? "—" : formatRupiah(pendingAmount), hint: txWaiting ? "Transaksi pending jaringan" : `${pendingCount} transaksi pending. Hilang dari OS saat sukses atau gagal.`, href: "/outstanding", icon: BadgeAlert, tone: "from-rose-500 to-pink-600" },
       ]
     : [
         { label: "Saldo Penyedia H2H", value: providerBalance == null ? "Belum terbaca" : formatRupiah(providerBalance), hint: providers.length ? providers.map((item) => `${item.name}${item.role ? ` ${item.role}` : ""} ${item.balance == null ? "belum terbaca" : formatRupiah(item.balance)}`).join(" · ") : "RajaBiller jalur utama + DigiFlazz cadangan", href: "/setoran", icon: Landmark, tone: "from-sky-500 to-cyan-600" },
-        { label: "Total Saldo Beredar", value: circulating ? formatRupiah(circulating.network) : "—", hint: circulating ? `Mitra ${formatRupiah(circulating.mitra)} · Sub Mitra ${formatRupiah(circulating.submitra)} · Loket ${formatRupiah(circulating.loket)}` : "Mitra, Sub Mitra, dan Loket", href: "/setoran", icon: Wallet, tone: "from-violet-600 to-purple-700" },
-        { label: "Saldo Utama / Akumulasi Fee", value: mainBalance == null ? "—" : formatRupiah(mainBalance + feeBalance), hint: "Fee transaksi sukses. Tidak berkurang saat deposit disetujui.", href: "/laporan-fee", icon: Activity, tone: "from-amber-500 to-orange-600" },
-        { label: "Transaksi & Pending", value: txWaiting ? "—" : formatRupiah(todayAmount), hint: txWaiting ? "Memuat ringkasan transaksi" : `Hari ini ${todayCount} transaksi · bulan ini ${formatRupiah(monthAmount)} · pending ${formatRupiah(pendingAmount)}`, href: "/transaksi", icon: BadgeAlert, tone: "from-emerald-500 to-teal-600" },
+        { label: "Total Saldo Beredar", value: circulating ? formatRupiah(circulating.network) : "—", hint: circulating ? `Saldo aktif Mitra ${formatRupiah(circulating.mitra)} + Sub Mitra ${formatRupiah(circulating.submitra)} + Loket ${formatRupiah(circulating.loket)}. Bukan Saldo Utama.` : "Saldo aktif Mitra + Sub Mitra + Loket. Bukan Saldo Utama.", href: "/setoran", icon: Wallet, tone: "from-violet-600 to-purple-700" },
+        { label: "Saldo Utama · Akumulasi Fee", value: mainBalance == null ? "—" : formatRupiah(mainBalance + feeBalance), hint: "Khusus akumulasi fee/profit transaksi sukses. Bukan saldo loket.", href: "/laporan-fee", icon: Activity, tone: "from-amber-500 to-orange-600" },
+        { label: "Transaksi & Pending", value: txWaiting ? "—" : formatRupiah(todayAmount), hint: txWaiting ? "Memuat ringkasan transaksi" : `Hari ini ${todayCount} transaksi · bulan ini ${formatRupiah(monthAmount)} · OS ${pendingCount} pending ${formatRupiah(pendingAmount)}`, href: "/outstanding", icon: BadgeAlert, tone: "from-emerald-500 to-teal-600" },
       ];
   return (
     <PageContainer className="flex h-full min-h-0 flex-1 flex-col">
@@ -289,9 +291,9 @@ export function OpsDashboardPage() {
           <Wallet size={16} />
         </span>
         <div className="min-w-0">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-200">{role === "submitra" ? "Saldo" : "Saldo Utama"}</div>
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-200">{role === "submitra" ? "Saldo" : role === "superadmin" ? "Saldo Utama · Akumulasi Fee" : "Saldo Utama"}</div>
           <div className="text-lg font-bold leading-none tabular-nums">{mainBalance === null ? "—" : formatRupiah(mainBalance)}</div>
-          {role === "superadmin" && <div className="mt-1 text-[11px] text-amber-100/80">Akumulasi fee dari transaksi sukses. Tidak berkurang saat deposit disetujui.{reconciledGap == null ? "" : reconciledGap < 0 ? ` Posisi H2H: Perlu Top-Up ${formatRupiah(-reconciledGap)}.` : " Posisi H2H: Aman."}</div>}
+          {role === "superadmin" && <div className="mt-1 text-[11px] text-amber-100/80">Khusus akumulasi fee/profit. Bukan saldo loket dan bukan Total Saldo Beredar.{reconciledGap == null ? "" : reconciledGap < 0 ? ` Posisi H2H: Perlu Top-Up ${formatRupiah(-reconciledGap)}.` : " Posisi H2H: Aman."}</div>}
         </div>
         {role === "mitra" && tickets.some((ticket) => ticket.loketId === profile.id) && (
           <button type="button" onClick={() => { window.location.hash = "/deposit"; }} className="hidden rounded-lg bg-white/10 px-3 py-1 text-left text-[11px] leading-snug sm:block">
