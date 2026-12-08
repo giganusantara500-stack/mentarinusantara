@@ -135,7 +135,7 @@ async function ledgerApi(env: LedgerEnv, action: string, actorId: string, payloa
       error: missingFunction
         ? `Fungsi saldo di database belum terpasang. ${detail}`
         : clientRefClash
-          ? `Variabel client_ref di fungsi saldo bentrok dengan kolom yang sudah ada. ${detail}`
+          ? `Kunci pembayaran di fungsi saldo masih memakai nama client_ref. Jalankan SQL 20261209020000_ledger_v_client_ref.sql di Supabase. ${detail}`
           : (detail || "Database saldo menolak permintaan."),
       status: response.status || 500,
     };
