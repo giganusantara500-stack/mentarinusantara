@@ -138,9 +138,25 @@ function createWindow() {
     event.preventDefault();
     win.setTitle(WINDOW_TITLE);
   });
+  const installPrintHook = () => {
+    if (contentView.webContents.isDestroyed()) return;
+    contentView.webContents.executeJavaScript(`(() => {
+      if (window.__mentariPrintHook) return;
+      window.__mentariPrintHook = true;
+      window.print = function () {
+        const api = window.loketDesktop;
+        if (!api) return;
+        const job = window.__mentariPrintJob;
+        if (job && typeof api.printSlip === "function") return api.printSlip(job);
+        if (typeof api.printPage === "function") return api.printPage();
+      };
+    })()`).catch(() => undefined);
+  };
+  contentView.webContents.on("dom-ready", installPrintHook);
   contentView.webContents.on("did-finish-load", () => {
     reveal(win);
     sendMaximized();
+    installPrintHook();
   });
   contentView.webContents.on("did-fail-load", (_event, code, _desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3) return;
@@ -185,6 +201,10 @@ ipcMain.on("window-chrome-ready", (event) => {
   sendMaximized();
 });
 
+function normalizePrinter(value) {
+  return String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
 function readPrintJob(job) {
   if (!job || typeof job.html !== "string") return null;
   const html = job.html;
@@ -194,22 +214,74 @@ function readPrintJob(job) {
   if (!Number.isFinite(widthMm) || !Number.isFinite(heightMm)) return null;
   if (widthMm < 40 || widthMm > 300 || heightMm < 20 || heightMm > 400) return null;
   const deviceName = typeof job.deviceName === "string" ? job.deviceName.trim().slice(0, 120) : "";
-  return { html, widthMm, heightMm, deviceName };
+  return { html, widthMm, heightMm, deviceName, silent: job.silent !== false };
 }
 
 function matchPrinter(printers, wanted) {
-  const name = wanted.trim().toLowerCase();
   const list = Array.isArray(printers) ? printers : [];
-  if (name) {
-    const exact = list.find((item) => String(item.name || "").toLowerCase() === name);
+  const needle = normalizePrinter(wanted);
+  if (needle) {
+    const exact = list.find((item) => normalizePrinter(item.name) === needle || normalizePrinter(item.displayName) === needle);
     if (exact) return exact;
     const partial = list.find((item) => {
-      const current = String(item.name || "").toLowerCase();
-      return current.includes(name) || name.includes(current);
+      const name = normalizePrinter(item.name);
+      const display = normalizePrinter(item.displayName);
+      return (name && (name.includes(needle) || needle.includes(name))) || (display && (display.includes(needle) || needle.includes(display)));
     });
     if (partial) return partial;
   }
-  return list.find((item) => item.isDefault) || list[0] || null;
+  return list.find((item) => item.isDefault) || null;
+}
+
+function paperFromFormat(format) {
+  if (format === "STRUK/4" || format === "STRUK/2T-HALF") return { widthMm: 210, heightMm: 74 };
+  if (format === "STRUK/3") return { widthMm: 210, heightMm: 99 };
+  if (format === "STRUK/3T-HALF") return { widthMm: 210, heightMm: 49.5 };
+  if (format === "STRUK/2" || format === "STRUK/2T") return { widthMm: 210, heightMm: 148.5 };
+  if (format === "TERMAL") return { widthMm: 80, heightMm: 96 };
+  return null;
+}
+
+function printOptions(silent, deviceName, size) {
+  const options = {
+    silent,
+    printBackground: true,
+    margins: { marginType: "none" },
+    landscape: false,
+    copies: 1,
+    header: "",
+    footer: "",
+  };
+  if (deviceName) options.deviceName = deviceName;
+  if (silent && size) {
+    options.pageSize = {
+      width: Math.round(size.widthMm * 1000),
+      height: Math.round(size.heightMm * 1000),
+    };
+  }
+  return options;
+}
+
+function sendToPrinter(contents, options) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve({ ok: false, reason: "timeout" }), 25000);
+    try {
+      contents.print(options, (success, failureReason) => {
+        clearTimeout(timer);
+        resolve({ ok: Boolean(success), reason: failureReason || "" });
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      resolve({ ok: false, reason: String(error && error.message ? error.message : error) });
+    }
+  });
+}
+
+async function silentPrint(contents, deviceName, size) {
+  const first = await sendToPrinter(contents, printOptions(true, deviceName, size));
+  if (first.ok || first.reason !== "Invalid printer settings" || !size) return first.ok;
+  const second = await sendToPrinter(contents, printOptions(true, deviceName, null));
+  return second.ok;
 }
 
 async function printSlipJob(event, raw) {
@@ -224,6 +296,7 @@ async function printSlipJob(event, raw) {
     printers = [];
   }
   const device = matchPrinter(printers, job.deviceName);
+  const deviceName = device && device.name ? device.name : "";
   const printWin = new BrowserWindow({
     show: false,
     frame: false,
@@ -239,27 +312,13 @@ async function printSlipJob(event, raw) {
   try {
     await printWin.loadURL("about:blank");
     await printWin.webContents.executeJavaScript(`document.open();document.write(${JSON.stringify(job.html)});document.close();true;`);
-    const ok = await new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(false), 25000);
-      printWin.webContents.print({
-        silent: true,
-        printBackground: false,
-        deviceName: device?.name || "",
-        margins: { marginType: "none" },
-        landscape: false,
-        pagesPerSheet: 1,
-        copies: 1,
-        collate: false,
-        preferCSSPageSize: true,
-        pageSize: {
-          width: Math.round(job.widthMm * 1000),
-          height: Math.round(job.heightMm * 1000),
-        },
-      }, (success) => {
-        clearTimeout(timer);
-        resolve(Boolean(success));
-      });
-    });
+    await printWin.webContents.executeJavaScript("new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+    if (!job.silent) {
+      const dialog = await sendToPrinter(printWin.webContents, printOptions(false, "", null));
+      return { ok: dialog.ok };
+    }
+    const ok = await silentPrint(printWin.webContents, deviceName, { widthMm: job.widthMm, heightMm: job.heightMm });
+    await new Promise((resolve) => setTimeout(resolve, 300));
     return { ok };
   } catch {
     return { ok: false };
@@ -268,12 +327,51 @@ async function printSlipJob(event, raw) {
   }
 }
 
+async function printCurrentPage(event) {
+  const page = pageContents();
+  if (!page || !event.sender || event.sender.id !== page.id) return { ok: false };
+  let settings = null;
+  try {
+    settings = await page.executeJavaScript(`(() => {
+      const keys = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (key && key.indexOf("mentari-printer-setting:") === 0) keys.push(key);
+      }
+      const preferred = keys.find((key) => key !== "mentari-printer-setting:loket") || keys[0];
+      if (!preferred) return null;
+      try { return JSON.parse(localStorage.getItem(preferred) || "null"); } catch (error) { return null; }
+    })()`);
+  } catch {
+    settings = null;
+  }
+  const kind = settings && typeof settings.kind === "string" ? settings.kind : "dotmatrix";
+  if (kind === "tinta" || kind === "pdf") {
+    const dialog = await sendToPrinter(page, printOptions(false, "", null));
+    return { ok: dialog.ok };
+  }
+  let printers = [];
+  try {
+    printers = await page.getPrintersAsync();
+  } catch {
+    printers = [];
+  }
+  const wanted = settings && typeof settings.printer === "string" ? settings.printer : "";
+  const device = matchPrinter(printers, wanted);
+  const size = paperFromFormat(settings && settings.format);
+  const ok = await silentPrint(page, device && device.name ? device.name : "", size);
+  return { ok };
+}
+
 let printQueue = Promise.resolve();
-ipcMain.handle("loket-print-slip", (event, job) => {
-  const run = printQueue.then(() => printSlipJob(event, job));
+function queuePrint(task) {
+  const run = printQueue.then(task);
   printQueue = run.then(() => undefined, () => undefined);
   return run;
-});
+}
+
+ipcMain.handle("loket-print-slip", (event, job) => queuePrint(() => printSlipJob(event, job)));
+ipcMain.handle("loket-print-page", (event) => queuePrint(() => printCurrentPage(event)));
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);

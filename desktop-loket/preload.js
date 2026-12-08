@@ -24,6 +24,9 @@ contextBridge.exposeInMainWorld("loketDesktop", {
   printSlip(job) {
     return ipcRenderer.invoke("loket-print-slip", job);
   },
+  printPage() {
+    return ipcRenderer.invoke("loket-print-page");
+  },
 });
 
 const SLOT_ID = "loket-caption-slot";

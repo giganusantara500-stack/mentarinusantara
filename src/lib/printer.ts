@@ -461,13 +461,16 @@ function printInPage(spec: SheetSpec, markup: string) {
   return true;
 }
 
-function printDirect(spec: SheetSpec, markup: string, printerName: string) {
-  const html = receiptDocument(spec, markup);
-  const silent = window.loketDesktop?.printSlip;
-  if (!silent) return printInPage(spec, markup);
-  void silent({ html, deviceName: printerName, widthMm: spec.formW, heightMm: spec.bandMm }).then((result) => {
-    if (result && result.ok === false) printInPage(spec, markup);
-  }).catch(() => printInPage(spec, markup));
+function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, silent: boolean) {
+  const printSlip = window.loketDesktop?.printSlip;
+  if (!printSlip) return false;
+  void printSlip({
+    html: receiptDocument(spec, markup),
+    deviceName: printerName,
+    widthMm: spec.formW,
+    heightMm: spec.bandMm,
+    silent,
+  });
   return true;
 }
 
@@ -478,6 +481,8 @@ export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], l
   if (rendered.pages.length === 0) return false;
   const spec = sheetSpec(stored.format);
   const markup = slipMarkup(rendered);
-  if (printsDirect(stored)) return printDirect(spec, markup, stored.printer);
+  const silent = printsDirect(stored);
+  if (printOnDesktop(spec, markup, stored.printer, silent)) return true;
+  if (window.loketDesktop) return true;
   return printInPage(spec, markup);
 }
