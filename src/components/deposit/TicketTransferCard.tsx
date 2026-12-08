@@ -24,13 +24,11 @@ export function TicketTransferCard({
   now,
   onRefresh,
   onCancel,
-  onClaim,
 }: {
   ticket: TransferTicket;
   now: number;
   onRefresh: () => void;
   onCancel?: () => void;
-  onClaim?: () => void;
 }) {
   const [qr, setQr] = useState("");
   const phase = ticketPhase(ticket, now);
@@ -91,7 +89,6 @@ export function TicketTransferCard({
         <div className="text-xs text-slate-500">Dibuat {formatWaktu(ticket.transferAt)}</div>
       </div>
       <div className="flex flex-wrap gap-2">
-        {ticket.status === "pending" && remain > 0 && !ticket.claimedAt && onClaim && <Button size="sm" variant="outline" onClick={onClaim}>Sudah transfer</Button>}
         <Button size="sm" variant="outline" onClick={onRefresh}>Perbarui status</Button>
         {onCancel && <Button size="sm" variant="danger" onClick={onCancel} disabled={ticket.status !== "pending"}>Batalkan tiket</Button>}
       </div>

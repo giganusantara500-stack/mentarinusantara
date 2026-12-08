@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { PageContainer } from "@/components/PageContainer";
 import { PageHeader } from "@/components/ui/Common";
@@ -25,6 +25,7 @@ export function DepositApprovalPage() {
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState("");
+  const decideLock = useRef("");
 
   const load = async () => {
     const session = await supabase.auth.getSession();
@@ -36,13 +37,23 @@ export function DepositApprovalPage() {
   useEffect(() => { load(); }, []);
 
   const decide = async (id: string, action: "approve" | "cancel") => {
+    if (decideLock.current) return;
+    decideLock.current = id + action;
     setBusyId(id);
     setError("");
-    const session = await supabase.auth.getSession();
-    const result = await depositRequest("/api/deposits/decide", "POST", session.data.session?.access_token ?? "", { id, action });
-    setBusyId("");
-    if (!result.ok) { setError(depositErrorText(result.status, result.body, "Keputusan gagal disimpan.")); return; }
-    await load();
+    try {
+      const session = await supabase.auth.getSession();
+      const result = await depositRequest("/api/deposits/decide", "POST", session.data.session?.access_token ?? "", { id, action });
+      const ticket = result.body.ticket as { status?: string } | undefined;
+      if (!result.ok || (action === "approve" && ticket?.status !== "approved")) {
+        setError(depositErrorText(result.status, result.body, "Persetujuan gagal. Saldo tidak berubah."));
+        return;
+      }
+      await load();
+    } finally {
+      decideLock.current = "";
+      setBusyId("");
+    }
   };
 
   return (

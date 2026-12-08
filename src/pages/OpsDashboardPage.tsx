@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { dbRoleToAppRole, useAuth } from "@/lib/auth";
 import { useNetworkLoketSales, useProfiles, useTransactions, type TransactionRow } from "@/lib/hooks";
 import { supabase } from "@/lib/supabase";
@@ -9,7 +9,7 @@ import { isOutstanding } from "@/lib/saleWindow";
 import { formatRupiah, knownMoney } from "@/lib/format";
 import { apiUrl } from "@/lib/apiBase";
 import { buildThreeMonthSheets, buildThreeMonthSums, isCountedSale } from "@/lib/sheetChart";
-import { depositRequest } from "@/lib/depositApi";
+import { depositErrorText, depositRequest } from "@/lib/depositApi";
 import { ticketPhase } from "@/lib/depositStatus";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -69,21 +69,28 @@ function DepositTasks({ tickets, onChanged }: { tickets: CmsTicket[]; onChanged:
   const [busy, setBusy] = useState("");
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState("");
-  const tasks = tickets.filter((ticket) => ticket.status === "pending" && ticketPhase(ticket, Date.now(), "admin").label !== "Kedaluwarsa");
+  const decideLock = useRef("");
+  const tasks = tickets.filter((ticket) => ticket.status === "pending");
   const decide = async (id: string, action: "approve" | "cancel") => {
+    if (decideLock.current) return;
+    decideLock.current = id + action;
     setBusy(id + action);
     setNote("");
     setProblem("");
-    const session = await supabase.auth.getSession();
-    const result = await depositRequest("/api/deposits/decide", "POST", session.data.session?.access_token ?? "", { id, action });
-    setBusy("");
-    const ticket = result.body.ticket as { status?: string; amount?: number; transferAmount?: number } | undefined;
-    if (!result.ok || (action === "approve" && ticket?.status !== "approved")) {
-      setProblem(String(result.body.error || "Persetujuan gagal. Saldo tidak berubah."));
-      return;
+    try {
+      const session = await supabase.auth.getSession();
+      const result = await depositRequest("/api/deposits/decide", "POST", session.data.session?.access_token ?? "", { id, action });
+      const ticket = result.body.ticket as { status?: string; amount?: number; transferAmount?: number } | undefined;
+      if (!result.ok || (action === "approve" && ticket?.status !== "approved")) {
+        setProblem(depositErrorText(result.status, result.body, "Persetujuan gagal. Saldo tidak berubah."));
+        return;
+      }
+      setNote(action === "approve" ? `Deposit disetujui. ${formatRupiah(Number(ticket?.amount) || Number(ticket?.transferAmount) || 0)} masuk ke saldo pemohon. Saldo Utama tidak berkurang.` : "Tiket dibatalkan.");
+      onChanged();
+    } finally {
+      decideLock.current = "";
+      setBusy("");
     }
-    setNote(action === "approve" ? `Deposit disetujui. ${formatRupiah(Number(ticket?.amount) || Number(ticket?.transferAmount) || 0)} masuk ke saldo pemohon. Saldo Utama tidak berkurang.` : "Tiket dibatalkan.");
-    onChanged();
   };
   return (
     <section className="mt-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">

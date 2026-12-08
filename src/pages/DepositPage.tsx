@@ -288,14 +288,6 @@ function DepositPanel({ onClose, tick, requestRefresh, page = false }: { onClose
     requestRefresh();
   };
 
-  const claimTicket = async () => {
-    if (!openTicket) return;
-    const session = await supabase.auth.getSession();
-    const result = await depositRequest("/api/deposits/claim", "POST", session.data.session?.access_token ?? "", { id: openTicket.id });
-    if (!result.ok) { setError(publicNote(depositErrorText(result.status, result.body, "Status tiket gagal diperbarui."), role)); return; }
-    await load();
-  };
-
   const decide = async (id: string, action: "approve" | "cancel") => {
     if (role !== "superadmin") return;
     const lock = id + action;
@@ -306,7 +298,11 @@ function DepositPanel({ onClose, tick, requestRefresh, page = false }: { onClose
     try {
       const session = await supabase.auth.getSession();
       const result = await depositRequest("/api/deposits/decide", "POST", session.data.session?.access_token ?? "", { id, action });
-      if (!result.ok) { setError(publicNote(depositErrorText(result.status, result.body, "Keputusan gagal disimpan."), role)); return; }
+      const ticket = result.body.ticket as { status?: string } | undefined;
+      if (!result.ok || (action === "approve" && ticket?.status !== "approved")) {
+        setError(publicNote(depositErrorText(result.status, result.body, "Persetujuan gagal. Saldo tidak berubah."), role));
+        return;
+      }
       await load();
     } finally {
       decideLock.current = "";
@@ -336,7 +332,7 @@ function DepositPanel({ onClose, tick, requestRefresh, page = false }: { onClose
         {!openTicket && <p className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">Tidak ada tiket yang sedang berjalan. Tiket dibatalkan dan kedaluwarsa tidak menghalangi pengajuan baru.</p>}
         {openTicket && (
           <div ref={receiptRef}>
-            <TicketTransferCard ticket={openTicket} now={now} onRefresh={refreshStatus} onCancel={cancelTicket} onClaim={claimTicket} />
+            <TicketTransferCard ticket={openTicket} now={now} onRefresh={refreshStatus} onCancel={cancelTicket} />
           </div>
         )}
         {canCreate ? <div className="space-y-3">
@@ -378,7 +374,7 @@ function DepositPanel({ onClose, tick, requestRefresh, page = false }: { onClose
       </Card>}
 
       {role === "superadmin" && tab === "pantauan" && <Card>
-        <CardHeader title="Antrean yang menunggu keputusan" subtitle={`${waiting.length} tiket menunggu. Setujui memindahkan saldo satu kali.`} />
+        <CardHeader title="Antrean yang menunggu keputusan" subtitle={`${waiting.length} tiket menunggu. Setujui menambah saldo pemohon. Saldo Utama tidak berkurang.`} />
         <div className="divide-y divide-slate-100">
           {waiting.length === 0 && <div className="p-6 text-center text-sm text-slate-500">Tidak ada tiket yang menunggu. Riwayat selesai ada di tab History.</div>}
           {waiting.map((ticket) => (
@@ -389,7 +385,7 @@ function DepositPanel({ onClose, tick, requestRefresh, page = false }: { onClose
               </div>
               <div className="flex items-center gap-2">
                 <Badge tone={ticketPhase(ticket, now, "admin").tone}>{ticketPhase(ticket, now, "admin").label}</Badge>
-                {ticket.status === "pending" && ticketPhase(ticket, now, "admin").label !== "Kedaluwarsa" && (
+                {ticket.status === "pending" && (
                   <>
                     <Button size="sm" disabled={decideId === `${ticket.id}approve`} onClick={() => decide(ticket.id, "approve")}>Setujui</Button>
                     <Button size="sm" variant="outline" disabled={decideId === `${ticket.id}cancel`} onClick={() => decide(ticket.id, "cancel")}>Tolak</Button>

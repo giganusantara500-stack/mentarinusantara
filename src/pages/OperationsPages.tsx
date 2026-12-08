@@ -211,6 +211,7 @@ export function ManageSetoranPage() {
   const [busyId, setBusyId] = useState("");
   const [note, setNote] = useState("");
   const [detail, setDetail] = useState<Ticket | null>(null);
+  const decideLock = useRef("");
   const globalQueue = isSuperAdmin;
   const networkIds = new Set(profiles.map((item) => item.id));
 
@@ -229,19 +230,25 @@ export function ManageSetoranPage() {
   }, []);
 
   const decide = async (id: string, action: "approve" | "cancel" | "pending" | "void") => {
+    if (decideLock.current) return;
+    decideLock.current = id + action;
     setBusyId(id);
     setDecideError("");
     setNote("");
-    const session = await supabase.auth.getSession();
-    const result = await depositRequest("/api/deposits/decide", "POST", session.data.session?.access_token ?? "", { id, action });
-    setBusyId("");
-    const ticket = result.body.ticket as Ticket | undefined;
-    if (!result.ok || (action === "approve" && ticket?.status !== "approved")) {
-      setDecideError(depositErrorText(result.status, result.body, "Persetujuan gagal. Saldo tidak berubah."));
-      return;
+    try {
+      const session = await supabase.auth.getSession();
+      const result = await depositRequest("/api/deposits/decide", "POST", session.data.session?.access_token ?? "", { id, action });
+      const ticket = result.body.ticket as Ticket | undefined;
+      if (!result.ok || (action === "approve" && ticket?.status !== "approved")) {
+        setDecideError(depositErrorText(result.status, result.body, "Persetujuan gagal. Saldo tidak berubah."));
+        return;
+      }
+      if (action === "approve") setNote(`Deposit disetujui. ${formatRupiah(Number(ticket?.amount) || Number(ticket?.transferAmount) || 0)} masuk ke saldo pemohon. Saldo Utama tidak berkurang.`);
+      await load();
+    } finally {
+      decideLock.current = "";
+      setBusyId("");
     }
-    if (action === "approve") setNote(`Deposit disetujui. ${formatRupiah(Number(ticket?.amount) || Number(ticket?.transferAmount) || 0)} masuk ke saldo pemohon. Saldo Utama tidak berkurang.`);
-    await load();
   };
 
   const loketOf = (ticket: Ticket) => {

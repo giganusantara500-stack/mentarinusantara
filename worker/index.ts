@@ -279,7 +279,7 @@ function waitBudget(kind: ProxyKind) {
   return 16_000;
 }
 
-function transportFailure(kind: ProxyKind, timedOut: boolean, detail: string) {
+function transportFailure(kind: ProxyKind, timedOut: boolean, detail: string, path = "") {
   const clipped = detail.slice(0, 160);
   if (kind === "inquiry") {
     return Response.json({
@@ -304,8 +304,13 @@ function transportFailure(kind: ProxyKind, timedOut: boolean, detail: string) {
     }, { status: 504 });
   }
   if (kind === "deposit") {
+    const deciding = path.includes("/deposits/decide");
     return Response.json({
-      error: "Server belum mengonfirmasi tiket deposit. Daftar tiket dimuat ulang. Tiket yang sama tidak dibuat ganda dan saldo tidak berubah.",
+      error: deciding
+        ? (timedOut
+          ? "Persetujuan deposit belum dijawab tepat waktu. Cek status tiket dan saldo sebelum menyetujui lagi. Saldo tidak berubah bila status masih menunggu."
+          : "Server menolak jawaban persetujuan deposit. Status tiket dan saldo tidak diubah. Coba lagi setelah daftar dimuat ulang.")
+        : "Server belum mengonfirmasi tiket deposit. Daftar tiket dimuat ulang. Tiket yang sama tidak dibuat ganda dan saldo tidak berubah.",
       statusText: "failed",
       balanceUnavailable: true,
       uncertain: true,
@@ -419,14 +424,14 @@ async function proxyApi(request: Request): Promise<Response> {
     const timedOut = aborted(error);
     const immediateEmpty = detail === "empty" && kind === "read" && Date.now() - started < 800;
     console.log(`[proxy] ${timedOut ? "waktu habis" : "sambungan putus"} ${incoming.pathname} ${detail.slice(0, 120)}`);
-    if (!immediateEmpty) return transportFailure(kind, timedOut, detail === "empty" ? "tanpa header HTTP, 0 byte" : detail);
+    if (!immediateEmpty) return transportFailure(kind, timedOut, detail === "empty" ? "tanpa header HTTP, 0 byte" : detail, incoming.pathname);
   }
   try {
     return parseHttpResponse(await exchange(method, path, request, body, waitMs), kind);
   } catch (error) {
     const detail = error instanceof Error ? error.message : "gangguan";
     console.log(`[proxy] ulang gagal ${incoming.pathname} ${detail.slice(0, 120)}`);
-    return transportFailure(kind, aborted(error), detail === "empty" ? "tanpa header HTTP, 0 byte" : detail);
+    return transportFailure(kind, aborted(error), detail === "empty" ? "tanpa header HTTP, 0 byte" : detail, incoming.pathname);
   }
 }
 
