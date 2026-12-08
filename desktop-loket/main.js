@@ -604,6 +604,8 @@ function compareVersion(left, right) {
 let lastStatus = null;
 let updateInflight = null;
 let lastUpdateResult = null;
+let pendingRelease = null;
+let updateMode = "";
 let bootUpdateDone = false;
 let bootUpdateScheduled = false;
 
@@ -724,8 +726,8 @@ function floorVersion(feeds) {
   }, "");
 }
 
-function downloadMessage(required, percent) {
-  const head = required ? "Pembaruan wajib. Sedang mengunduh pembaruan..." : "Ada pembaruan baru. Sedang mengunduh pembaruan...";
+function downloadMessage(percent) {
+  const head = "Sedang mengunduh & memasang pembaruan, mohon tunggu...";
   return percent > 0 && percent < 100 ? `${head} ${percent}%` : head;
 }
 
@@ -810,92 +812,142 @@ function fileSha512(file) {
   });
 }
 
-function finishUpdate(result) {
+function finishUpdate(result, phase) {
+  const resolved = phase || (result.updating ? "install" : result.available ? "available" : result.ok ? "done" : "error");
   publishStatus({
-    phase: result.updating ? "install" : result.ok ? "done" : "error",
+    phase: resolved,
     message: result.message,
     percent: result.updating ? 100 : 0,
     required: Boolean(result.required),
+    version: result.version || "",
   });
   lastUpdateResult = result;
   return result;
 }
 
-async function performUpdate() {
-  publishStatus({ phase: "check", message: "Memeriksa pembaruan...", percent: 0 });
+async function performCheck(announceCurrent) {
+  publishStatus({ phase: "check", message: "Memeriksa pembaruan...", percent: 0, required: false, version: "" });
   const feeds = await readReleaseFeeds();
   if (feeds.length === 0) {
+    pendingRelease = null;
     return finishUpdate({ ok: false, message: "Pembaruan belum bisa dicek. Periksa koneksi internet. Aplikasi tetap bisa dipakai." });
   }
   const newest = feeds.reduce((best, item) => preferRelease(best, item), null);
   const minimum = floorVersion(feeds);
   const required = Boolean(minimum) && compareVersion(APP_VERSION, minimum) < 0;
   if (!newest || compareVersion(newest.version, APP_VERSION) <= 0) {
-    return finishUpdate({ ok: true, required, message: `Aplikasi sudah yang terbaru (${APP_VERSION}). Tidak perlu dihapus atau dipasang ulang.` });
+    pendingRelease = null;
+    if (!announceCurrent) {
+      const current = { ok: true, required, message: "" };
+      publishStatus({ phase: "idle", message: "", percent: 0, required, version: APP_VERSION });
+      lastUpdateResult = current;
+      return current;
+    }
+    return finishUpdate({ ok: true, required, version: APP_VERSION, message: `Aplikasi sudah yang terbaru (${APP_VERSION}). Tidak perlu dihapus atau dipasang ulang.` });
   }
   const download = allowedDownload(newest.url);
   if (!download) {
+    pendingRelease = null;
     const message = required
       ? `Pembaruan wajib ${newest.version} sedang disiapkan. Aplikasi tetap bisa dipakai. Tidak perlu menghapus aplikasi lama.`
-      : `Ada pembaruan ${newest.version}. Pemasangan sedang disiapkan. Aplikasi tetap bisa dipakai. Tidak perlu menghapus aplikasi lama.`;
-    return finishUpdate({ ok: false, required, message });
+      : `Tersedia Pembaruan Aplikasi Mentari Nusantara (Versi ${newest.version}). Berkas pemasangan sedang disiapkan. Tidak perlu menghapus aplikasi lama.`;
+    return finishUpdate({ ok: false, required, version: newest.version, message });
   }
-  const dest = path.join(app.getPath("temp"), `MentariNusantara-Loket-Setup-${newest.version}.exe`);
+  pendingRelease = { version: newest.version, download, sha512: newest.sha512, size: newest.size, required };
+  if (required && updateMode !== "install") return performInstall();
+  return finishUpdate({
+    ok: true,
+    available: true,
+    required,
+    version: newest.version,
+    message: `Tersedia Pembaruan Aplikasi Mentari Nusantara (Versi ${newest.version})`,
+  }, "available");
+}
+
+async function performInstall() {
+  if (!pendingRelease) {
+    const checked = await performCheck(true);
+    if (!pendingRelease) return checked;
+  }
+  const release = pendingRelease;
+  pendingRelease = null;
+  const dest = path.join(app.getPath("temp"), `MentariNusantara-Loket-Setup-${release.version}.exe`);
   const part = `${dest}.download`;
-  publishStatus({ phase: "download", message: downloadMessage(required, 0), percent: 0, required });
+  publishStatus({ phase: "download", message: downloadMessage(0), percent: 0, required: release.required, version: release.version });
   try {
     await fs.promises.rm(part, { force: true }).catch(() => undefined);
-    await downloadTo(download, part, (percent) => {
-      publishStatus({ phase: "download", message: downloadMessage(required, percent), percent, required });
+    await downloadTo(release.download, part, (percent) => {
+      publishStatus({ phase: "download", message: downloadMessage(percent), percent, required: release.required, version: release.version });
     });
     const stat = await fs.promises.stat(part);
-    if (stat.size < 200_000 || (newest.size > 0 && stat.size + 4096 < newest.size)) {
+    if (stat.size < 200_000 || (release.size > 0 && stat.size + 4096 < release.size)) {
       await fs.promises.rm(part, { force: true }).catch(() => undefined);
-      return finishUpdate({ ok: false, message: "Berkas pembaruan belum lengkap. Aplikasi lama tetap dipakai. Tidak perlu dihapus." });
+      return finishUpdate({ ok: false, version: release.version, message: "Berkas pembaruan belum lengkap. Aplikasi lama tetap dipakai. Tidak perlu dihapus." });
     }
-    if (newest.sha512) {
+    if (release.sha512) {
       const hash = await fileSha512(part);
-      if (hash !== newest.sha512) {
+      if (hash !== release.sha512) {
         await fs.promises.rm(part, { force: true }).catch(() => undefined);
-        return finishUpdate({ ok: false, message: "Berkas pembaruan tidak cocok. Aplikasi lama tetap dipakai. Tidak perlu dihapus." });
+        return finishUpdate({ ok: false, version: release.version, message: "Berkas pembaruan tidak cocok. Aplikasi lama tetap dipakai. Tidak perlu dihapus." });
       }
     }
     await fs.promises.rm(dest, { force: true }).catch(() => undefined);
     await fs.promises.rename(part, dest);
   } catch {
     await fs.promises.rm(part, { force: true }).catch(() => undefined);
-    return finishUpdate({ ok: false, message: "Pembaruan belum terunduh. Periksa koneksi internet. Aplikasi tetap bisa dipakai." });
+    pendingRelease = release;
+    return finishUpdate({ ok: false, available: true, required: release.required, version: release.version, message: "Pembaruan belum terunduh. Periksa koneksi internet, lalu klik Perbarui Sekarang lagi." });
   }
-  return installDownloaded(dest, required);
+  return installDownloaded(dest, release.required, release.version);
 }
 
-function installDownloaded(file, required) {
-  const message = "Memasang pembaruan otomatis, aplikasi akan terbuka kembali...";
-  publishStatus({ phase: "install", message, percent: 100, required: Boolean(required) });
+function installDownloaded(file, required, version) {
+  const message = "Sedang mengunduh & memasang pembaruan, mohon tunggu...";
+  publishStatus({ phase: "install", message, percent: 100, required: Boolean(required), version: version || "" });
   let child;
   try {
     child = spawn(file, ["/S", "--force-run"], { detached: true, stdio: "ignore", windowsHide: true });
   } catch {
-    return finishUpdate({ ok: false, message: "Pembaruan sudah terunduh, tetapi belum terpasang. Tutup aplikasi lalu buka lagi. Tidak perlu menghapus aplikasi lama." });
+    return finishUpdate({ ok: false, version, message: "Pembaruan sudah terunduh, tetapi belum terpasang. Tutup aplikasi lalu buka lagi. Tidak perlu menghapus aplikasi lama." });
   }
   child.on("error", () => undefined);
   if (!child.pid) {
-    return finishUpdate({ ok: false, message: "Pembaruan sudah terunduh, tetapi belum terpasang. Tutup aplikasi lalu buka lagi. Tidak perlu menghapus aplikasi lama." });
+    return finishUpdate({ ok: false, version, message: "Pembaruan sudah terunduh, tetapi belum terpasang. Tutup aplikasi lalu buka lagi. Tidak perlu menghapus aplikasi lama." });
   }
   child.unref();
   setTimeout(() => app.quit(), 800);
-  return finishUpdate({ ok: true, updating: true, required: Boolean(required), message });
+  return finishUpdate({ ok: true, updating: true, required: Boolean(required), version, message });
+}
+
+function updateFailed() {
+  return finishUpdate({
+    ok: false,
+    message: "Pembaruan belum bisa dicek. Periksa koneksi internet. Aplikasi tetap bisa dipakai.",
+  });
 }
 
 function runUpdate(interactive) {
+  if (interactive) {
+    if (updateMode === "install" && updateInflight) return updateInflight;
+    const after = updateInflight || Promise.resolve();
+    updateMode = "install";
+    const job = after.then(() => performInstall(), () => performInstall()).catch(() => updateFailed());
+    updateInflight = job.finally(() => {
+      updateInflight = null;
+      updateMode = "";
+      bootUpdateDone = true;
+    });
+    return updateInflight;
+  }
   if (updateInflight) return updateInflight;
-  if (!interactive && bootUpdateDone && lastUpdateResult) return Promise.resolve(lastUpdateResult);
-  updateInflight = performUpdate().catch(() => finishUpdate({
-    ok: false,
-    message: "Pembaruan belum bisa dicek. Periksa koneksi internet. Aplikasi tetap bisa dipakai.",
-  })).finally(() => {
-    updateInflight = null;
-    if (!interactive) bootUpdateDone = true;
+  if (bootUpdateDone && lastUpdateResult) return Promise.resolve(lastUpdateResult);
+  updateMode = "check";
+  updateInflight = performCheck(false).catch(() => updateFailed()).finally(() => {
+    if (updateMode === "check") {
+      updateInflight = null;
+      updateMode = "";
+      bootUpdateDone = true;
+    }
   });
   return updateInflight;
 }

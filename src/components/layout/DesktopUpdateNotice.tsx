@@ -5,9 +5,10 @@ export interface DesktopUpdateStatus {
   message: string;
   percent: number;
   required: boolean;
+  version: string;
 }
 
-const idle: DesktopUpdateStatus = { phase: "idle", message: "", percent: 0, required: false };
+const idle: DesktopUpdateStatus = { phase: "idle", message: "", percent: 0, required: false, version: "" };
 let current: DesktopUpdateStatus = idle;
 let autoStarted = false;
 const listeners = new Set<(status: DesktopUpdateStatus) => void>();
@@ -17,18 +18,29 @@ function applyStatus(status: DesktopUpdateStatus) {
   listeners.forEach((listener) => listener(status));
 }
 
+function readStatus(status: Partial<DesktopUpdateStatus> | null | undefined): DesktopUpdateStatus {
+  return {
+    phase: status?.phase || "done",
+    message: status?.message || "",
+    percent: Number(status?.percent) || 0,
+    required: Boolean(status?.required),
+    version: status?.version || "",
+  };
+}
+
 function beginAutoUpdate() {
   const desktop = window.loketDesktop;
   if (autoStarted || !desktop?.updateApp) return;
   autoStarted = true;
   void desktop.updateApp(false).then((result) => {
     if (!result?.message) return;
-    applyStatus({
-      phase: result.updating ? "install" : result.ok ? "done" : "error",
+    applyStatus(readStatus({
+      phase: result.available ? "available" : result.updating ? "install" : result.ok ? "done" : "error",
       message: result.message,
       percent: result.updating ? 100 : 0,
       required: Boolean(result.required),
-    });
+      version: result.version || "",
+    }));
   });
 }
 
@@ -38,12 +50,7 @@ export function useDesktopUpdate(auto = false) {
     listeners.add(setStatus);
     setStatus(current);
     const stop = window.loketDesktop?.onUpdateStatus?.((next) => {
-      applyStatus({
-        phase: next?.phase || "done",
-        message: next?.message || "",
-        percent: Number(next?.percent) || 0,
-        required: Boolean(next?.required),
-      });
+      applyStatus(readStatus(next));
     });
     if (auto) beginAutoUpdate();
     return () => {
@@ -56,17 +63,46 @@ export function useDesktopUpdate(auto = false) {
 
 export function DesktopUpdateBanner({ auto = false, prominent = false }: { auto?: boolean; prominent?: boolean }) {
   const status = useDesktopUpdate(auto);
-  if (!status.message) return null;
-  const percent = status.phase === "download" ? Math.max(0, Math.min(100, status.percent)) : 0;
-  const loud = status.required || prominent;
+  const [later, setLater] = useState(false);
+  const busy = status.phase === "download" || status.phase === "install";
+  const offer = status.phase === "available" && !later;
+  const percent = Math.max(0, Math.min(100, status.percent));
+  const start = () => {
+    setLater(false);
+    void window.loketDesktop?.updateApp?.(true);
+  };
   return (
-    <div className={loud ? "bg-amber-200 text-slate-950" : "bg-sky-50 text-sky-950"}>
-      <p className={`px-4 py-3 font-semibold leading-6 ${loud ? "text-lg" : "text-sm"}`}>{status.message}</p>
-      {status.phase === "download" && (
-        <div className="mx-4 mb-3 h-3 overflow-hidden rounded-full bg-white">
-          <div className="h-full bg-amber-500 transition-[width]" style={{ width: percent > 0 ? `${percent}%` : "12%" }} />
+    <>
+      {(offer || busy) && (
+        <div className="fixed inset-0 z-[200000] grid place-items-center bg-slate-950/70 p-6">
+          <div className="w-full max-w-xl rounded-3xl bg-white p-8 text-slate-950 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="loket-update-title">
+            <p className="text-sm font-black uppercase tracking-[0.28em] text-amber-600">Mentari Nusantara</p>
+            <h2 id="loket-update-title" className="mt-3 text-3xl font-black leading-tight">
+              {busy ? "Sedang mengunduh & memasang pembaruan, mohon tunggu..." : status.message}
+            </h2>
+            {busy ? (
+              <div className="mt-6 h-4 overflow-hidden rounded-full bg-slate-200">
+                <div className="h-full bg-amber-400 transition-[width]" style={{ width: percent > 0 ? `${percent}%` : "12%" }} />
+              </div>
+            ) : (
+              <button type="button" onClick={start} className="mt-8 w-full rounded-2xl bg-amber-400 px-6 py-5 text-2xl font-black text-slate-950">
+                Perbarui Sekarang
+              </button>
+            )}
+            {busy && percent > 0 && <p className="mt-3 text-center text-lg font-black text-slate-700">{percent}%</p>}
+            {offer && !status.required && (
+              <button type="button" onClick={() => setLater(true)} className="mt-4 w-full text-sm font-semibold text-slate-500">
+                Nanti
+              </button>
+            )}
+          </div>
         </div>
       )}
-    </div>
+      {status.message && !offer && !busy && (
+        <div className={(status.required || prominent) ? "bg-amber-200 text-slate-950" : "bg-sky-50 text-sky-950"}>
+          <p className={`px-4 py-3 font-semibold leading-6 ${(status.required || prominent) ? "text-lg" : "text-sm"}`}>{status.message}</p>
+        </div>
+      )}
+    </>
   );
 }
