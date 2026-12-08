@@ -480,12 +480,13 @@ function printInPage(spec: SheetSpec, markup: string) {
   return true;
 }
 
-function notifyPrint(detail: string) {
+function notifyPrint(detail: string | { message?: string; ok?: boolean }) {
   window.dispatchEvent(new CustomEvent("mentari-print-failed", { detail }));
 }
 
 function explainPrintFailure(result: { reason?: string; printer?: string } | void) {
   const reason = result?.reason?.trim() || "job tidak terkirim";
+  if (/printer|spooler|struk|pengirim|tidak ditemukan|kosong/i.test(reason)) return reason;
   if (/tidak ada printer/i.test(reason)) return "Tidak ada printer yang terpasang di Windows.";
   const printer = result?.printer?.trim();
   return printer
@@ -530,19 +531,20 @@ function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, si
   };
   void printSlip(job).then(async (result) => {
     if (result?.ok) {
-      notifyPrint("");
+      const printer = result.printer?.trim();
+      notifyPrint({ ok: true, message: printer ? `Struk terkirim ke ${printer}.` : "Struk terkirim ke printer." });
+      return;
+    }
+    if (plain) {
+      notifyPrint(explainPrintFailure(result));
       return;
     }
     const full = { ...job, html: receiptDocument(spec, lazyMarkup ? lazyMarkup() : markup), text: "" };
     if (silent) {
-      const graphics = await printSlip({ ...full, silent: true });
-      if (graphics?.ok) {
-        notifyPrint("");
-        return;
-      }
       const dialog = await printSlip({ ...full, silent: false });
       if (dialog?.ok) {
-        notifyPrint("");
+        const printer = dialog.printer?.trim();
+        notifyPrint({ ok: true, message: printer ? `Struk terkirim ke ${printer}.` : "Struk terkirim ke printer." });
         return;
       }
     }

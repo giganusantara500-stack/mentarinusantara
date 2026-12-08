@@ -22,6 +22,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "raw-spool.ps1",
       "titlebar.html",
       "package.json",
       "build/icon.png"

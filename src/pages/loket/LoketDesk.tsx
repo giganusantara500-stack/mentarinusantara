@@ -2726,6 +2726,23 @@ export function LoketSettingPage() {
   }, [loketCode]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  useEffect(() => {
+    const onPrint = (event: Event) => {
+      const detail = (event as CustomEvent<string | { message?: string; ok?: boolean }>).detail;
+      const text = detail && typeof detail === "object" ? detail.message || "" : String(detail || "");
+      const ok = Boolean(detail && typeof detail === "object" && detail.ok);
+      if (!text) return;
+      if (ok) {
+        setMessage(text);
+        setError("");
+        return;
+      }
+      setError(text);
+      setMessage("");
+    };
+    window.addEventListener("mentari-print-failed", onPrint);
+    return () => window.removeEventListener("mentari-print-failed", onPrint);
+  }, []);
 
   const changePassword = async () => {
     if (!profile?.username) return;
@@ -2767,8 +2784,8 @@ export function LoketSettingPage() {
       format: formatForKind(printerForm.kind, printerForm.format),
     };
     setPrinterForm(draft);
-    setMessage("");
     setError("");
+    setMessage(`Mengirim struk ke ${draft.printer}...`);
     printReceipts(draft, [sampleBill()], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
   };
   const previewPage = renderReceipts(printerForm, [sampleBill()], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));

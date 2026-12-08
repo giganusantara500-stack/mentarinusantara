@@ -277,155 +277,120 @@ function draftBuffer(text, lineCount, heightMm) {
   return Buffer.concat(chunks);
 }
 
-const RAW_SENDER_SOURCE = `using System;
-using System.IO;
-using System.Runtime.InteropServices;
-public class MentariRawSend {
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  public class DOCINFOW {
-    [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
-    [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
-    [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;
-  }
-  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
-  static extern bool OpenPrinter(string n, out IntPtr h, IntPtr d);
-  [DllImport("winspool.drv", SetLastError = true)]
-  static extern bool ClosePrinter(IntPtr h);
-  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
-  static extern int StartDocPrinter(IntPtr h, int lvl, DOCINFOW i);
-  [DllImport("winspool.drv", SetLastError = true)]
-  static extern bool EndDocPrinter(IntPtr h);
-  [DllImport("winspool.drv", SetLastError = true)]
-  static extern bool StartPagePrinter(IntPtr h);
-  [DllImport("winspool.drv", SetLastError = true)]
-  static extern bool EndPagePrinter(IntPtr h);
-  [DllImport("winspool.drv", SetLastError = true)]
-  static extern bool WritePrinter(IntPtr h, byte[] b, int c, out int w);
-  static int Main(string[] args) {
-    if (args.Length < 2 || args[0].Length == 0 || args[1].Length == 0) return 2;
-    byte[] data = File.ReadAllBytes(args[0]);
-    if (data.Length == 0) return 2;
-    return Send(args[1], data) ? 0 : 1;
-  }
-  public static bool Send(string printer, byte[] data) {
-    IntPtr handle;
-    if (!OpenPrinter(printer, out handle, IntPtr.Zero)) return false;
-    try {
-      DOCINFOW info = new DOCINFOW();
-      info.pDocName = "Struk";
-      info.pDataType = "RAW";
-      if (StartDocPrinter(handle, 1, info) == 0) return false;
-      if (!StartPagePrinter(handle)) { EndDocPrinter(handle); return false; }
-      int written;
-      bool ok = WritePrinter(handle, data, data.Length, out written);
-      EndPagePrinter(handle);
-      EndDocPrinter(handle);
-      return ok && written == data.Length;
-    } finally { ClosePrinter(handle); }
-  }
+let spooler = null;
+
+function explainSpool(line, printerName) {
+  const text = String(line || "");
+  if (text.startsWith("OPEN")) return `Printer "${printerName}" tidak ditemukan di Windows.`;
+  if (text.startsWith("START") || text.startsWith("PAGE") || text.startsWith("WRITE")) return `Spooler menolak struk ke ${printerName}.`;
+  if (text === "TIMEOUT") return "Spooler tidak menjawab. Ulangi Tes Print.";
+  if (text === "EXIT") return "Pengirim cetak berhenti. Ulangi Tes Print.";
+  if (text.startsWith("ERR")) return `Pengiriman cetak gagal. ${text.slice(4).trim()}`;
+  return `Printer menolak struk (${text || "tidak ada jawaban"}).`;
 }
-`;
 
-let rawSenderPromise = null;
-
-function compilerPath() {
-  const roots = [
-    process.env.WINDIR || "C:\\Windows",
-  ];
-  const names = ["Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe", "Microsoft.NET\\Framework\\v4.0.30319\\csc.exe"];
-  for (const root of roots) {
-    for (const name of names) {
-      const file = path.join(root, name);
-      if (fs.existsSync(file)) return file;
+function startSpooler() {
+  const scriptFile = path.join(__dirname, "raw-spool.ps1");
+  const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptFile], {
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const state = { child, buffer: "", pending: null };
+  let readySettled = false;
+  let rejectReady = () => undefined;
+  const ready = new Promise((resolve, reject) => {
+    rejectReady = reject;
+    const timer = setTimeout(() => {
+      if (readySettled) return;
+      readySettled = true;
+      reject(new Error("Pengirim cetak belum siap"));
+    }, 20000);
+    child.stdout.on("data", (chunk) => {
+      state.buffer += chunk.toString("utf8").replace(/^\uFEFF/, "");
+      let nl = state.buffer.indexOf("\n");
+      while (nl >= 0) {
+        const line = state.buffer.slice(0, nl).replace(/\r$/, "").trim();
+        state.buffer = state.buffer.slice(nl + 1);
+        nl = state.buffer.indexOf("\n");
+        if (!line) continue;
+        if (line === "READY") {
+          if (!readySettled) {
+            readySettled = true;
+            clearTimeout(timer);
+            resolve();
+          }
+          continue;
+        }
+        if (state.pending) {
+          const current = state.pending;
+          state.pending = null;
+          clearTimeout(current.timer);
+          current.resolve(line);
+        }
+      }
+    });
+  });
+  child.stderr.on("data", (chunk) => {
+    logPrint("spooler", chunk.toString("utf8").trim());
+  });
+  child.on("exit", () => {
+    if (state.pending) {
+      clearTimeout(state.pending.timer);
+      state.pending.resolve("EXIT");
+      state.pending = null;
     }
-  }
-  return "";
-}
-
-function ensureRawSender() {
-  if (!rawSenderPromise) {
-    rawSenderPromise = compileRawSender().catch(() => "");
-  }
-  return rawSenderPromise;
-}
-
-async function compileRawSender() {
-  const dir = path.join(app.getPath("userData"), "print");
-  const exe = path.join(dir, "mentari-rawprint-v2.exe");
-  const source = path.join(dir, "mentari-rawprint.cs");
-  try {
-    await fs.promises.access(exe);
-    return exe;
-  } catch { /* susun sekali */ }
-  const csc = compilerPath();
-  if (!csc) return "";
-  await fs.promises.mkdir(dir, { recursive: true });
-  await fs.promises.writeFile(source, RAW_SENDER_SOURCE, "utf8");
-  const compiled = await new Promise((resolve) => {
-    const child = spawn(csc, ["/nologo", "/optimize+", "/out:" + exe, source], { windowsHide: true });
-    const timer = setTimeout(() => {
-      child.kill();
-      resolve(false);
-    }, 20000);
-    child.on("exit", (code) => {
-      clearTimeout(timer);
-      resolve(code === 0);
-    });
-    child.on("error", () => {
-      clearTimeout(timer);
-      resolve(false);
-    });
+    if (!readySettled) {
+      readySettled = true;
+      rejectReady(new Error("Pengirim cetak berhenti"));
+    }
+    if (spooler && spooler.child === child) spooler = null;
   });
-  if (!compiled) {
-    await fs.promises.rm(exe, { force: true }).catch(() => undefined);
-    return "";
-  }
-  return exe;
+  child.on("error", (error) => {
+    if (!readySettled) {
+      readySettled = true;
+      rejectReady(error);
+    }
+    if (spooler && spooler.child === child) spooler = null;
+  });
+  child.stdin.on("error", () => undefined);
+  const send = (file, printer) => ready.then(() => new Promise((resolve) => {
+    const timer = setTimeout(() => resolve("TIMEOUT"), 20000);
+    state.pending = { resolve, timer };
+    child.stdin.write(`${JSON.stringify({ file, printer })}\n`);
+  }));
+  spooler = { child, ready, send };
+  return spooler;
 }
 
-function spawnRaw(command, args) {
-  return new Promise((resolve) => {
-    const child = spawn(command, args, { windowsHide: true, stdio: "ignore" });
-    const timer = setTimeout(() => {
-      child.kill();
-      resolve(false);
-    }, 20000);
-    child.on("exit", (code) => {
-      clearTimeout(timer);
-      resolve(code === 0);
-    });
-    child.on("error", () => {
-      clearTimeout(timer);
-      resolve(false);
-    });
-  });
+function ensureSpooler() {
+  if (!spooler || spooler.child.exitCode != null || spooler.child.killed) startSpooler();
+  return spooler;
 }
 
 function bufferHasText(buffer) {
   let marks = 0;
   for (let index = 0; index < buffer.length; index += 1) {
     const byte = buffer[index];
-    if (byte >= 0x30 && byte <= 0x39 || byte >= 0x41 && byte <= 0x5a || byte >= 0x61 && byte <= 0x7a) marks += 1;
+    if ((byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a)) marks += 1;
     if (marks >= 8) return true;
   }
   return false;
 }
 
 async function sendRawDraft(printerName, buffer) {
-  if (!buffer || !buffer.length || !bufferHasText(buffer)) return false;
-  const stamp = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-  const file = path.join(app.getPath("temp"), `mentari-draft-${stamp}.bin`);
-  const scriptFile = path.join(app.getPath("temp"), `mentari-draft-${stamp}.ps1`);
+  if (!printerName) return { ok: false, reason: "Nama printer masih kosong." };
+  if (!buffer || !buffer.length || !bufferHasText(buffer)) return { ok: false, reason: "Data struk kosong, tidak dikirim ke printer." };
+  const file = path.join(app.getPath("temp"), `mentari-draft-${Date.now()}-${Math.floor(Math.random() * 1000)}.bin`);
   await fs.promises.writeFile(file, buffer);
   try {
-    const exe = await ensureRawSender();
-    if (exe) return await spawnRaw(exe, [file, printerName]);
-    const script = "$bytes = [System.IO.File]::ReadAllBytes($args[0])\nAdd-Type -TypeDefinition @'\n" + RAW_SENDER_SOURCE + "'@\nif (-not [MentariRawSend]::Send($args[1], $bytes)) { exit 1 }\n";
-    await fs.promises.writeFile(scriptFile, script, "utf8");
-    return await spawnRaw("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptFile, file, printerName]);
+    const line = await ensureSpooler().send(file, printerName);
+    if (line === "OK") return { ok: true, reason: "" };
+    return { ok: false, reason: explainSpool(line, printerName) };
+  } catch (error) {
+    spooler = null;
+    return { ok: false, reason: error && error.message ? error.message : "Pengiriman cetak gagal." };
   } finally {
     fs.promises.rm(file, { force: true }).catch(() => undefined);
-    fs.promises.rm(scriptFile, { force: true }).catch(() => undefined);
   }
 }
 
@@ -594,25 +559,28 @@ async function sendDraftJob(page, job) {
   const wanted = job.deviceName || "";
   const cached = printerCache.list.length ? matchPrinter(printerCache.list, wanted) : null;
   const firstName = draftPrinterAlias.get(wanted) || (cached && cached.name) || wanted;
+  let reason = "Printer tidak menerima struk.";
   if (firstName) {
     const sent = await sendRawDraft(firstName, buffer);
-    if (sent) {
+    if (sent.ok) {
       draftPrinterAlias.set(wanted, firstName);
       return { ok: true, printer: firstName };
     }
+    reason = sent.reason || reason;
   }
   const printers = await printerList(page);
   const device = matchPrinter(printers, wanted);
   const deviceName = device && device.name ? device.name : "";
   if (deviceName && deviceName !== firstName) {
     const sent = await sendRawDraft(deviceName, buffer);
-    if (sent) {
+    if (sent.ok) {
       draftPrinterAlias.set(wanted, deviceName);
       return { ok: true, printer: deviceName };
     }
+    reason = sent.reason || reason;
   }
-  logPrint("draft langsung gagal, lanjut gambar", deviceName || firstName);
-  return { ok: false, printer: deviceName || firstName || "" };
+  logPrint("draft langsung gagal", { printer: deviceName || firstName, reason });
+  return { ok: false, reason, printer: deviceName || firstName || wanted };
 }
 
 async function printSlipJob(event, raw) {
@@ -623,7 +591,7 @@ async function printSlipJob(event, raw) {
   if (job.silent && job.text && job.heightMm === 74 && job.widthMm === 210) {
     const sent = await sendDraftJob(page, job);
     if (sent.ok) return sent;
-    if (!job.html.includes("mentari-slip-root")) return { ok: false, reason: "draft gagal", printer: sent.printer || "" };
+    if (!job.html.includes("mentari-slip-root")) return sent;
   }
   return printPrepared(page, job);
 }
@@ -1072,7 +1040,7 @@ ipcMain.handle("app-update", (event, interactive) => {
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   app.on("web-contents-created", (_event, contents) => harden(contents));
-  void ensureRawSender();
+  ensureSpooler();
   createWindow();
 });
 
