@@ -14,7 +14,7 @@ import { apiUrl } from "@/lib/apiBase";
 import { isProductionSuccess } from "@/lib/saleWindow";
 import { moneyParts } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
-import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, loadPrinterSettings, printReceipts, renderReceipts, sampleBill, savePrinterSettings, type PrinterSettings } from "@/lib/printer";
+import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, formatForKind, loadPrinterSettings, printReceipts, printsDirect, renderReceipts, sampleBill, savePrinterSettings, type PrinterSettings } from "@/lib/printer";
 export { LoketTransaksiPage } from "./TransaksiPane";
 
 const CATEGORIES = ["PLN", "Telkom", "PDAM", "BPJS", "Finance", "Gas", "Pajak PBB", "Internet & TV", "Topup", "Telco"];
@@ -1287,7 +1287,7 @@ export function LoketKolektifPage() {
     try {
     const next = active.bills.map((row) => ({ ...row }));
     const queue = [...payable];
-    const slips: { id: string; name: string; product: string; period: string; tagihan: number; admin: number; total: number; sn: string; ref: string; at: string }[] = [];
+    const slips: { id: string; name: string; product: string; period: string; tagihan: number; admin: number; total: number; sn: string; ref: string; at: string; stand?: string; denda?: number }[] = [];
     let stopped = "";
     while (queue.length > 0) {
       const chunk = queue.splice(0, 10);
@@ -1382,7 +1382,8 @@ export function LoketKolektifPage() {
           total: Number(sale?.amount) || total,
           sn: sale?.sn || "",
           ref: sale?.clientRef || ref,
-          at: formatWaktu(sale?.createdAt || new Date().toISOString()),
+          stand: row.stand || "",
+          at: sale?.createdAt || new Date().toISOString(),
         });
         paidCount += 1;
         paidTotal += total;
@@ -1427,8 +1428,9 @@ export function LoketKolektifPage() {
       if (stopped) break;
     }
     if (slips.length > 0) {
-      const opened = printReceipts(loadPrinterSettings(loketCode), slips, identityLine(loketCode, loketName));
-      if (!opened) tell("Struk belum terbuka. Cetak ulang dari riwayat kolektif.");
+      const printer = loadPrinterSettings(loketCode);
+      const opened = printReceipts(printer, slips, identityLine(loketCode, loketName));
+      if (!opened && !printsDirect(printer)) tell("Struk belum terbuka. Cetak ulang dari riwayat kolektif.");
     }
     await apiFetch("/api/biller/sync", { method: "POST", headers: await authHeader(), body: "{}" }, 60_000).catch(() => undefined);
     if (stopped) tell(stopped);
@@ -1974,7 +1976,7 @@ export function LoketKolektifPage() {
       total: Number(sale.amount),
       sn: sale.sn || "",
       ref: sale.clientRef || "",
-      at: formatWaktu(sale.createdAt),
+      at: sale.createdAt,
     })), identityLine(loketCode, loketName));
   };
 
@@ -2353,10 +2355,11 @@ function receiptOf(sale: Sale) {
     period: sale.period || formatWaktu(sale.createdAt),
     tagihan,
     admin,
+    denda,
     total: Number(sale.amount),
     sn: sale.sn || "",
     ref: sale.clientRef || sale.id,
-    at: formatWaktu(sale.createdAt),
+    at: sale.createdAt,
   };
 }
 
@@ -2446,8 +2449,10 @@ export function LoketStatusPage() {
       setPrintNote("Struk dicetak setelah transaksi sukses.");
       return;
     }
-    const opened = printReceipts(loadPrinterSettings(loketCode), [receiptOf(sale)], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
-    setPrintNote(opened ? "" : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
+    const printer = loadPrinterSettings(loketCode);
+    const opened = printReceipts(printer, [receiptOf(sale)], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
+    if (printsDirect(printer)) setPrintNote(opened ? "" : "Printer dotmatrix belum menerima struk. Tekan Cetak Ulang.");
+    else setPrintNote(opened ? "" : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
   };
 
   const reprint = () => {
@@ -2456,8 +2461,10 @@ export function LoketStatusPage() {
       setPrintNote("Pilih transaksi sukses untuk dicetak.");
       return;
     }
-    const opened = printReceipts(loadPrinterSettings(loketCode), ready.map(receiptOf), identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
-    setPrintNote(opened ? "" : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
+    const printer = loadPrinterSettings(loketCode);
+    const opened = printReceipts(printer, ready.map(receiptOf), identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
+    if (printsDirect(printer)) setPrintNote(opened ? "" : "Printer dotmatrix belum menerima struk. Tekan Cetak Ulang.");
+    else setPrintNote(opened ? "" : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
   };
 
   return (
@@ -2748,10 +2755,17 @@ export function LoketSettingPage() {
     setMessage("Pengaturan printer dimuat ulang.");
   };
   const testPrint = () => {
+    savePrinterSettings(loketCode, printerForm);
+    const stored = loadPrinterSettings(loketCode);
     const loket = identityLine(loketCode, profile?.full_name || profile?.username || "Loket");
-    const opened = printReceipts(printerForm, [sampleBill()], loket);
+    const opened = printReceipts(stored, [sampleBill()], loket);
+    if (printsDirect(stored)) {
+      setMessage("");
+      setError(opened ? "" : "Printer dotmatrix belum menerima tes print.");
+      return;
+    }
     setError(opened ? "" : "Jendela cetak diblokir browser.");
-    if (opened) setMessage(`Tes print ${printerForm.format} dikirim ke ${printerForm.printer}.`);
+    if (opened) setMessage(`Dialog cetak ${stored.format} dibuka untuk ${stored.printer}.`);
   };
   const previewPage = renderReceipts(printerForm, [sampleBill()], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
   const previewSlip = previewPage.pages[0]?.[0];
@@ -2777,8 +2791,8 @@ export function LoketSettingPage() {
         {panel === "printer" && (
           <>
             <h1 className="text-lg font-black">Setting Printer</h1>
-            <p className="text-xs text-slate-500">Pengaturan ini berlaku untuk loket ini. Nama printer Windows dipilih lewat dialog cetak saat Tes Print.</p>
-            <Field label="Nama printer" className="max-w-lg">
+            <p className="text-xs text-slate-500">Pengaturan tersimpan di loket ini dan dipakai otomatis pada transaksi sukses maupun Tes Print.</p>
+            <Field label="Nama printer" className="max-w-lg" hint="Khusus dotmatrix. Untuk printer tinta pilih Printer Tinta.">
               <div className="flex gap-2">
                 <Input className="h-10" value={printerForm.printer} onChange={(event) => setPrinterForm((form) => ({ ...form, printer: event.target.value }))} placeholder="EPSON LX-300+II ESC/P" />
                 <button type="button" onClick={() => setPickerOpen((open) => !open)} className="shrink-0 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700">Pilih Printer</button>
@@ -2794,29 +2808,29 @@ export function LoketSettingPage() {
             <Field label="Jenis cetak">
               <div className="flex flex-wrap gap-2">
                 {PRINT_KINDS.map((item) => (
-                  <button key={item.id} type="button" onClick={() => setPrinterForm((form) => ({ ...form, kind: item.id }))} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${printerForm.kind === item.id ? "bg-amber-500 text-white" : "bg-slate-100 text-slate-600"}`}>{item.label}</button>
+                  <button key={item.id} type="button" onClick={() => setPrinterForm((form) => ({ ...form, kind: item.id, format: formatForKind(item.id, form.format) }))} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${printerForm.kind === item.id ? "bg-amber-500 text-white" : "bg-slate-100 text-slate-600"}`}>{item.label}</button>
                 ))}
               </div>
             </Field>
-            {printerForm.kind === "dotmatrix" && (
-              <Field label="Format struk" className="max-w-lg">
-                <Select value={printerForm.format} onChange={(event) => setPrinterForm((form) => ({ ...form, format: event.target.value as PrinterSettings["format"] }))}>
-                  {PRINT_FORMATS.map((item) => <option key={item}>{item}</option>)}
-                </Select>
-              </Field>
-            )}
+            <Field label="Format struk" className="max-w-lg" hint="STRUK/4 adalah bawaan dotmatrix. Dotmatrix / Termal mencetak langsung. Printer Tinta dan PDF membuka dialog cetak.">
+              <Select value={printerForm.format} onChange={(event) => setPrinterForm((form) => ({ ...form, format: event.target.value as PrinterSettings["format"] }))}>
+                {PRINT_FORMATS.map((item) => <option key={item}>{item}</option>)}
+              </Select>
+            </Field>
             {previewSlip && previewPage.pair ? (
-              <div className="grid h-64 grid-cols-[32ch_68ch] items-stretch gap-x-[3ch] overflow-hidden rounded-xl bg-slate-900 p-3 font-mono text-[11px] leading-4 text-slate-100">
-                <pre className="m-0 h-full overflow-auto">{previewSlip.loket}</pre>
-                <pre className="m-0 h-full overflow-auto">{previewSlip.customer}</pre>
+              <div className="max-h-72 overflow-auto rounded-md border border-slate-300 bg-white p-3 text-black">
+                <div className="flex font-mono text-[11px] leading-4">
+                  <pre className="m-0 shrink-0">{previewSlip.loket}</pre>
+                  <pre className="m-0 ml-[2ch] shrink-0">{previewSlip.customer}</pre>
+                </div>
               </div>
             ) : (
-              <pre className="max-h-64 overflow-auto rounded-xl bg-slate-900 p-3 font-mono text-[11px] leading-4 text-slate-100">{previewSlip?.customer}</pre>
+              <pre className="max-h-72 overflow-auto rounded-md border border-slate-300 bg-white p-3 font-mono text-[12px] leading-5 text-black">{previewSlip?.customer}</pre>
             )}
             <div className="flex flex-wrap gap-2">
               <Button onClick={savePrinter}>Simpan</Button>
               <Button variant="outline" onClick={refreshPrinter}>Refresh</Button>
-              <button type="button" onClick={testPrint} className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-semibold text-white">Tes Print</button>
+              <button type="button" onClick={testPrint} className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-semibold text-white">TES PRINT</button>
             </div>
           </>
         )}

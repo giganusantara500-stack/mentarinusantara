@@ -1,9 +1,7 @@
-import { formatRupiah } from "@/lib/format";
-
-export const PRINT_FORMATS = ["INKJET", "INKJET-SUMMARY", "TERMAL", "STRUK/4", "STRUK/3", "STRUK/3T-HALF", "STRUK/2T", "STRUK/2T-HALF", "STRUK/2"] as const;
+export const PRINT_FORMATS = ["INKJET", "INKJET-SUMMARY", "TERMAL", "STRUK/4", "STRUK/3", "STRUK/3T-HALF", "STRUK/2", "STRUK/2T", "STRUK/2T-HALF"] as const;
 export const PRINT_KINDS = [
   { id: "tinta", label: "Printer Tinta" },
-  { id: "dotmatrix", label: "Printer Dotmatrix" },
+  { id: "dotmatrix", label: "Dotmatrix / Termal" },
   { id: "pdf", label: "PDF" },
 ] as const;
 export const PRINTER_PRESETS = ["EPSON LX-300+II ESC/P", "EPSON LX-310 ESC/P", "EPSON LQ-310 ESC/P", "Printer Windows"];
@@ -25,9 +23,13 @@ export interface ReceiptBill {
   tagihan: number;
   admin: number;
   total: number;
+  denda?: number;
   sn?: string;
   ref?: string;
   at?: string;
+  tarif?: string;
+  daya?: string;
+  stand?: string;
 }
 
 const DEFAULTS: PrinterSettings = {
@@ -35,6 +37,9 @@ const DEFAULTS: PrinterSettings = {
   kind: "dotmatrix",
   format: "STRUK/4",
 };
+
+const SEGI_W = 36;
+const STRUK_W = 74;
 
 function storageKey(loketCode: string) {
   return `mentari-printer-setting:${loketCode || "loket"}`;
@@ -57,263 +62,381 @@ export function savePrinterSettings(loketCode: string, settings: PrinterSettings
   localStorage.setItem(storageKey(loketCode), JSON.stringify(settings));
 }
 
-function bandCount(format: PrintFormat) {
-  if (format === "STRUK/4") return 4;
-  if (format === "STRUK/3" || format === "STRUK/3T-HALF") return 3;
-  if (format === "STRUK/2" || format === "STRUK/2T" || format === "STRUK/2T-HALF") return 2;
-  return 1;
+export function printsDirect(settings: PrinterSettings) {
+  return settings.kind === "dotmatrix";
 }
 
-function meter(id: string, period: string) {
-  const digits = id.replace(/\D/g, "") || "0";
-  const seed = Number(digits.slice(-6)) || 0;
-  const tarif = ["R1", "R1", "R2", "R3", "B2"][seed % 5];
-  const daya = [450, 900, 1300, 2200, 3500][seed % 5];
-  const awal = 100000 + (seed % 80000);
-  const akhir = awal + 80 + (seed % 420);
-  const pad = (value: number) => String(value).padStart(6, "0");
-  const month = period.replace(/\s+/g, " ").toUpperCase();
-  return {
-    tarif: `${tarif} / ${daya} VA`,
-    blth: month || new Date().toLocaleDateString("id-ID", { month: "short", year: "numeric" }).toUpperCase(),
-    stand: `${pad(awal)} - ${pad(akhir)}`,
-    sls: digits.slice(-6).padStart(6, "0"),
-  };
+export function formatForKind(kind: PrintKind, format: PrintFormat): PrintFormat {
+  if (kind === "dotmatrix") return format.startsWith("STRUK/") || format === "TERMAL" ? format : "STRUK/4";
+  return format.startsWith("STRUK/") || format === "TERMAL" ? "INKJET" : format;
 }
 
-const SLIP_LINES = 18;
+interface SheetSpec {
+  rows: number;
+  lines: number;
+  pageMm: number;
+  pair: boolean;
+  width: number;
+  summary: boolean;
+  paper: string;
+}
 
-function field(label: string, value: string, width: number) {
-  return `${label.padEnd(12)}: ${value}`.slice(0, width);
+function sheetSpec(format: PrintFormat): SheetSpec {
+  if (format === "STRUK/4") return { rows: 4, lines: 16, pageMm: 270, pair: true, width: STRUK_W, summary: false, paper: "241mm 279mm" };
+  if (format === "STRUK/3") return { rows: 3, lines: 20, pageMm: 270, pair: true, width: STRUK_W, summary: false, paper: "241mm 279mm" };
+  if (format === "STRUK/3T-HALF") return { rows: 3, lines: 14, pageMm: 186, pair: true, width: STRUK_W, summary: false, paper: "241mm 200mm" };
+  if (format === "STRUK/2") return { rows: 2, lines: 28, pageMm: 270, pair: true, width: STRUK_W, summary: false, paper: "241mm 279mm" };
+  if (format === "STRUK/2T") return { rows: 2, lines: 24, pageMm: 270, pair: true, width: STRUK_W, summary: false, paper: "241mm 279mm" };
+  if (format === "STRUK/2T-HALF") return { rows: 2, lines: 16, pageMm: 150, pair: true, width: STRUK_W, summary: false, paper: "241mm 160mm" };
+  if (format === "TERMAL") return { rows: 1, lines: 34, pageMm: 220, pair: false, width: 32, summary: false, paper: "80mm 200mm" };
+  if (format === "INKJET-SUMMARY") return { rows: 1, lines: 48, pageMm: 270, pair: false, width: 72, summary: true, paper: "A4 portrait" };
+  return { rows: 1, lines: 40, pageMm: 270, pair: false, width: 72, summary: false, paper: "A4 portrait" };
+}
+
+function plain(value: string) {
+  return value.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function clip(value: string, width: number) {
+  const text = plain(value);
+  return text.length > width ? text.slice(0, width) : text;
+}
+
+function rupiah(amount: number) {
+  const value = Math.abs(Math.round(amount || 0));
+  const body = String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return `${amount < 0 ? "-" : ""}Rp${body}`;
+}
+
+function clock(at?: string) {
+  const date = at ? new Date(at) : new Date();
+  if (Number.isNaN(date.getTime())) return clip(at || "", 20);
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Jakarta",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const pick = (type: string) => parts.find((part) => part.type === type)?.value || "";
+  return `${pick("day")}/${pick("month")}/${pick("year")} ${pick("hour")}:${pick("minute")}`;
 }
 
 function center(text: string, width: number) {
-  const value = text.length > width ? text.slice(0, width) : text;
+  const value = clip(text, width);
   const pad = Math.floor((width - value.length) / 2);
-  return `${" ".repeat(pad)}${value}`;
+  return `${" ".repeat(pad)}${value}`.padEnd(width).slice(0, width);
 }
 
-function columns(left: string, right: string, width: number) {
-  const leftWidth = Math.floor(width * 0.54);
-  return `${left.slice(0, leftWidth).padEnd(leftWidth)}${right}`.slice(0, width);
+function rule(width: number, char = "-") {
+  return char.repeat(width);
 }
 
-function padLines(lines: string[]) {
-  const next = lines.slice(0, SLIP_LINES);
-  while (next.length < SLIP_LINES) next.push("");
-  return next.join("\n");
+function field(label: string, value: string, labelWidth: number, width: number) {
+  const head = `${clip(label, labelWidth).padEnd(labelWidth)}: `;
+  const room = Math.max(0, width - head.length);
+  return `${head}${clip(value || "-", room)}`.padEnd(width).slice(0, width);
 }
 
-function wrap(text: string, width: number) {
-  const words = text.split(" ");
-  const lines: string[] = [];
-  let current = "";
-  words.forEach((word) => {
-    const next = current ? `${current} ${word}` : word;
-    if (next.length > width && current) {
-      lines.push(current);
-      current = word;
-    } else current = next;
-  });
-  if (current) lines.push(current);
-  return lines;
+function pairLine(leftLabel: string, leftValue: string, rightLabel: string, rightValue: string, width: number) {
+  const leftWidth = 38;
+  const rightWidth = width - leftWidth;
+  const left = field(leftLabel, leftValue, 11, leftWidth);
+  const right = rightLabel ? field(rightLabel, rightValue, 12, rightWidth) : " ".repeat(rightWidth);
+  return `${left}${right}`.slice(0, width);
 }
 
-const SAH = "PLN menyatakan struk ini sebagai bukti pembayaran yang sah";
-
-function footerLines(width: number) {
-  return [...wrap(SAH, width), "Call Center PLN 123", "www.pln.co.id"].map((line) => center(line, width));
+function fit(lines: string[], count: number, width: number) {
+  const next = lines.map((line) => line.padEnd(width).slice(0, width));
+  while (next.length < count) next.push(" ".repeat(width));
+  return next.slice(0, count);
 }
 
-function balance(lines: string[]) {
-  const spare = Math.max(0, SLIP_LINES - lines.length);
-  const top = Math.floor(spare / 2);
-  const bottom = spare - top;
-  return [...Array(top).fill(""), ...lines, ...Array(bottom).fill("")].slice(0, SLIP_LINES);
+function squeeze(lines: string[], count: number, width: number) {
+  const next = [...lines];
+  while (next.length > count) {
+    const blank = next.findIndex((line, index) => index > 0 && index < next.length - 2 && !plain(line));
+    if (blank < 0) break;
+    next.splice(blank, 1);
+  }
+  return fit(next, count, width);
 }
 
-function receiptTitle(product: string) {
+type SlipKind = "pln-post" | "pln-token" | "pln-nontaglis" | "pdam" | "prepaid" | "bill";
+
+function slipKind(product: string): SlipKind {
   const name = product.toUpperCase();
-  if (name.includes("PLN") || name.includes("LISTRIK")) return "STRUK PEMBAYARAN TAGIHAN LISTRIK";
-  if (name.includes("PDAM")) return "STRUK PEMBAYARAN TAGIHAN PDAM";
-  return `STRUK PEMBAYARAN ${name}`.trim();
+  if (/NON\s?TAGLIS/.test(name)) return "pln-nontaglis";
+  if (/TOKEN|PRABAYAR|PREPAID/.test(name) && /PLN|LISTRIK|TOKEN/.test(name) && !/PULSA|PDAM/.test(name)) return "pln-token";
+  if (/PDAM|\bAIR\b/.test(name)) return "pdam";
+  if (/PULSA|PAKET DATA|VOUCHER|E-?MONEY|E-?WALLET|GOPAY|DANA|OVO|SHOPEE|LINK.?AJA|\bGAME\b/.test(name)) return "prepaid";
+  if (/PLN|LISTRIK/.test(name)) return "pln-post";
+  return "bill";
 }
 
-function isPlnSlip(product: string) {
-  const name = product.toUpperCase();
-  return name.includes("PLN") || name.includes("LISTRIK");
+function titleOf(kind: SlipKind, product: string) {
+  if (kind === "pln-post") return "STRUK PEMBAYARAN TAGIHAN LISTRIK";
+  if (kind === "pln-token") return "STRUK PEMBELIAN TOKEN LISTRIK";
+  if (kind === "pln-nontaglis") return "STRUK PEMBAYARAN NONTAGLIS";
+  if (kind === "pdam") return "STRUK PEMBAYARAN TAGIHAN PDAM";
+  if (kind === "prepaid") return `STRUK PEMBELIAN ${product.toUpperCase()}`;
+  return `STRUK PEMBAYARAN ${product.toUpperCase()}`.trim();
 }
 
-function isPrepaidProduct(product: string) {
-  return /token|pulsa|paket data|voucher|e-money|e-wallet|\bgames\b|masa aktif|prepaid|gopay|dana|shopee|ovo/i.test(product);
+function tariffOf(bill: ReceiptBill) {
+  const tarif = plain(bill.tarif || "");
+  const daya = plain(bill.daya || "");
+  if (tarif && daya) return `${tarif} / ${daya} VA`;
+  return tarif || daya || "-";
 }
 
 function tokenLines(sn: string, width: number) {
-  const value = sn.trim();
-  if (!value) return [field("TOKEN/SN", "-", width)];
+  const raw = plain(sn).replace(/\s+/g, "");
+  if (!raw) return [field("TOKEN/SN", "-", 11, width)];
+  const grouped = raw.replace(/(.{4})(?=.)/g, "$1 ").trim();
   const lines = [center("TOKEN/SN", width)];
-  let rest = value;
+  let rest = grouped;
   while (rest) {
     lines.push(center(rest.slice(0, width), width));
-    rest = rest.slice(width);
+    rest = rest.slice(width).trim();
   }
   return lines;
 }
 
-export function slipText(bill: ReceiptBill, width: number, _loket: string, copy: "STRUK" | "SEGI" = "STRUK") {
-  const info = meter(bill.id, bill.period);
-  const rule = "=".repeat(width);
-  const line = "-".repeat(width);
-  if (copy === "SEGI") {
-    if (isPrepaidProduct(bill.product)) {
-      return balance([
-        center("MENTARI NUSANTARA", width),
-        center("SEGI TOKEN", width),
-        center(bill.product.toUpperCase(), width),
-        line,
-        field("IDPEL", bill.id, width),
-        field("NAMA", bill.name, width),
-        field("TOTAL", formatRupiah(bill.total), width),
-        ...tokenLines(bill.sn || "", width),
-        line,
-      ]).join("\n");
-    }
-    return balance([
-      center("MENTARI NUSANTARA", width),
-      center("SEGI PELUNASAN", width),
-      center(bill.product.toUpperCase(), width),
-      line,
-      field("IDPEL", bill.id, width),
-      field("NAMA", bill.name, width),
-      field("BL/TH", info.blth, width),
-      field("TOTAL", formatRupiah(bill.total), width),
-      line,
-    ]).join("\n");
-  }
-  const left = Math.max(24, Math.floor(width * 0.5) - 1);
-  const proof = bill.sn ? tokenLines(bill.sn, width) : [];
-  if (isPrepaidProduct(bill.product)) {
-    const title = /token/i.test(bill.product) ? "STRUK PEMBELIAN TOKEN LISTRIK" : `STRUK ${bill.product.toUpperCase()}`;
-    return padLines([
-      rule,
-      center("MENTARI NUSANTARA", width),
-      center(title, width),
-      line,
-      field("ID PELANGGAN", bill.id, width),
-      field("NAMA", bill.name, width),
-      field("KETERANGAN", bill.period || "-", width),
-      ...(bill.ref ? [field("REF", bill.ref, width)] : []),
-      ...(bill.at ? [field("WAKTU", bill.at, width)] : []),
-      line,
-      field("NOMINAL", formatRupiah(bill.tagihan), width),
-      field("ADMIN", formatRupiah(bill.admin), width),
-      field("TOTAL BAYAR", formatRupiah(bill.total), width),
-      line,
-      ...tokenLines(bill.sn || "", width),
-      rule,
-    ]);
-  }
-  if (!isPlnSlip(bill.product)) {
-    return padLines([
-      rule,
-      center("MENTARI NUSANTARA", width),
-      center(receiptTitle(bill.product), width),
-      line,
-      field("ID PELANGGAN", bill.id, width),
-      field("NAMA", bill.name, width),
-      field("PERIODE", bill.period || "-", width),
-      ...(bill.at ? [field("WAKTU", bill.at, width)] : []),
-      ...proof,
-      line,
-      field("TAGIHAN", formatRupiah(bill.tagihan), width),
-      field("ADMIN", formatRupiah(bill.admin), width),
-      field("TOTAL BAYAR", formatRupiah(bill.total), width),
-      rule,
-    ]);
-  }
-  return padLines([
-    rule,
-    center("MENTARI NUSANTARA", width),
-    center(receiptTitle(bill.product), width),
-    line,
-    columns(field("ID PELANGGAN", bill.id, left), `BL/TH: ${info.blth}`, width),
-    columns(field("NAMA", bill.name, left), `STAND METER: ${info.stand}`, width),
-    columns(field("TARIF/DAYA", info.tarif, left), `SLS: ${info.sls}`, width),
-    ...proof,
-    line,
-    field("TAGIHAN", formatRupiah(bill.tagihan), width),
-    field("ADMIN BANK", formatRupiah(bill.admin), width),
-    field("TOTAL BAYAR", formatRupiah(bill.total), width),
-    ...(bill.ref ? [field("REF", bill.ref, width)] : []),
-    ...(bill.at ? [field("WAKTU", bill.at, width)] : []),
-    rule,
-    ...footerLines(width).slice(0, bill.at || bill.ref ? 2 : 3),
-  ]);
+function officialFooter(kind: SlipKind, width: number, when: string) {
+  const lines = kind.startsWith("pln")
+    ? [center("PLN menyatakan struk ini sebagai bukti", width), center("pembayaran yang sah.", width), center("Call Center 123", width)]
+    : [center("Struk ini adalah bukti pembayaran yang sah.", width)];
+  lines.push(center(`[CETAK ASLI] ${when}`, width));
+  return lines;
 }
 
-export function summaryText(bills: ReceiptBill[], width: number, loket: string) {
-  const rule = "=".repeat(width);
-  const line = "-".repeat(width);
-  const rows = bills.map((bill, index) => `${String(index + 1).padStart(2)} ${bill.id.padEnd(14).slice(0, 14)} ${bill.name.padEnd(16).slice(0, 16)} ${formatRupiah(bill.total)}`);
-  const total = bills.reduce((sum, bill) => sum + bill.total, 0);
-  return [rule, "MENTARI NUSANTARA", "RINGKASAN STRUK", loket, line, ...rows, line, `TOTAL ${bills.length} LEMBAR  ${formatRupiah(total)}`, rule].join("\n");
+function strukLines(bill: ReceiptBill, width: number) {
+  const kind = slipKind(bill.product);
+  const when = clock(bill.at);
+  const title = titleOf(kind, bill.product);
+  const head = [center(title, width), " ".repeat(width)];
+  if (kind === "pln-token" || kind === "prepaid") {
+    return [
+      ...head,
+      field("IDPEL", bill.id, 11, width),
+      field("NAMA", bill.name, 11, width),
+      field("PRODUK", bill.product, 11, width),
+      field("NOMINAL", rupiah(bill.tagihan), 11, width),
+      field("ADMIN", rupiah(bill.admin), 11, width),
+      ...(bill.denda ? [field("DENDA", rupiah(bill.denda), 11, width)] : []),
+      field("TOTAL BAYAR", rupiah(bill.total), 11, width),
+      " ".repeat(width),
+      ...tokenLines(bill.sn || "", width),
+      " ".repeat(width),
+      ...officialFooter(kind, width, when),
+    ];
+  }
+  if (kind === "pln-post" || kind === "pln-nontaglis") {
+    const period = bill.period || "-";
+    const rows = [
+      ...head,
+      pairLine("IDPEL", bill.id, "BL/TH", period, width),
+      pairLine("NAMA", bill.name, "STAND METER", bill.stand || "-", width),
+      pairLine("TARIF/DAYA", tariffOf(bill), "ADMIN BANK", rupiah(bill.admin), width),
+      pairLine("RP TAG", rupiah(bill.tagihan), "TOTAL BAYAR", rupiah(bill.total), width),
+      pairLine("SLS REF", bill.ref || "-", "", "", width),
+    ];
+    if (bill.denda) rows.push(field("DENDA", rupiah(bill.denda), 11, width));
+    rows.push(" ".repeat(width), ...officialFooter(kind, width, when));
+    return rows;
+  }
+  return [
+    ...head,
+    field("IDPEL", bill.id, 11, width),
+    field("NAMA", bill.name, 11, width),
+    field("BL/TH", bill.period || "-", 11, width),
+    ...(bill.stand ? [field("STAND METER", bill.stand, 11, width)] : []),
+    ...(bill.ref ? [field("SLS REF", bill.ref, 11, width)] : []),
+    ...(bill.sn ? tokenLines(bill.sn, width) : []),
+    field("TAGIHAN", rupiah(bill.tagihan), 11, width),
+    field("ADM. BANK", rupiah(bill.admin), 11, width),
+    ...(bill.denda ? [field("DENDA", rupiah(bill.denda), 11, width)] : []),
+    field("TOTAL BYR", rupiah(bill.total), 11, width),
+    " ".repeat(width),
+    ...officialFooter(kind, width, when),
+  ];
+}
+
+function segiLines(bill: ReceiptBill, width: number) {
+  const kind = slipKind(bill.product);
+  const when = clock(bill.at);
+  const product = clip(bill.product.toUpperCase(), width);
+  const rows = [
+    (kind === "prepaid" || kind === "pln-token" ? "SEGI PEMBELIAN :" : "SEGI PELUNASAN :").padEnd(width).slice(0, width),
+    product.padEnd(width).slice(0, width),
+    " ".repeat(width),
+    field("IDPEL", bill.id, 9, width),
+    field("NAMA", bill.name, 9, width),
+  ];
+  if (kind === "pln-post" || kind === "pln-nontaglis" || kind === "pdam" || kind === "bill") {
+    rows.push(
+      field("TARIF", tariffOf(bill), 9, width),
+      field("BL/TH", bill.period || "-", 9, width),
+      field("STAND MTR", bill.stand || "-", 9, width),
+      field("SLS REF", bill.ref || "-", 9, width),
+      field("RPTAG", rupiah(bill.tagihan), 9, width),
+    );
+  } else {
+    rows.push(field("NOMINAL", rupiah(bill.tagihan), 9, width));
+    if (bill.sn) rows.push(field("TOKEN", clip(bill.sn, width - 12), 9, width));
+  }
+  rows.push(
+    field("ADM. BANK", rupiah(bill.admin), 9, width),
+    field("TOTAL BYR", rupiah(bill.total), 9, width),
+    " ".repeat(width),
+    center("TERIMA KASIH", width),
+    center(when, width),
+  );
+  return rows;
+}
+
+export function slipText(bill: ReceiptBill, width: number, _loket = "", copy: "STRUK" | "SEGI" = "STRUK") {
+  const lines = copy === "SEGI" ? segiLines(bill, width) : strukLines(bill, width);
+  return lines.map((line) => line.padEnd(width).slice(0, width)).join("\n");
+}
+
+export function summaryText(bills: ReceiptBill[], width: number) {
+  const line = rule(width);
+  const rows = bills.map((bill, index) => {
+    const no = String(index + 1).padStart(2, "0");
+    const id = clip(bill.id, 14).padEnd(14);
+    const name = clip(bill.name, 18).padEnd(18);
+    const money = rupiah(bill.total).padStart(Math.max(8, width - 38));
+    return clip(`${no} ${id} ${name} ${money}`, width);
+  });
+  const total = bills.reduce((sum, bill) => sum + (bill.total || 0), 0);
+  const when = clock(bills[0]?.at);
+  return [
+    center("RINGKASAN STRUK", width),
+    center(when, width),
+    line,
+    ...rows,
+    line,
+    clip(`TOTAL ${bills.length} LEMBAR${rupiah(total).padStart(Math.max(8, width - 18))}`, width),
+  ].map((row) => row.padEnd(width).slice(0, width)).join("\n");
 }
 
 export function sampleBill(): ReceiptBill {
-  return { id: "520591307052", name: "PELANGGAN UJI", product: "PLN POSTPAID", period: "November 2026", tagihan: 93901, admin: 4800, total: 98701 };
+  return {
+    id: "520591307052",
+    name: "PELANGGAN UJI",
+    product: "PLN Pascabayar",
+    period: "NOV 2026",
+    tagihan: 93901,
+    admin: 4800,
+    total: 98701,
+    tarif: "R1",
+    daya: "900",
+    stand: "001234-001456",
+    ref: "130705",
+    at: new Date().toISOString(),
+  };
 }
 
 export interface RenderedSlip { customer: string; loket: string }
 export interface RenderedReceipts { pair: boolean; rows: number; pages: RenderedSlip[][] }
 
-export function renderReceipts(settings: PrinterSettings, bills: ReceiptBill[], loket: string): RenderedReceipts {
+export function renderReceipts(settings: PrinterSettings, bills: ReceiptBill[], _loket = ""): RenderedReceipts {
+  const spec = sheetSpec(settings.format);
   const source = bills.length ? bills : [sampleBill()];
-  if (settings.kind !== "dotmatrix") {
-    const pages = source.map((bill) => [{ customer: slipText(bill, 72, loket, "STRUK"), loket: "" }]);
-    return { pair: false, rows: 1, pages };
+  if (spec.summary) {
+    return { pair: false, rows: 1, pages: [[{ customer: fit(summaryText(source, spec.width).split("\n"), spec.lines, spec.width).join("\n"), loket: "" }]] };
   }
-  const rows = bandCount(settings.format);
+  if (!spec.pair) {
+    return {
+      pair: false,
+      rows: 1,
+      pages: source.map((bill) => [{ customer: squeeze(strukLines(bill, spec.width), spec.lines, spec.width).join("\n"), loket: "" }]),
+    };
+  }
   const pages: RenderedSlip[][] = [];
-  for (let index = 0; index < source.length; index += rows) {
-    const slice = source.slice(index, index + rows);
-    pages.push(Array.from({ length: rows }, (_, slot) => {
+  for (let index = 0; index < source.length; index += spec.rows) {
+    const slice = source.slice(index, index + spec.rows);
+    pages.push(Array.from({ length: spec.rows }, (_, slot) => {
       const bill = slice[slot];
       if (!bill) return { customer: "", loket: "" };
-      const segi = slipText(bill, 32, loket, "SEGI").split("\n");
-      const struk = slipText(bill, 68, loket, "STRUK").split("\n");
-      const height = Math.max(segi.length, struk.length);
-      while (segi.length < height) segi.push("");
-      while (struk.length < height) struk.push("");
-      return { loket: segi.join("\n"), customer: struk.join("\n") };
+      return {
+        loket: squeeze(segiLines(bill, SEGI_W), spec.lines, SEGI_W).join("\n"),
+        customer: squeeze(strukLines(bill, spec.width), spec.lines, spec.width).join("\n"),
+      };
     }));
   }
-  return { pair: true, rows, pages };
+  return { pair: true, rows: spec.rows, pages };
 }
 
-export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], loket: string) {
-  const rendered = renderReceipts(settings, bills, loket);
-  const popup = window.open("", "struk-printer", "width=980,height=760");
-  if (!popup) return false;
-  const escape = (value: string) => value.replace(/</g, "&lt;");
-  const pageHtml = rendered.pages.map((page) => {
+function escapeHtml(value: string) {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+}
+
+function receiptHtml(settings: PrinterSettings, rendered: RenderedReceipts) {
+  const spec = sheetSpec(settings.format);
+  const font = spec.pair ? 8.5 : spec.width <= 32 ? 11 : 12;
+  const pages = rendered.pages.map((page) => {
     const bands = page.map((slip) => rendered.pair
-      ? `<div class="band"><pre class="segi">${escape(slip.loket)}</pre><pre class="struk">${escape(slip.customer)}</pre></div>`
-      : `<pre class="single">${escape(slip.customer)}</pre>`).join("");
+      ? `<div class="band"><pre class="segi">${escapeHtml(slip.loket)}</pre><pre class="struk">${escapeHtml(slip.customer)}</pre></div>`
+      : `<pre class="single">${escapeHtml(slip.customer)}</pre>`).join("");
     return `<section class="page">${bands}</section>`;
   }).join("");
-  const title = settings.kind === "dotmatrix" ? `${settings.printer} · ${settings.format}` : settings.printer;
-  popup.document.write(`<!doctype html><html><head><title>${title}</title><style>
-    @page{size:A4 portrait;margin:5mm 6mm}
-    body{margin:0;color:#000}
-    .page{height:287mm;page-break-after:always}
-    .band{height:71.75mm;box-sizing:border-box;display:flex;align-items:stretch;overflow:hidden}
-    .segi{width:32ch;flex:0 0 32ch}
-    .struk{width:68ch;flex:0 0 68ch;margin-left:3ch}
-    .segi,.struk,.single{margin:0;height:71.75mm;box-sizing:border-box;font-family:"Courier New",Consolas,monospace;font-size:8.5pt;line-height:calc(71.75mm / 18);white-space:pre;overflow:hidden}
-    .single{height:auto;font-size:11pt;line-height:13pt}
-  </style></head><body>${pageHtml}</body></html>`);
+  const auto = printsDirect(settings)
+    ? "<script>function go(){setTimeout(function(){window.focus();window.print();},60);}if(document.readyState==='complete')go();else window.addEventListener('load',go);</script>"
+    : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(settings.printer)} ${escapeHtml(settings.format)}</title><style>
+    @page{size:${spec.paper};margin:4mm 5mm}
+    html,body{margin:0;color:#000;background:#fff}
+    .page{height:${spec.pageMm}mm;page-break-after:always;overflow:hidden}
+    .band{height:${(spec.pageMm / spec.rows).toFixed(2)}mm;display:flex;align-items:stretch;overflow:hidden}
+    .segi,.struk,.single{margin:0;font-family:"Courier New",Courier,monospace;font-weight:500;white-space:pre;overflow:hidden}
+    .segi{width:${SEGI_W}ch;flex:0 0 ${SEGI_W}ch;font-size:${font}pt;line-height:calc(${(spec.pageMm / spec.rows).toFixed(2)}mm / ${spec.lines})}
+    .struk{width:${spec.width}ch;flex:0 0 ${spec.width}ch;margin-left:2ch;font-size:${font}pt;line-height:calc(${(spec.pageMm / spec.rows).toFixed(2)}mm / ${spec.lines})}
+    .single{width:${spec.width}ch;font-size:${font}pt;line-height:${spec.width <= 32 ? 13 : 15}pt}
+  </style></head><body>${pages}${auto}</body></html>`;
+}
+
+function printDirect(html: string) {
+  const frame = document.createElement("iframe");
+  frame.setAttribute("aria-hidden", "true");
+  frame.style.cssText = "position:fixed;left:-12000px;top:0;width:241mm;height:279mm;border:0;";
+  document.body.appendChild(frame);
+  const doc = frame.contentDocument;
+  const win = frame.contentWindow;
+  if (!doc || !win) {
+    frame.remove();
+    return false;
+  }
+  const cleanup = () => window.setTimeout(() => frame.remove(), 400);
+  win.onafterprint = cleanup;
+  doc.open();
+  doc.write(html);
+  doc.close();
+  window.setTimeout(cleanup, 60_000);
+  return true;
+}
+
+function printDialog(html: string, title: string) {
+  const popup = window.open("", "struk-printer", "width=980,height=760");
+  if (!popup) return false;
+  popup.document.write(html);
   popup.document.close();
+  popup.document.title = title;
   popup.focus();
   popup.print();
   return true;
+}
+
+export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], loket = "") {
+  if (bills.length === 0) return false;
+  const stored = settings;
+  const rendered = renderReceipts(stored, bills, loket);
+  if (rendered.pages.length === 0) return false;
+  const html = receiptHtml(stored, rendered);
+  if (printsDirect(stored)) return printDirect(html);
+  return printDialog(html, `${stored.printer} · ${stored.format}`);
 }

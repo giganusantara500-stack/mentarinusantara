@@ -9,7 +9,7 @@ import { finiteNumber, formatRupiah, formatWaktu } from "@/lib/format";
 import { ADMIN_BANK_EVENT, ADMIN_FEES, BILLER_ADMIN, loadPlnAdmin, lockedPrepaidAdmin, savePlnAdmin } from "@/lib/adminBank";
 import { BILLER_CATEGORIES, faceValue, findCatalogItem, productsFor } from "@/lib/billerCatalog";
 import { applyGroupAdmin, expandBillRows } from "@/lib/billQueue";
-import { loadPrinterSettings, printReceipts, type ReceiptBill } from "@/lib/printer";
+import { loadPrinterSettings, printReceipts, printsDirect, type ReceiptBill } from "@/lib/printer";
 import { apiUrl } from "@/lib/apiBase";
 import { PENDING_HOLD_MS } from "@/lib/pendingWindow";
 
@@ -257,10 +257,11 @@ function receiptOf(sale: Sale, name: string): ReceiptBill {
     period: sale.period || "",
     tagihan: finiteNumber(sale.tagihan, Math.max(0, amount - admin - denda)),
     admin,
+    denda,
     total: amount,
     sn: sale.sn || "",
     ref: sale.clientRef || "",
-    at: formatWaktu(sale.createdAt),
+    at: sale.createdAt,
   };
 }
 
@@ -535,19 +536,22 @@ export function LoketTransaksiPage() {
     const admin = Number(sale.adminFee ?? 0);
     const denda = Number(sale.denda ?? 0);
     const collfee = Number(sale.collfee ?? 0);
-    const opened = printReceipts(loadPrinterSettings(loketCode), [{
+    const printer = loadPrinterSettings(loketCode);
+    const opened = printReceipts(printer, [{
       id: sale.customerNumber,
       name: customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)),
       product: `${sale.category ? `${sale.category} ` : ""}${sale.product}`.trim(),
-      period: sale.period || formatWaktu(sale.createdAt),
+      period: sale.period || "",
       tagihan: Number(sale.tagihan) || Math.max(0, Number(sale.amount) - admin - denda - collfee),
       admin,
+      denda,
       total: Number(sale.amount),
       sn: sale.sn || "",
       ref: sale.clientRef || sale.id,
-      at: formatWaktu(sale.createdAt),
+      at: sale.createdAt,
     }], `${loketCode} - ${loketName}`);
-    setError(opened ? "" : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
+    if (printsDirect(printer)) setError(opened ? "" : "Printer dotmatrix belum menerima struk. Tekan Cetak Ulang.");
+    else setError(opened ? "" : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
   };
 
   const lookup = async () => {
@@ -660,7 +664,9 @@ export function LoketTransaksiPage() {
     });
     if (fresh.length === 0) return true;
     const slips = fresh.map((sale) => receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, salesRef.current, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups))));
-    const opened = printReceipts(loadPrinterSettings(loketCode), slips, `${loketCode} - ${loketName}`);
+    const printer = loadPrinterSettings(loketCode);
+    const opened = printReceipts(printer, slips, `${loketCode} - ${loketName}`);
+    if (printsDirect(printer)) return opened;
     if (!opened) fresh.forEach((sale) => printedRefs.current.delete(sale.clientRef || sale.id));
     return opened;
   };
@@ -1104,7 +1110,7 @@ export function LoketTransaksiPage() {
           <div className="shrink-0 text-sm font-black">{mode === "bayar" ? `${rows.length} tagihan` : `${reprintHits.length} list`}</div>
           {mode === "bayar" ? (
             <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-              <Button variant="outline" size="sm" className="h-10 shrink-0 whitespace-nowrap px-3 font-black" disabled={rows.length === 0} onClick={() => printReceipts(loadPrinterSettings(loketCode), rows.map((row): ReceiptBill => ({ id: row.customerId, name: row.name, product: `${row.category} ${row.product}`, period: row.period, tagihan: row.amount + row.denda, admin: row.admin, total: row.total })), `${loketCode} - ${loketName}`)}>Cetak Info Tagihan</Button>
+              <Button variant="outline" size="sm" className="h-10 shrink-0 whitespace-nowrap px-3 font-black" disabled={rows.length === 0} onClick={() => printReceipts(loadPrinterSettings(loketCode), rows.map((row): ReceiptBill => ({ id: row.customerId, name: row.name, product: `${row.category} ${row.product}`, period: row.period, tagihan: row.amount + row.denda, admin: row.admin, denda: row.denda, total: row.total, stand: row.meter, at: new Date().toISOString() })), `${loketCode} - ${loketName}`)}>Cetak Info Tagihan</Button>
               <Button variant="outline" size="sm" className="h-10 shrink-0 whitespace-nowrap px-4 font-black" onClick={() => { setCart([]); setNumber(""); setError(""); }}>Hapus</Button>
               <button type="button" onClick={() => void syncStatus(true)} disabled={syncingUi} className="h-10 shrink-0 whitespace-nowrap rounded-md border border-white/40 px-3 text-sm font-black text-white disabled:opacity-50">{syncingUi ? "Menyinkronkan..." : "Sinkronkan"}</button>
               {(pendingRef || busy) && <button type="button" onClick={() => void checkStatus()} disabled={statusUi || !pendingRef} className="h-10 shrink-0 whitespace-nowrap rounded-md border border-white/40 px-3 text-sm font-black text-white disabled:opacity-50">{statusUi ? "Mengecek..." : "Cek status"}</button>}
