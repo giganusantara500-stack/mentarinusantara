@@ -84,7 +84,7 @@ export function LoketDesktopBar() {
   return (
     <header className="flex h-12 shrink-0 items-center bg-neutral-950 text-white" data-loket-caption="login">
       <div className="flex h-full min-w-0 flex-1 items-center gap-2 px-3" style={drag} onDoubleClick={() => window.loketDesktop?.maximizeToggle()}>
-        <img src="/icons/icon-512.png" alt="" className="h-7 w-7 rounded-md" />
+        <img src="/icons/icon-512.png" alt="" width={28} height={28} className="h-7 w-7 rounded-md" />
         <span className="truncate text-base font-black tracking-tight">Mentari Nusantara</span>
       </div>
       <WindowCaptionButtons />

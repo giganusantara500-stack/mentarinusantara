@@ -113,7 +113,7 @@ export function LoginPage({ variant }: { variant: "monitor" | "loket" }) {
           <div className="pointer-events-none absolute -bottom-24 right-0 h-72 w-72 rounded-full bg-amber-500/10 blur-3xl" />
           <div className="pointer-events-none absolute inset-y-0 right-0 w-px bg-gradient-to-b from-transparent via-amber-300/40 to-transparent" />
           <div className="relative max-w-md">
-            <img src="/icons/icon-512.png" alt="Logo Mentari Nusantara" className="h-20 w-20 rounded-[22px] shadow-2xl shadow-black/50 ring-1 ring-white/10" />
+            <img src="/icons/icon-512.png" alt="Logo Mentari Nusantara" width={80} height={80} className="h-20 w-20 rounded-[22px] shadow-2xl shadow-black/50 ring-1 ring-white/10" />
             <p className="mt-8 text-[11px] font-black uppercase tracking-[0.34em] text-amber-300">Giga Mentari Nusantara</p>
             <h1 className="mt-3 text-4xl font-black leading-tight tracking-tight sm:text-5xl">Mentari Nusantara</h1>
             <div className="mt-5 h-1 w-16 rounded-full bg-amber-400" />

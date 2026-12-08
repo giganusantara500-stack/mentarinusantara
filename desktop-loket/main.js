@@ -1,4 +1,4 @@
-const { app, BaseWindow, BrowserWindow, WebContentsView, Menu, ipcMain } = require("electron");
+const { app, BaseWindow, BrowserWindow, WebContentsView, Menu, ipcMain, session } = require("electron");
 const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -174,23 +174,42 @@ function createWindow() {
     })()`).catch(() => undefined);
   };
   contentView.webContents.on("dom-ready", installPrintHook);
+  let styledRetry = false;
   contentView.webContents.on("did-finish-load", () => {
     reveal(win);
     sendMaximized();
     installPrintHook();
     scheduleBootUpdate();
     void printerList(contentView.webContents);
+    const contents = contentView && contentView.webContents;
+    if (styledRetry || !contents || contents.isDestroyed()) return;
+    contents.executeJavaScript(`(() => {
+      try {
+        return [...document.styleSheets].some((sheet) => sheet.cssRules && sheet.cssRules.length > 20);
+      } catch (error) {
+        return false;
+      }
+    })()`).then((styled) => {
+      const current = contentView && contentView.webContents;
+      if (styled || styledRetry || !current || current.isDestroyed()) return;
+      styledRetry = true;
+      current.reloadIgnoringCache();
+    }).catch(() => undefined);
   });
   contentView.webContents.on("did-fail-load", (_event, code, _desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3) return;
     reveal(win);
     if (!isAllowedUrl(url) && url !== APP_URL) return;
     setTimeout(() => {
-      if (!contentView.webContents.isDestroyed()) contentView.webContents.loadURL(APP_URL);
+      if (!contentView.webContents.isDestroyed()) contentView.webContents.loadURL(APP_URL, {
+        extraHeaders: "pragma: no-cache\r\ncache-control: no-cache\r\n",
+      });
     }, 4000);
   });
 
-  contentView.webContents.loadURL(APP_URL);
+  contentView.webContents.loadURL(APP_URL, {
+    extraHeaders: "pragma: no-cache\r\ncache-control: no-cache\r\n",
+  });
   win.on("closed", () => {
     mainWindow = null;
     contentView = null;
@@ -1049,10 +1068,32 @@ ipcMain.handle("app-update", (event, interactive) => {
   return runUpdate(interactive === true);
 });
 
-app.whenReady().then(() => {
+async function refreshWebCache() {
+  const marker = path.join(app.getPath("userData"), "web-cache-stamp.txt");
+  const stamp = `${APP_VERSION}:css-1`;
+  let previous = "";
+  try {
+    previous = fs.readFileSync(marker, "utf8");
+  } catch {
+    previous = "";
+  }
+  if (previous === stamp) return;
+  const ses = session.defaultSession;
+  await ses.clearCache();
+  await ses.clearStorageData({ storages: ["serviceworkers", "cachestorage"] });
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, stamp);
+}
+
+app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   app.on("web-contents-created", (_event, contents) => harden(contents));
   ensureSpooler();
+  try {
+    await refreshWebCache();
+  } catch {
+    // Jendela tetap dibuka bila cache lama tidak bisa dibersihkan.
+  }
   createWindow();
 });
 

@@ -84,6 +84,10 @@ export function applyDisplayMode(role: string | null | undefined, known: boolean
   if (fullscreen && (document.title === PLATFORM_TITLE || document.title === "")) document.title = "Mentari Nusantara";
   if (!fullscreen && document.title === "Mentari Nusantara") document.title = PLATFORM_TITLE;
   if (!known) return;
+  if (window.loketDesktop) {
+    void unregisterLoketWorker();
+    return;
+  }
   if (loket) void registerLoketWorker();
   else void unregisterLoketWorker();
 }

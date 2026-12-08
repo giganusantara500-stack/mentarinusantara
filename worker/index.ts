@@ -443,10 +443,39 @@ function withCors(response: Response) {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
+function isHtml(response: Response) {
+  return (response.headers.get("content-type") || "").includes("text/html");
+}
+
+async function serveAsset(request: Request, env: Env): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  const asset = await env.ASSETS.fetch(request);
+  if (pathname.startsWith("/assets/")) {
+    if (isHtml(asset)) {
+      return new Response("Aset tidak ditemukan.", {
+        status: 404,
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "no-store",
+        },
+      });
+    }
+    const headers = new Headers(asset.headers);
+    headers.set("access-control-allow-origin", "*");
+    return new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers });
+  }
+  if (isHtml(asset)) {
+    const headers = new Headers(asset.headers);
+    headers.set("cache-control", "no-cache");
+    return new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers });
+  }
+  return asset;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
-    if (!isApiPath(pathname)) return env.ASSETS.fetch(request);
+    if (!isApiPath(pathname)) return serveAsset(request, env);
     if (request.method.toUpperCase() === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
     return withCors(await proxyApi(request));
   },

@@ -8,6 +8,10 @@ if (Capacitor.isNativePlatform() && (!window.location.hash || window.location.ha
   window.location.hash = '/loket-login';
 }
 
+if (window.loketDesktop && 'serviceWorker' in navigator) {
+  void navigator.serviceWorker.getRegistrations().then((list) => Promise.all(list.map((item) => item.unregister())));
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

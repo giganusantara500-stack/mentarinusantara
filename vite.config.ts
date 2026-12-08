@@ -5,6 +5,16 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { createAccountPlugin } from './server/createAccountPlugin';
 
+function stylesheetWithoutCrossorigin(): Plugin {
+  return {
+    name: 'stylesheet-without-crossorigin',
+    apply: 'build',
+    transformIndexHtml(html) {
+      return html.replace(/<link rel="stylesheet" crossorigin href=/g, '<link rel="stylesheet" href=');
+    },
+  };
+}
+
 function spaFallback(): Plugin {
   return {
     name: 'spa-fallback-404',
@@ -19,7 +29,7 @@ function spaFallback(): Plugin {
 // https://vitejs.dev/config/
 export default defineConfig({
   base: '/',
-  plugins: [react(), createAccountPlugin(), spaFallback()],
+  plugins: [react(), createAccountPlugin(), stylesheetWithoutCrossorigin(), spaFallback()],
   build: {
     outDir: 'dist',
     assetsDir: 'assets',
