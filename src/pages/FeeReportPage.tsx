@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { apiUrl } from "@/lib/apiBase";
@@ -6,8 +6,20 @@ import { PageContainer } from "@/components/PageContainer";
 import { PageHeader } from "@/components/ui/Common";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
+import { Field, Input } from "@/components/ui/Form";
 import { formatRupiah } from "@/lib/format";
-import { downloadFeeSheet } from "@/lib/feeSheet";
+import {
+  buildFeeTree,
+  currentBookMonth,
+  DIRECT_SUB,
+  downloadFeeSheet,
+  formatPeriod,
+  loadFeeLines,
+  monthBounds,
+  sumFee,
+  type FeeLine,
+  type FeeMitraNode,
+} from "@/lib/feeSheet";
 
 interface FeeDay {
   date: string;
@@ -49,6 +61,8 @@ interface FeeReport {
   notice?: string;
 }
 
+const STEPS = ["Super Admin", "Mitra", "Sub Mitra", "Loket", "Produk"];
+
 function monthLabel(month: string) {
   const [year, part] = month.split("-").map(Number);
   if (!year || !part) return month;
@@ -61,11 +75,108 @@ function dayLabel(date: string) {
   return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("id-ID", { day: "2-digit", month: "short", timeZone: "UTC" });
 }
 
+function Money({ value, tone = "ink" }: { value: number; tone?: "ink" | "fee" | "os" }) {
+  const color = tone === "fee" ? "text-emerald-700" : tone === "os" ? "text-amber-700" : "text-slate-800";
+  return <span className={`tabular-nums ${color}`}>{formatRupiah(value)}</span>;
+}
+
+function Totals({ sheets, gross, fee, os, onDark = false }: { sheets: number; gross: number; fee: number; os: number; onDark?: boolean }) {
+  const muted = onDark ? "text-white/70" : "text-slate-500";
+  const ink = onDark ? "text-white" : "";
+  return (
+    <div className={`flex flex-wrap gap-x-4 gap-y-1 text-xs ${ink}`}>
+      <span className={muted}>{sheets} lembar</span>
+      <span>Bruto {onDark ? formatRupiah(gross) : <Money value={gross} />}</span>
+      <span>Fee {onDark ? <span className="text-emerald-300">{formatRupiah(fee)}</span> : <Money value={fee} tone="fee" />}</span>
+      <span>OS {onDark ? <span className="text-amber-200">{formatRupiah(os)}</span> : <Money value={os} tone="os" />}</span>
+    </div>
+  );
+}
+
+function Hierarchy({ tree, openLokets }: { tree: FeeMitraNode[]; openLokets: boolean }) {
+  if (tree.length === 0) {
+    return <div className="px-4 py-8 text-center text-sm text-slate-500">Belum ada transaksi Sukses atau OS pada bulan pembukuan ini.</div>;
+  }
+  return (
+    <div className="space-y-4">
+      {tree.map((mitra) => (
+        <Card key={mitra.name} className="overflow-hidden">
+          <div className="flex flex-col gap-2 border-b border-slate-200 bg-slate-900 px-4 py-3 text-white sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-300">Mitra</div>
+              <div className="text-base font-bold">{mitra.name}</div>
+            </div>
+            <Totals sheets={mitra.sheets} gross={mitra.gross} fee={mitra.fee} os={mitra.os} onDark />
+          </div>
+          {mitra.subs.map((sub) => (
+            <div key={sub.name} className="border-t border-slate-100">
+              <div className="flex flex-col gap-1 bg-amber-50 px-4 py-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-800">Sub Mitra</div>
+                  <div className="text-sm font-bold text-slate-900">{sub.name}</div>
+                </div>
+                <Totals sheets={sub.sheets} gross={sub.gross} fee={sub.fee} os={sub.os} />
+              </div>
+              {sub.lokets.map((loket) => (
+                <details key={`${loket.code}-${loket.name}`} open={openLokets} className="border-t border-slate-100">
+                  <summary className="cursor-pointer list-none px-4 py-2 hover:bg-slate-50">
+                    <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Loket</div>
+                        <div className="text-sm font-semibold text-slate-900">{loket.code ? `${loket.code} · ` : ""}{loket.name}</div>
+                      </div>
+                      <Totals sheets={loket.sheets} gross={loket.gross} fee={loket.fee} os={loket.os} />
+                    </div>
+                  </summary>
+                  <div className="overflow-x-auto px-4 pb-3">
+                    <table className="min-w-full text-left text-xs">
+                      <thead className="text-[11px] uppercase tracking-wide text-slate-500">
+                        <tr>
+                          <th className="px-2 py-1.5">Produk</th>
+                          <th className="px-2 py-1.5 text-right">Lembar</th>
+                          <th className="px-2 py-1.5 text-right">Fee / lembar</th>
+                          <th className="px-2 py-1.5 text-right">Fee</th>
+                          <th className="px-2 py-1.5 text-right">Bruto</th>
+                          <th className="px-2 py-1.5 text-right">OS</th>
+                          <th className="px-2 py-1.5">Catatan</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {loket.products.map((product) => (
+                          <tr key={product.product} className="border-t border-slate-100">
+                            <td className="px-2 py-1.5 font-semibold text-slate-800">{product.product}</td>
+                            <td className="px-2 py-1.5 text-right tabular-nums">{product.sheets}</td>
+                            <td className="px-2 py-1.5 text-right"><Money value={product.feeEach} /></td>
+                            <td className="px-2 py-1.5 text-right font-semibold"><Money value={product.fee} tone="fee" /></td>
+                            <td className="px-2 py-1.5 text-right"><Money value={product.gross} /></td>
+                            <td className="px-2 py-1.5 text-right"><Money value={product.os} tone="os" /></td>
+                            <td className="px-2 py-1.5 text-slate-500">{product.note || "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+              ))}
+            </div>
+          ))}
+        </Card>
+      ))}
+    </div>
+  );
+}
+
 export function FeeReportPage() {
   const { isSuperAdmin } = useAuth();
   const [report, setReport] = useState<FeeReport | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [month, setMonth] = useState(currentBookMonth);
+  const [draft, setDraft] = useState("");
+  const [akun, setAkun] = useState("");
+  const [lines, setLines] = useState<FeeLine[]>([]);
+  const [sheetError, setSheetError] = useState("");
+  const [sheetLoading, setSheetLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
@@ -90,63 +201,153 @@ export function FeeReportPage() {
     return () => { stop = true; };
   }, [isSuperAdmin]);
 
+  useEffect(() => {
+    if (!isSuperAdmin) return;
+    let stop = false;
+    (async () => {
+      setSheetLoading(true);
+      setSheetError("");
+      try {
+        const bounds = monthBounds(month);
+        const loaded = await loadFeeLines(bounds.from, bounds.to, akun);
+        if (!stop) setLines(loaded.lines);
+      } catch (err) {
+        if (!stop) {
+          setLines([]);
+          setSheetError(err instanceof Error ? err.message : "Rekap periode belum dapat dibaca.");
+        }
+      } finally {
+        if (!stop) setSheetLoading(false);
+      }
+    })();
+    return () => { stop = true; };
+  }, [isSuperAdmin, month, akun]);
+
   if (!isSuperAdmin) return null;
-  const totals = report?.totals ?? { h2h: 0, mentari: 0, total: 0, count: 0 };
+  let bounds = { from: "", to: "" };
+  let period = "Pilih bulan pembukuan.";
+  try {
+    bounds = monthBounds(month);
+    period = formatPeriod(bounds.from, bounds.to);
+  } catch {
+    bounds = { from: "", to: "" };
+  }
+  const totals = sumFee(lines);
+  const tree = buildFeeTree(lines);
+  const loketCount = tree.reduce((count, mitra) => count + mitra.subs.reduce((subCount, sub) => subCount + sub.lokets.length, 0), 0);
+  const curve = report?.totals ?? { h2h: 0, mentari: 0, total: 0, count: 0 };
   const cards = [
-    ["Fee DigiFlazz", formatRupiah(totals.h2h)],
-    ["Fee Mentari", formatRupiah(totals.mentari)],
-    ["Jumlah fee", formatRupiah(totals.total)],
-    ["Transaksi sukses", String(totals.count)],
+    ["Total Lembar", String(totals.sheets), "Transaksi Sukses"],
+    ["Total Bruto", formatRupiah(totals.gross), "Nilai jual Sukses"],
+    ["Total Fee", formatRupiah(totals.fee), "Fee terealisasi"],
+    ["Total OS", formatRupiah(totals.os), "Pending, belum fee"],
   ];
 
   return (
     <PageContainer>
       <PageHeader
         title="Laporan Fee"
-        description="Khusus Super Admin. Jendela 3 bulan berjalan dihitung dari tanggal Jakarta. Angka hanya dari transaksi sukses. Hari tanpa transaksi tetap 0."
+        description="Buku Super Admin untuk satu periode. Ganti bulan untuk membuka pembukuan bulan itu. Angka lama tidak ikut terbawa."
       >
         <Button
-          disabled={exporting || !report?.months?.length}
+          disabled={exporting || sheetLoading || !bounds.from}
           onClick={() => {
-            const months = report?.months ?? [];
-            const endMonth = months[months.length - 1] || "";
-            const [year, monthPart] = endMonth.split("-").map(Number);
-            const last = new Date(Date.UTC(year, monthPart, 0)).getUTCDate();
             setExporting(true);
-            setError("");
-            void downloadFeeSheet(`${months[0]}-01`, `${endMonth}-${String(last).padStart(2, "0")}`)
-              .catch((err: unknown) => setError(err instanceof Error ? err.message : "Excel belum terunduh."))
+            setSheetError("");
+            const filter = akun.trim() ? `Akun: ${akun.trim()}` : "Semua akun pada periode ini";
+            void downloadFeeSheet(bounds.from, bounds.to, akun, filter)
+              .catch((err: unknown) => setSheetError(err instanceof Error ? err.message : "Excel belum terunduh."))
               .finally(() => setExporting(false));
           }}
         >
           {exporting ? "Menyiapkan..." : "Export Excel"}
         </Button>
       </PageHeader>
-      {error && <div className="mb-3 text-sm text-rose-600">{error}</div>}
-      {report?.notice && <div className="mb-3 text-sm text-amber-700">{report.notice}</div>}
-      {loading && <div className="mb-3 text-sm text-slate-500">Membaca laporan fee...</div>}
+
+      <Card className="mb-4 p-4">
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs font-semibold">
+          {STEPS.map((step, index) => (
+            <span key={step} className="flex items-center gap-2">
+              {index > 0 && <span className="text-slate-300">→</span>}
+              <span className={index === 0 ? "rounded-full bg-amber-100 px-2.5 py-1 text-amber-900" : "rounded-full bg-slate-100 px-2.5 py-1 text-slate-700"}>{step}</span>
+            </span>
+          ))}
+        </div>
+        <div className="grid gap-3 md:grid-cols-[180px_1fr]">
+          <Field label="Bulan pembukuan">
+            <Input type="month" value={month} onChange={(event) => setMonth(event.target.value)} />
+          </Field>
+          <Field label="Akun" hint="Kosongkan untuk seluruh jaringan pada bulan ini, lalu tekan Tampilkan.">
+            <div className="flex gap-2">
+              <Input
+                value={draft}
+                placeholder="Mitra, Sub Mitra, Loket, atau produk"
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => { if (event.key === "Enter") setAkun(draft); }}
+              />
+              <Button variant="outline" onClick={() => setAkun(draft)} disabled={sheetLoading}>Tampilkan</Button>
+            </div>
+          </Field>
+        </div>
+        <p className="mt-3 text-xs leading-5 text-slate-600">
+          Periode aktif: <span className="font-semibold text-slate-900">{period}</span>.
+          Fee dan bruto dihitung dari transaksi Sukses pada rentang itu.
+          OS tetap terlihat, tetapi belum menjadi fee sampai statusnya Sukses.
+          Sub Mitra yang kosong ditulis "{DIRECT_SUB}".
+        </p>
+        {sheetError && <p className="mt-2 text-sm font-medium text-rose-600">{sheetError}</p>}
+        {sheetLoading && <p className="mt-2 text-sm text-slate-500">Membaca pembukuan {monthLabel(month)}...</p>}
+      </Card>
+
       <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {cards.map(([label, value]) => (
+        {cards.map(([label, value, hint]) => (
           <Card key={label} className="p-4">
             <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</div>
             <div className="mt-1 text-lg font-black text-slate-900">{value}</div>
+            <div className="mt-1 text-xs text-slate-500">{hint}</div>
           </Card>
         ))}
       </div>
+
+      <div className="mb-6">
+        <div className="mb-2 flex items-end justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">Breakdown {monthLabel(month)}</h2>
+            <p className="text-xs text-slate-500">{loketCount} loket pada periode ini. Buka loket untuk melihat produk.</p>
+          </div>
+        </div>
+        <Hierarchy tree={tree} openLokets={loketCount <= 24} />
+      </div>
+
+      <Card className="mb-4 p-4">
+        <div className="text-sm font-bold text-slate-900">Kurva 3 bulan, masing-masing buku terpisah</div>
+        <p className="mt-1 text-xs leading-5 text-slate-500">
+          Bagian ini memecah fee DigiFlazz dan fee Mentari. Akumulasi direset setiap tanggal 1 dan tidak mencampur sisa bulan sebelumnya.
+          Angka jenjang di atas memakai laba transaksi Sukses pada bulan yang dipilih.
+        </p>
+        {error && <p className="mt-2 text-sm text-rose-600">{error}</p>}
+        {report?.notice && <p className="mt-2 text-sm text-amber-700">{report.notice}</p>}
+        {loading && <p className="mt-2 text-sm text-slate-500">Membaca kurva...</p>}
+        <div className="mt-3 text-xs text-slate-600">
+          Jumlah 3 bulan: fee DigiFlazz {formatRupiah(curve.h2h)} · fee Mentari {formatRupiah(curve.mentari)} · {curve.count} transaksi sukses.
+        </div>
+      </Card>
+
       <div className="mb-4 grid gap-3 md:grid-cols-3">
-        {(report?.monthsSummary ?? []).map((month) => (
-          <Card key={month.month} className="p-4">
-            <div className="text-sm font-bold text-slate-900">{monthLabel(month.month)}</div>
-            <div className="mt-2 text-xs leading-5 text-slate-600">Fee DigiFlazz {formatRupiah(month.h2h)}</div>
-            <div className="text-xs leading-5 text-slate-600">Fee Mentari {formatRupiah(month.mentari)}</div>
-            <div className="text-xs font-semibold leading-5 text-slate-800">Jumlah {formatRupiah(month.total)} · {month.count} transaksi</div>
+        {(report?.monthsSummary ?? []).map((item) => (
+          <Card key={item.month} className="p-4">
+            <div className="text-sm font-bold text-slate-900">{monthLabel(item.month)}</div>
+            <div className="mt-2 text-xs leading-5 text-slate-600">Fee DigiFlazz {formatRupiah(item.h2h)}</div>
+            <div className="text-xs leading-5 text-slate-600">Fee Mentari {formatRupiah(item.mentari)}</div>
+            <div className="text-xs font-semibold leading-5 text-slate-800">Jumlah {formatRupiah(item.total)} · {item.count} transaksi</div>
           </Card>
         ))}
       </div>
+
       <Card className="mb-4 overflow-hidden">
         <div className="border-b border-slate-200 px-4 py-3">
-          <div className="text-sm font-bold text-slate-900">Rincian harian</div>
-          <div className="text-xs text-slate-500">Akumulasi dihitung ulang dari tanggal 1 setiap bulan.</div>
+          <div className="text-sm font-bold text-slate-900">Rincian harian per bulan</div>
+          <div className="text-xs text-slate-500">Setiap bulan mulai lagi dari tanggal 1. Hari tanpa transaksi tetap 0.</div>
         </div>
         <div className="max-h-[28rem] overflow-auto">
           <table className="min-w-full text-left text-xs">
@@ -162,25 +363,38 @@ export function FeeReportPage() {
               </tr>
             </thead>
             <tbody>
-              {(report?.days ?? []).map((day) => (
-                <tr key={day.date} className="border-t border-slate-100">
-                  <td className="px-3 py-1.5 font-semibold text-slate-800">{dayLabel(day.date)}</td>
-                  <td className="px-3 py-1.5">{formatRupiah(day.h2h)}</td>
-                  <td className="px-3 py-1.5 text-slate-500">{formatRupiah(day.h2hAccum)}</td>
-                  <td className="px-3 py-1.5">{formatRupiah(day.mentari)}</td>
-                  <td className="px-3 py-1.5 text-slate-500">{formatRupiah(day.mentariAccum)}</td>
-                  <td className="px-3 py-1.5 font-semibold">{formatRupiah(day.total)}</td>
-                  <td className="px-3 py-1.5 text-slate-500">{formatRupiah(day.totalAccum)}</td>
-                </tr>
-              ))}
+              {(report?.days ?? []).map((day, index, days) => {
+                const opened = index === 0 || days[index - 1]?.month !== day.month;
+                return (
+                  <Fragment key={day.date}>
+                    {opened && (
+                      <tr className="bg-amber-50">
+                        <td colSpan={7} className="px-3 py-2 text-xs font-bold text-amber-900">
+                          Pembukuan {monthLabel(day.month)} — akumulasi mulai tanggal 1, tanpa sisa bulan sebelumnya
+                        </td>
+                      </tr>
+                    )}
+                    <tr className="border-t border-slate-100">
+                      <td className="px-3 py-1.5 font-semibold text-slate-800">{dayLabel(day.date)}</td>
+                      <td className="px-3 py-1.5">{formatRupiah(day.h2h)}</td>
+                      <td className="px-3 py-1.5 text-slate-500">{formatRupiah(day.h2hAccum)}</td>
+                      <td className="px-3 py-1.5">{formatRupiah(day.mentari)}</td>
+                      <td className="px-3 py-1.5 text-slate-500">{formatRupiah(day.mentariAccum)}</td>
+                      <td className="px-3 py-1.5 font-semibold">{formatRupiah(day.total)}</td>
+                      <td className="px-3 py-1.5 text-slate-500">{formatRupiah(day.totalAccum)}</td>
+                    </tr>
+                  </Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>
       </Card>
+
       <Card className="overflow-hidden">
         <div className="border-b border-slate-200 px-4 py-3">
-          <div className="text-sm font-bold text-slate-900">Rincian per loket</div>
-          <div className="text-xs text-slate-500">Pakai fee Mentari sebagai dasar sharing ke Mitra dan loket.</div>
+          <div className="text-sm font-bold text-slate-900">Loket pada kurva 3 bulan</div>
+          <div className="text-xs text-slate-500">Kolom bulan hanya berisi fee Mentari bulan itu. Untuk jenjang Mitra sampai Produk, pakai breakdown periode di atas.</div>
         </div>
         <div className="overflow-auto">
           <table className="min-w-full text-left text-xs">
@@ -191,8 +405,8 @@ export function FeeReportPage() {
                 <th className="px-3 py-2">Fee DigiFlazz</th>
                 <th className="px-3 py-2">Fee Mentari</th>
                 <th className="px-3 py-2">Jumlah</th>
-                {(report?.months ?? []).map((month) => (
-                  <th key={month} className="px-3 py-2">{monthLabel(month)}</th>
+                {(report?.months ?? []).map((item) => (
+                  <th key={item} className="px-3 py-2">{monthLabel(item)}</th>
                 ))}
               </tr>
             </thead>
@@ -204,9 +418,9 @@ export function FeeReportPage() {
                   <td className="px-3 py-1.5">{formatRupiah(loket.h2h)}</td>
                   <td className="px-3 py-1.5">{formatRupiah(loket.mentari)}</td>
                   <td className="px-3 py-1.5 font-semibold">{formatRupiah(loket.total)}</td>
-                  {(report?.months ?? []).map((month) => {
-                    const part = loket.months?.[month];
-                    return <td key={month} className="px-3 py-1.5 text-slate-600">{part ? formatRupiah(part.mentari) : formatRupiah(0)}</td>;
+                  {(report?.months ?? []).map((item) => {
+                    const part = loket.months?.[item];
+                    return <td key={item} className="px-3 py-1.5 text-slate-600">{part ? formatRupiah(part.mentari) : formatRupiah(0)}</td>;
                   })}
                 </tr>
               ))}

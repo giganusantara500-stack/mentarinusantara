@@ -65,8 +65,7 @@ BEGIN
         COALESCE(MAX(tx.profit) FILTER (WHERE tx.status = 'success'), 0)::bigint AS fee_max,
         COALESCE(SUM(tx.amount) FILTER (WHERE tx.status = 'success'), 0)::bigint AS gross,
         COALESCE(SUM(tx.amount) FILTER (WHERE tx.status = 'pending'), 0)::bigint AS outstanding,
-        COALESCE(SUM(tx.amount) FILTER (WHERE tx.status = 'refunded'), 0)::bigint AS deducted,
-        COUNT(*) FILTER (WHERE tx.status = 'failed') AS failed_count
+        COALESCE(SUM(tx.amount) FILTER (WHERE tx.status = 'refunded'), 0)::bigint AS deducted
       FROM public.transactions tx
       WHERE COALESCE(tx.channel, 'production') <> 'simulation'
         AND tx.created_at >= $1
@@ -94,9 +93,8 @@ BEGIN
       g.deducted,
       concat_ws(' · ',
         CASE WHEN g.sheets > 0 AND g.fee_min IS DISTINCT FROM g.fee_max THEN 'Fee per lembar tidak seragam' END,
-        CASE WHEN g.outstanding > 0 THEN 'Masih ada OS' END,
-        CASE WHEN g.deducted > 0 THEN 'Ada refund' END,
-        CASE WHEN g.failed_count > 0 THEN 'Ada transaksi gagal tanpa potong saldo' END
+        CASE WHEN g.outstanding > 0 THEN 'OS belum menjadi fee' END,
+        CASE WHEN g.deducted > 0 THEN 'Ada refund pada periode ini' END
       )::text
     FROM grouped g
     LEFT JOIN public.profiles mitra ON mitra.id = g.mitra_id
@@ -105,7 +103,7 @@ BEGIN
     LEFT JOIN auth.users mitra_auth ON mitra_auth.id = g.mitra_id
     LEFT JOIN auth.users submitra_auth ON submitra_auth.id = g.submitra_id
     LEFT JOIN auth.users loket_auth ON loket_auth.id = g.account_id
-    WHERE (g.sheets > 0 OR g.outstanding > 0 OR g.deducted > 0 OR g.failed_count > 0)
+    WHERE (g.sheets > 0 OR g.outstanding > 0 OR g.deducted > 0)
       AND (
         btrim(COALESCE($3, '')) = ''
         OR g.product_name ILIKE '%%' || btrim($3) || '%%'

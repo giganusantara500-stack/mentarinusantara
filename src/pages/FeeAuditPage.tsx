@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/Button";
 import { Field, Input, Select } from "@/components/ui/Form";
 import { Badge } from "@/components/ui/Badge";
 import { formatRupiah, formatWaktu } from "@/lib/format";
-import { downloadFeeSheet } from "@/lib/feeSheet";
+import { downloadFeeSheet, formatPeriod, monthBounds } from "@/lib/feeSheet";
 
 interface FeeRow {
   id: string;
@@ -124,10 +124,10 @@ export function FeeAuditPage() {
   const exportExcel = async () => {
     setExporting(true);
     setError("");
-    const [year, monthPart] = month.split("-").map(Number);
-    const last = new Date(Date.UTC(year, monthPart, 0)).getUTCDate();
     try {
-      await downloadFeeSheet(`${month}-01`, `${month}-${String(last).padStart(2, "0")}`, akun);
+      const bounds = monthBounds(month);
+      const filter = akun.trim() ? `Akun: ${akun.trim()}` : "Semua akun pada periode ini";
+      await downloadFeeSheet(bounds.from, bounds.to, akun, `${filter}. Berkas ini adalah rekap fee periode ${formatPeriod(bounds.from, bounds.to)}, bukan salinan filter status tabel.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Excel belum terunduh.");
     } finally {
