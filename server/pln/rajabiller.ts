@@ -20,7 +20,7 @@ export function rajabillerConfig(): RajabillerConfig {
     uid: (process.env.RAJABILLER_UID || "").trim(),
     pin: (process.env.RAJABILLER_PIN || "").trim(),
     inquiryTimeoutMs: timeout("RAJABILLER_INQUIRY_TIMEOUT_MS", 8_000),
-    payTimeoutMs: timeout("RAJABILLER_PAY_TIMEOUT_MS", 20_000),
+    payTimeoutMs: timeout("RAJABILLER_PAY_TIMEOUT_MS", 40_000),
     codes: {
       postpaid: (process.env.PLN_RAJABILLER_POSTPAID_CODE || "PLNPASCH").trim() || "PLNPASCH",
       prepaid: (process.env.PLN_RAJABILLER_PREPAID_CODE || "PLNPRAH").trim() || "PLNPRAH",
@@ -64,8 +64,12 @@ export async function rajabillerBalance(fresh = false) {
 
 function recordsOf(payload: unknown) {
   const root = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
-  const nested = [root.data, root.result, root.detail].filter((item) => item && typeof item === "object" && !Array.isArray(item)) as Record<string, unknown>[];
-  return [root, ...nested];
+  const nested = [root.data, root.result, root.detail, root.detail_transaksi].filter((item) => item && typeof item === "object" && !Array.isArray(item)) as Record<string, unknown>[];
+  const slips = [root, ...nested].flatMap((source) => {
+    const slip = source.template_struk ?? source.struk;
+    return slip && typeof slip === "object" && !Array.isArray(slip) ? [slip as Record<string, unknown>] : [];
+  });
+  return [root, ...nested, ...slips];
 }
 
 function pick(payload: unknown, keys: string[]) {
@@ -80,17 +84,52 @@ function pick(payload: unknown, keys: string[]) {
 }
 
 function text(value: unknown) {
-  return typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
+  if (typeof value === "string" || typeof value === "number") return String(value).trim();
+  if (Array.isArray(value)) return value.map((item) => text(item)).filter(Boolean).join("\n");
+  return "";
 }
 
-function plnTokenText(...parts: string[]) {
-  const blob = parts.map((part) => part.trim()).filter(Boolean).join("\n");
-  if (!blob) return "";
+function blobText(value: unknown): string {
+  if (typeof value === "string" || typeof value === "number") return String(value).trim();
+  if (Array.isArray(value)) return value.map((item) => blobText(item)).filter(Boolean).join("\n");
+  if (!value || typeof value !== "object") return "";
+  return Object.entries(value as Record<string, unknown>)
+    .filter(([key]) => !/^(uid|pin|password|saldo_akhir|harga|nominal|adm|admin|total_bayar)$/i.test(key))
+    .map(([, item]) => blobText(item))
+    .filter(Boolean)
+    .join("\n");
+}
+
+function tokenIn(blob: string) {
   const grouped = blob.match(/\d{4}(?:[-\s/]\d{4}){3,5}/);
   const plain = blob.match(/(?<!\d)\d{16,24}(?!\d)/);
   const digits = (grouped?.[0] || plain?.[0] || "").replace(/\D/g, "");
   if (digits.length < 16 || digits.length > 24) return "";
   return digits.replace(/(\d{4})(?=\d)/g, "$1-").replace(/-$/, "");
+}
+
+const TOKEN_KEYS = ["token", "token_pln", "tokenpln", "kode_token", "notoken", "no_token", "nomor_token", "token_number", "stroom", "stroom_token", "voucher", "sn"];
+
+function tokenFields(payload: unknown) {
+  const found: string[] = [];
+  for (const source of recordsOf(payload)) {
+    for (const key of TOKEN_KEYS) {
+      const name = Object.keys(source).find((item) => item.toLowerCase() === key);
+      if (!name || source[name] == null || source[name] === "") continue;
+      const value = text(source[name]);
+      if (!value || value === "-" || value.toLowerCase() === "null") continue;
+      found.push(value);
+    }
+  }
+  return found;
+}
+
+function plnTokenText(...parts: string[]) {
+  for (const part of parts) {
+    const found = tokenIn(part);
+    if (found) return found;
+  }
+  return "";
 }
 
 function emptyBill(product: PlnProduct, customerNumber: string, phase: PlnBill["phase"], message: string, rc = ""): PlnBill {
@@ -135,16 +174,17 @@ export function billFromRajabiller(payload: unknown, product: PlnProduct, custom
   const money = applyPlnFees(product, { sellAdmin, pokok, denda, providerAdmin, providerFee, harga });
   const tariff = text(pick(payload, ["tarif"]));
   const power = text(pick(payload, ["daya"]));
-  const receipt = text(pick(payload, ["template_struk", "struk", "receipt"]));
-  const directToken = text(pick(payload, ["token", "token_pln", "tokenpln", "kode_token", "notoken", "no_token", "nomor_token", "token_number", "stroom", "stroom_token", "voucher", "sn"]));
+  const receipt = blobText(pick(payload, ["template_struk", "struk", "receipt"]));
+  const tokenParts = tokenFields(payload);
+  const idpel = text(pick(payload, ["idpel", "id_pel", "customer_number"])) || customerNumber;
   return {
-    ...emptyBill(product, customerNumber, phase, statusText || "Rajabiller tidak mengirim keterangan.", rc),
+    ...emptyBill(product, idpel, phase, statusText || "Rajabiller tidak mengirim keterangan.", rc),
     meterNumber: text(pick(payload, ["stand", "st_meter", "standmeter", "nomor_meter", "subnumber", "sub_number"])),
     customerName: text(pick(payload, ["nama", "name"])),
     tariff,
     power,
     period: text(pick(payload, ["blth", "periode", "period"])) || [tariff, power].filter(Boolean).join(" "),
-    token: plnTokenText(directToken, receipt, statusText),
+    token: plnTokenText(...tokenParts, receipt, statusText),
     kwh: text(pick(payload, ["kwh", "jumlah_kwh", "jmlkwh"])),
     ...money,
     ref: text(pick(payload, ["ref1", "ref", "refid", "trxid"])) || "",
@@ -173,6 +213,26 @@ async function postRajabiller(method: string, body: Record<string, string>, time
     }
   }
   return { httpStatus: response.status, json };
+}
+
+export async function rajabillerStatus(input: {
+  product: PlnProduct;
+  customerNumber: string;
+  ref: string;
+  tanggal: string;
+  sellAdmin: number;
+}) {
+  const ref = input.ref.trim().slice(0, 100);
+  const tanggal = /^\d{4}-\d{2}-\d{2}$/.test(input.tanggal) ? input.tanggal : "";
+  if (!ref || !tanggal) throw new Error("Status RajaBiller butuh ref dan tanggal.");
+  const timeout = Math.min(rajabillerConfig().payTimeoutMs, 20_000);
+  const response = await postRajabiller("status", { ref, tanggal }, timeout);
+  const bill = billFromRajabiller(response.json, input.product, input.customerNumber, input.sellAdmin, response.httpStatus, true);
+  bill.sku = rajabillerConfig().codes[input.product];
+  if (!bill.ref) bill.ref = ref;
+  const tail = ref.replace(/[^a-z0-9]/gi, "").slice(-6) || "------";
+  console.log(`[h2h] rajabiller status ${bill.sku} id···${bill.customerNumber.slice(-4)} ref···${tail} tanggal=${tanggal} trxid=${bill.serial || "-"} rc=${bill.rc || "-"} ${bill.phase} token=${bill.token ? "ada" : "kosong"}`);
+  return bill;
 }
 
 export async function rajabillerCall(input: {

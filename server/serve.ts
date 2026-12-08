@@ -54,7 +54,7 @@ function responseBudget(lane: ReturnType<typeof requestLane>, method: string, pa
   if (lane === "inquiry") return bounded("API_INQUIRY_TIMEOUT_MS", 22_000, 5_000, 28_000);
   if (method === "POST" && pathname === "/api/deposits") return bounded("API_DEPOSIT_TIMEOUT_MS", 20_000, 5_000, 30_000);
   if (method === "POST" && (pathname === "/api/loket-sales" || pathname === "/api/biller/pay")) return bounded("API_PAYMENT_TIMEOUT_MS", 65_000, 15_000, 75_000);
-  if (method === "POST" && (pathname === "/api/biller/sync" || pathname === "/api/biller/status")) return bounded("API_SYNC_TIMEOUT_MS", 50_000, 20_000, 70_000);
+  if (method === "POST" && (pathname === "/api/biller/sync" || pathname === "/api/biller/status" || pathname === "/api/biller/reconcile")) return bounded("API_SYNC_TIMEOUT_MS", 50_000, 20_000, 70_000);
   return bounded("API_REQUEST_TIMEOUT_MS", 15_000, 3_000, 30_000);
 }
 
@@ -120,7 +120,7 @@ const server = createServer({ maxHeaderSize: 131072, allowHalfOpen: true }, asyn
   const started = Date.now();
   const budget = responseBudget(lane, req.method || "GET", pathname);
   const paying = req.method === "POST" && (pathname === "/api/loket-sales" || pathname === "/api/biller/pay");
-  const syncing = req.method === "POST" && (pathname === "/api/biller/sync" || pathname === "/api/biller/status");
+  const syncing = req.method === "POST" && (pathname === "/api/biller/sync" || pathname === "/api/biller/status" || pathname === "/api/biller/reconcile");
   let timer: ReturnType<typeof setTimeout> | undefined;
   timer = setTimeout(() => {
     if (res.writableEnded || res.destroyed) return;

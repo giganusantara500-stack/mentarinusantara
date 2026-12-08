@@ -2381,8 +2381,13 @@ export function LoketStatusPage() {
   const [printNote, setPrintNote] = useState("");
   const [page, setPage] = useState(1);
   const [picked, setPicked] = useState<string[]>([]);
+  const reconciled = useRef(false);
 
   const load = async () => {
+    if (!reconciled.current) {
+      reconciled.current = true;
+      await fetch("/api/biller/sync", { method: "POST", headers: await authHeader(), body: "{}" }).catch(() => undefined);
+    }
     const response = await fetch("/api/loket-sales", { headers: await authHeader() });
     const body = response.ok ? await response.json() : { sales: [], simulations: [] };
     setSales((body.sales ?? []) as Sale[]);

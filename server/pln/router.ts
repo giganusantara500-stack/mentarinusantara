@@ -1,6 +1,6 @@
 import { billIsPaid, digiflazzRateLimited, digiflazzReady, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, resolveBuyerSku } from "../digiflazz";
 import { applyPlnFees, plnFeeRules } from "./fees";
-import { nominalFor, rajabillerCall, rajabillerReady } from "./rajabiller";
+import { nominalFor, rajabillerCall, rajabillerReady, rajabillerStatus } from "./rajabiller";
 import { plnProductOf, type PlnBill, type PlnProduct, type PlnProviderName } from "./schema";
 
 export interface PlnRequest {
@@ -10,6 +10,8 @@ export interface PlnRequest {
   adminFee: number;
   amount?: number;
   ref?: string;
+  trxid?: string;
+  tanggal?: string;
   sku?: string;
   provider?: string;
 }
@@ -312,17 +314,18 @@ export function payPln(input: PlnRequest): Promise<PlnBill> {
 export async function statusPln(input: PlnRequest): Promise<PlnBill | null> {
   if (input.provider !== "rajabiller") return null;
   const product = plnProductOf(input.category, input.product) || "postpaid";
-  const ref = input.ref || "";
+  const ref = (input.trxid || input.ref || "").trim();
+  const tanggal = /^\d{4}-\d{2}-\d{2}$/.test(input.tanggal || "")
+    ? input.tanggal || ""
+    : new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   if (!ref || !rajabillerReady()) return null;
   try {
-    return await rajabillerCall({
-      action: "cek_status",
+    return await rajabillerStatus({
       product,
       customerNumber: input.customerNumber,
       ref,
-      nominal: nominalFor(product, input.product, input.amount),
+      tanggal,
       sellAdmin: input.adminFee,
-      paying: true,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "gangguan";
