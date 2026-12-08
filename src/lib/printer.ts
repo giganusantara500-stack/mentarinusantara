@@ -412,12 +412,12 @@ function printStyle(spec: SheetSpec) {
 #${PRINT_ROOT_ID}{position:fixed;left:-3200px;top:0;margin:0;padding:0}
 @media print{
   @page{size:${spec.paper};margin:0}
-  html,body{margin:0;padding:0;background:#fff}
-  body.mentari-slip-print > *:not(#${PRINT_ROOT_ID}){display:none !important}
-  #${PRINT_ROOT_ID}{display:block !important;position:static !important;left:auto !important;margin:0 !important;padding:0 !important;width:${boxW}}
+  html,html.loket-app,body,body.mentari-slip-print,#root{height:auto !important;min-height:0 !important;max-height:none !important;margin:0 !important;padding:0 !important;overflow:visible !important;background:#fff !important}
+  body.mentari-slip-print > *:not(#${PRINT_ROOT_ID}),#root{display:none !important}
+  #${PRINT_ROOT_ID}{display:block !important;position:static !important;left:auto !important;top:auto !important;margin:0 !important;padding:0 !important;width:${boxW};height:auto !important;min-height:0 !important}
   #${PRINT_ROOT_ID} .slip{box-sizing:border-box;width:${boxW};height:${boxH};max-height:${boxH};margin:0;padding:0;overflow:hidden;display:flex !important;align-items:flex-start;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
   #${PRINT_ROOT_ID} .slip:last-child{break-after:auto;page-break-after:auto;break-before:auto;page-break-before:auto}
-  #${PRINT_ROOT_ID} .segi,#${PRINT_ROOT_ID} .struk,#${PRINT_ROOT_ID} .single{display:block !important;margin:0;padding:0;border:0;overflow:hidden;white-space:pre;font-family:"Courier New",Courier,monospace;font-size:${font}pt;line-height:calc(${boxH} / ${spec.lines});height:${boxH}}
+  #${PRINT_ROOT_ID} .segi,#${PRINT_ROOT_ID} .struk,#${PRINT_ROOT_ID} .single{display:block !important;margin:0;padding:0;border:0;overflow:hidden;white-space:pre;font-family:"Courier New",Courier,monospace;font-size:${font}pt;line-height:calc(${boxH} / ${spec.lines});height:${boxH};max-height:${boxH}}
   #${PRINT_ROOT_ID} .segi{width:${SEGI_W}ch;flex:0 0 ${SEGI_W}ch}
   #${PRINT_ROOT_ID} .struk{width:${spec.width}ch;flex:0 0 ${spec.width}ch;margin-left:2ch}
   #${PRINT_ROOT_ID} .single{width:${spec.width}ch}
@@ -433,8 +433,11 @@ function printOnce(spec: SheetSpec, markup: string) {
   const root = document.createElement("div");
   root.id = PRINT_ROOT_ID;
   root.innerHTML = markup;
+  const previousTitle = document.title;
+  document.title = " ";
+  document.head.append(style);
   document.body.classList.add("mentari-slip-print");
-  document.body.append(style, root);
+  document.body.append(root);
   let closed = false;
   const cleanup = () => {
     if (closed) return;
@@ -442,8 +445,10 @@ function printOnce(spec: SheetSpec, markup: string) {
     style.remove();
     root.remove();
     document.body.classList.remove("mentari-slip-print");
+    document.title = previousTitle;
   };
   window.addEventListener("afterprint", cleanup, { once: true });
+  root.getBoundingClientRect();
   window.print();
   window.setTimeout(cleanup, 60_000);
   return true;

@@ -14,7 +14,7 @@ import { apiUrl } from "@/lib/apiBase";
 import { isProductionSuccess } from "@/lib/saleWindow";
 import { moneyParts } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
-import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, formatForKind, loadPrinterSettings, printReceipts, printsDirect, renderReceipts, sampleBill, savePrinterSettings, type PrinterSettings } from "@/lib/printer";
+import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, formatForKind, loadPrinterSettings, printReceipts, renderReceipts, sampleBill, savePrinterSettings, type PrinterSettings } from "@/lib/printer";
 export { LoketTransaksiPage } from "./TransaksiPane";
 
 const CATEGORIES = ["PLN", "Telkom", "PDAM", "BPJS", "Finance", "Gas", "Pajak PBB", "Internet & TV", "Topup", "Telco"];
@@ -1428,9 +1428,7 @@ export function LoketKolektifPage() {
       if (stopped) break;
     }
     if (slips.length > 0) {
-      const printer = loadPrinterSettings(loketCode);
-      const opened = printReceipts(printer, slips, identityLine(loketCode, loketName));
-      if (!opened && !printsDirect(printer)) tell("Struk belum terbuka. Cetak ulang dari riwayat kolektif.");
+      printReceipts(loadPrinterSettings(loketCode), slips, identityLine(loketCode, loketName));
     }
     await apiFetch("/api/biller/sync", { method: "POST", headers: await authHeader(), body: "{}" }, 60_000).catch(() => undefined);
     if (stopped) tell(stopped);
@@ -2449,10 +2447,8 @@ export function LoketStatusPage() {
       setPrintNote("Struk dicetak setelah transaksi sukses.");
       return;
     }
-    const printer = loadPrinterSettings(loketCode);
-    const opened = printReceipts(printer, [receiptOf(sale)], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
-    if (printsDirect(printer)) setPrintNote(opened ? "" : "Printer dotmatrix belum menerima struk. Tekan Cetak Ulang.");
-    else setPrintNote(opened ? "" : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
+    printReceipts(loadPrinterSettings(loketCode), [receiptOf(sale)], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
+    setPrintNote("");
   };
 
   const reprint = () => {
@@ -2461,10 +2457,8 @@ export function LoketStatusPage() {
       setPrintNote("Pilih transaksi sukses untuk dicetak.");
       return;
     }
-    const printer = loadPrinterSettings(loketCode);
-    const opened = printReceipts(printer, ready.map(receiptOf), identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
-    if (printsDirect(printer)) setPrintNote(opened ? "" : "Printer dotmatrix belum menerima struk. Tekan Cetak Ulang.");
-    else setPrintNote(opened ? "" : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
+    printReceipts(loadPrinterSettings(loketCode), ready.map(receiptOf), identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
+    setPrintNote("");
   };
 
   return (
@@ -2767,19 +2761,15 @@ export function LoketSettingPage() {
     setMessage("Pengaturan printer dimuat ulang.");
   };
   const testPrint = () => {
-    savePrinterSettings(loketCode, printerForm);
-    const stored = loadPrinterSettings(loketCode);
-    setPrinterForm(stored);
-    setSavedPrinter(stored);
-    const loket = identityLine(loketCode, profile?.full_name || profile?.username || "Loket");
-    const opened = printReceipts(stored, [sampleBill()], loket);
-    if (printsDirect(stored)) {
-      setMessage("");
-      setError("");
-      return;
-    }
-    setError(opened ? "" : "Jendela cetak diblokir browser.");
-    if (opened) setMessage(`Dialog cetak ${stored.format} dibuka untuk ${stored.printer}.`);
+    const draft: PrinterSettings = {
+      printer: printerForm.printer.trim() || "EPSON LX-300+II ESC/P",
+      kind: printerForm.kind,
+      format: formatForKind(printerForm.kind, printerForm.format),
+    };
+    setPrinterForm(draft);
+    setMessage("");
+    setError("");
+    printReceipts(draft, [sampleBill()], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
   };
   const previewPage = renderReceipts(printerForm, [sampleBill()], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
   const previewSlip = previewPage.pages[0]?.[0];
@@ -2826,8 +2816,7 @@ export function LoketSettingPage() {
                 ))}
               </div>
             </Field>
-            <p className="max-w-2xl rounded-md bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-950">Mode Dotmatrix / Termal mencetak langsung, tanpa pesan konfirmasi dari aplikasi. Agar dialog Print browser juga tidak muncul, jalankan browser loket dengan <span className="font-mono">--kiosk-printing</span> dan jadikan printer dotmatrix sebagai printer default Windows.</p>
-            <Field label="Format struk" className="max-w-xl" hint="STRUK/4 = 210mm × 74mm (1/4 tinggi A4). Empat struk mengisi satu lembar A4. Seluruh batch dicetak sekali.">
+            <Field label="Format struk" className="max-w-xl" hint="STRUK/4 = 210mm × 74mm, satu bagian dari empat pada lembar A4.">
               <Select value={printerForm.format} onChange={(event) => setPrinterForm((form) => ({ ...form, format: event.target.value as PrinterSettings["format"] }))}>
                 {PRINT_FORMATS.map((item) => <option key={item}>{item}</option>)}
               </Select>

@@ -537,7 +537,7 @@ export function LoketTransaksiPage() {
     const denda = Number(sale.denda ?? 0);
     const collfee = Number(sale.collfee ?? 0);
     const printer = loadPrinterSettings(loketCode);
-    const opened = printReceipts(printer, [{
+    printReceipts(printer, [{
       id: sale.customerNumber,
       name: customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)),
       product: `${sale.category ? `${sale.category} ` : ""}${sale.product}`.trim(),
@@ -550,8 +550,6 @@ export function LoketTransaksiPage() {
       ref: sale.clientRef || sale.id,
       at: sale.createdAt,
     }], `${loketCode} - ${loketName}`);
-    if (printsDirect(printer)) setError(opened ? "" : "Printer dotmatrix belum menerima struk. Tekan Cetak Ulang.");
-    else setError(opened ? "" : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
   };
 
   const lookup = async () => {
@@ -694,7 +692,7 @@ export function LoketTransaksiPage() {
         salesRef.current = next;
         setSales(next);
         const fresh = next.filter((sale) => sale.status === "success" && (before.get(sale.id) === "pending" || before.get(sale.id) === "failed"));
-        if (fresh.length > 0 && !printPaid(fresh)) setError("Struk belum terbuka. Gunakan Cetak Ulang.");
+        if (fresh.length > 0) printPaid(fresh);
         else if (!response.ok) setError(body.error || "Sinkron gagal. Saldo loket tidak berubah.");
         else if (announce && fresh.length === 0) setError("Tidak ada status yang berubah. Saldo loket tidak dipotong.");
         else if (announce) setError("");
@@ -862,8 +860,8 @@ export function LoketTransaksiPage() {
     }
     if (draftRef.current !== generation) return;
     dropDone();
-    const printed = paid.length === 0 || printPaid(paid);
-    setError(stopped || (printed ? "" : "Struk belum terbuka. Gunakan Cetak Ulang."));
+    if (paid.length > 0) printPaid(paid);
+    setError(stopped || "");
     if (pendingKey) setPendingRef(pendingKey);
     requestRefresh();
     } catch {
@@ -915,9 +913,9 @@ export function LoketTransaksiPage() {
       }, statusText);
       if (isPaid(statusText)) {
         if (sale) rememberSale({ ...sale, status: statusText });
-        const printed = sale ? printPaid([{ ...sale, status: statusText }]) : true;
+        if (sale) printPaid([{ ...sale, status: statusText }]);
         setPendingRef("");
-        setError(printed ? "" : "Struk belum terbuka. Gunakan Cetak Ulang.");
+        setError("");
       } else if (statusText === "failed" || statusText === "refunded") {
         if (sale) rememberSale({ ...sale, status: statusText });
         setPendingRef("");
@@ -966,7 +964,7 @@ export function LoketTransaksiPage() {
           payKey: pendingRef,
         }, statusText);
         if (sale) rememberSale({ ...sale, status: statusText });
-        if (isPaid(statusText) && sale && !printPaid([{ ...sale, status: statusText }])) setError("Struk belum terbuka. Gunakan Cetak Ulang.");
+        if (isPaid(statusText) && sale) printPaid([{ ...sale, status: statusText }]);
         if (statusText === "failed" || statusText === "refunded") setError(body.error || "Pembayaran gagal. Saldo tidak dipotong.");
         requestRefresh();
       } catch {
