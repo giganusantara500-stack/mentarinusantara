@@ -393,37 +393,53 @@ function escapeHtml(value: string) {
 const PRINT_STYLE_ID = "mentari-slip-style";
 const PRINT_ROOT_ID = "mentari-slip-root";
 
+function slipRows(text: string) {
+  return text.split("\n").map((line) => `<div class="row">${escapeHtml(line) || " "}</div>`).join("");
+}
+
 function slipMarkup(rendered: RenderedReceipts) {
   return rendered.pages.map((page) => {
     const slip = page[0];
     if (!slip) return "";
     return rendered.pair
-      ? `<section class="slip"><pre class="segi">${escapeHtml(slip.loket)}</pre><pre class="struk">${escapeHtml(slip.customer)}</pre></section>`
-      : `<section class="slip"><pre class="single">${escapeHtml(slip.customer)}</pre></section>`;
+      ? `<section class="slip"><div class="col segi">${slipRows(slip.loket)}</div><div class="col struk">${slipRows(slip.customer)}</div></section>`
+      : `<section class="slip"><div class="col single">${slipRows(slip.customer)}</div></section>`;
   }).join("");
 }
 
 function slipCss(spec: SheetSpec) {
   const boxW = `${spec.formW}mm`;
   const boxH = `${spec.bandMm}mm`;
-  const font = spec.paper === "210mm 74mm" ? 8 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
+  const quarter = spec.paper === "210mm 74mm";
+  const font = quarter ? 8 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
+  const charMm = (font * 0.6 * 25.4) / 72;
+  const lineMm = quarter ? 4.5 : spec.bandMm / spec.lines;
+  const line = `${lineMm.toFixed(3)}mm`;
+  const segiW = `${(SEGI_W * charMm + 0.3).toFixed(2)}mm`;
+  const gapW = `${(2 * charMm).toFixed(2)}mm`;
+  const textW = `${(spec.width * charMm + 0.3).toFixed(2)}mm`;
+  const face = `Consolas,"Courier New",Courier,monospace`;
+  const type = `margin:0;padding:0;border:0;color:#000;background:transparent;font-family:${face};font-style:normal;font-weight:400;font-synthesis:none;font-size:${font}pt;letter-spacing:0;word-spacing:0;text-shadow:none;text-rendering:optimizeSpeed;-webkit-font-smoothing:none;font-kerning:none;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0,"kern" 0;transform:none`;
   return `@page{size:${spec.paper};margin:0}
 @page :first{margin:0}
-html,body{margin:0;padding:0;height:auto;min-height:0;background:#fff}
-.slip{box-sizing:border-box;width:${boxW};height:${boxH};max-height:${boxH};margin:0;padding:0;overflow:hidden;display:flex;align-items:flex-start;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
+html,body{margin:0;padding:0;height:auto;min-height:0;background:#fff;color:#000;font-weight:400;font-synthesis:none;text-shadow:none;-webkit-font-smoothing:none;text-rendering:optimizeSpeed}
+.slip{box-sizing:border-box;width:${boxW};height:${boxH};max-height:${boxH};margin:0;padding:0;overflow:hidden;display:flex;flex-wrap:nowrap;align-items:flex-start;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
 .slip:last-child{break-after:auto;page-break-after:auto;break-before:auto;page-break-before:auto}
-.segi,.struk,.single{margin:0;padding:0;border:0;overflow:hidden;white-space:pre;letter-spacing:0;font-family:Consolas,"Courier New",Courier,monospace;font-size:${font}pt;line-height:calc(${boxH} / ${spec.lines});height:${boxH};max-height:${boxH}}
-.segi{width:${SEGI_W}ch;flex:0 0 ${SEGI_W}ch}
-.struk{width:${spec.width}ch;flex:0 0 ${spec.width}ch;margin-left:2ch}
-.single{width:${spec.width}ch}
+.col{box-sizing:border-box;height:${boxH};max-height:${boxH};overflow:hidden;${type}}
+.row{box-sizing:border-box;display:block;height:${line};max-height:${line};line-height:${line};overflow:hidden;white-space:pre;${type}}
+.segi{width:${segiW};flex:0 0 ${segiW}}
+.struk{width:${textW};flex:0 0 ${textW};margin-left:${gapW}}
+.single{width:${textW};flex:0 0 ${textW}}
 #${PRINT_ROOT_ID}{position:fixed;left:-3200px;top:0;margin:0;padding:0}
 @media print{
   @page{size:${spec.paper};margin:0}
-  html,html.loket-app,body,body.mentari-slip-print,#root{height:auto !important;min-height:0 !important;max-height:none !important;margin:0 !important;padding:0 !important;overflow:visible !important;background:#fff !important}
+  html,html.loket-app,body,body.mentari-slip-print,#root{height:auto !important;min-height:0 !important;max-height:none !important;margin:0 !important;padding:0 !important;overflow:visible !important;background:#fff !important;font-weight:400 !important;text-shadow:none !important;-webkit-font-smoothing:none !important}
   body.mentari-slip-print > *:not(#${PRINT_ROOT_ID}){display:none !important}
   #${PRINT_ROOT_ID}{display:block !important;position:static !important;left:auto !important;top:auto !important;width:${boxW};height:auto !important;min-height:0 !important}
-  .slip{box-sizing:border-box;width:${boxW};height:${boxH};max-height:${boxH};margin:0;padding:0;overflow:hidden;display:flex !important;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
+  .slip{box-sizing:border-box;width:${boxW};height:${boxH};max-height:${boxH};margin:0;padding:0;overflow:hidden;display:flex !important;flex-wrap:nowrap;align-items:flex-start;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
   .slip:last-child{break-after:auto;page-break-after:auto}
+  .col,.row{font-weight:400 !important;font-synthesis:none !important;text-shadow:none !important;letter-spacing:0 !important;transform:none !important}
+  .row{height:${line} !important;max-height:${line} !important;line-height:${line} !important;overflow:hidden !important}
 }`;
 }
 

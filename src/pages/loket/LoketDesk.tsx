@@ -2823,13 +2823,13 @@ export function LoketSettingPage() {
             </Field>
             {previewSlip && previewPage.pair ? (
               <div className="max-w-full overflow-x-auto rounded-md border border-slate-300 bg-white p-3 text-black">
-                <div className="flex w-max items-start font-mono text-[12px] leading-[1.15]" style={{ fontFamily: "Consolas, 'Courier New', monospace" }}>
-                  <pre className="m-0 whitespace-pre">{previewSlip.loket}</pre>
-                  <pre className="m-0 ml-[2ch] whitespace-pre">{previewSlip.customer}</pre>
+                <div className="flex w-max items-start text-[12px] text-black" style={{ fontFamily: "Consolas, 'Courier New', Courier, monospace", fontWeight: 400, lineHeight: "16px", letterSpacing: 0, textShadow: "none" }}>
+                  <pre className="m-0 whitespace-pre" style={{ fontWeight: 400 }}>{previewSlip.loket}</pre>
+                  <pre className="m-0 whitespace-pre" style={{ marginLeft: "2ch", fontWeight: 400 }}>{previewSlip.customer}</pre>
                 </div>
               </div>
             ) : (
-              <pre className="max-w-full overflow-x-auto rounded-md border border-slate-300 bg-white p-3 font-mono text-[12px] leading-5 whitespace-pre text-black">{previewSlip?.customer}</pre>
+              <pre className="max-w-full overflow-x-auto rounded-md border border-slate-300 bg-white p-3 text-[12px] leading-4 whitespace-pre text-black" style={{ fontFamily: "Consolas, 'Courier New', Courier, monospace", fontWeight: 400, letterSpacing: 0, textShadow: "none" }}>{previewSlip?.customer}</pre>
             )}
             <div className="flex flex-wrap gap-2">
               <Button onClick={savePrinter}>Simpan</Button>
