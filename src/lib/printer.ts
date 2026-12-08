@@ -91,7 +91,7 @@ function portion(parts: number, half = false) {
 }
 
 function sheetSpec(format: PrintFormat): SheetSpec {
-  if (format === "STRUK/4") return { rows: 4, lines: 16, bandMm: portion(4), formW: FORM_W, pair: true, width: STRUK_W, summary: false, paper: `${FORM_W}mm ${portion(4)}mm` };
+  if (format === "STRUK/4") return { rows: 4, lines: 16, bandMm: 74.25, formW: 210, pair: true, width: STRUK_W, summary: false, paper: "210mm calc(297mm / 4)" };
   if (format === "STRUK/3") return { rows: 3, lines: 20, bandMm: portion(3), formW: FORM_W, pair: true, width: STRUK_W, summary: false, paper: `${FORM_W}mm ${portion(3)}mm` };
   if (format === "STRUK/3T-HALF") return { rows: 3, lines: 14, bandMm: portion(3, true), formW: FORM_W, pair: true, width: STRUK_W, summary: false, paper: `${FORM_W}mm ${portion(3, true)}mm` };
   if (format === "STRUK/2") return { rows: 2, lines: 28, bandMm: portion(2), formW: FORM_W, pair: true, width: STRUK_W, summary: false, paper: `${FORM_W}mm ${portion(2)}mm` };
@@ -380,7 +380,11 @@ function escapeHtml(value: string) {
 function receiptHtml(settings: PrinterSettings, rendered: RenderedReceipts) {
   const spec = sheetSpec(settings.format);
   const direct = printsDirect(settings);
+  const quarter = settings.format === "STRUK/4";
   const font = spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
+  const pageSize = quarter ? "210mm calc(297mm / 4)" : spec.paper;
+  const boxW = quarter ? "210mm" : `${spec.formW}mm`;
+  const boxH = quarter ? "calc(297mm / 4)" : `${spec.bandMm}mm`;
   const slips = rendered.pages.map((page) => {
     const slip = page[0];
     if (!slip) return "";
@@ -390,15 +394,18 @@ function receiptHtml(settings: PrinterSettings, rendered: RenderedReceipts) {
   }).join("");
   const title = direct ? "" : escapeHtml(`${settings.printer} ${settings.format}`);
   return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>
-    @page{size:${spec.paper};margin:0}
+    @page{size:${pageSize};margin:0}
     @media print{
-      @page{size:${spec.paper};margin:0}
-      html,body{margin:0;padding:0}
+      @page{size:${pageSize};margin:0}
+      html,body{margin:0;padding:0;background:#fff}
+      body *{visibility:hidden}
+      .slip,.slip *{visibility:visible}
+      .slip{position:relative}
     }
     html,body{margin:0;padding:0;background:#fff;color:#000}
-    .slip{width:${spec.formW}mm;height:calc(${spec.bandMm}mm - 0.4mm);max-height:calc(${spec.bandMm}mm - 0.4mm);overflow:hidden;box-sizing:border-box;display:flex;align-items:flex-start;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
+    .slip{width:${boxW};height:${boxH};max-height:${boxH};overflow:hidden;box-sizing:border-box;display:flex;align-items:flex-start;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
     .slip:last-child{break-after:auto;page-break-after:auto}
-    .segi,.struk,.single{margin:0;padding:0;overflow:hidden;white-space:pre;font-family:"Courier New",Courier,monospace;font-size:${font}pt;line-height:calc((${spec.bandMm}mm - 0.4mm) / ${spec.lines});height:calc(${spec.bandMm}mm - 0.4mm)}
+    .segi,.struk,.single{margin:0;padding:0;overflow:hidden;white-space:pre;font-family:"Courier New",Courier,monospace;font-size:${font}pt;line-height:calc(${boxH} / ${spec.lines});height:${boxH}}
     .segi{width:${SEGI_W}ch;flex:0 0 ${SEGI_W}ch}
     .struk{width:${spec.width}ch;flex:0 0 ${spec.width}ch;margin-left:2ch}
     .single{width:${spec.width}ch}
@@ -408,7 +415,7 @@ function receiptHtml(settings: PrinterSettings, rendered: RenderedReceipts) {
 function printDirect(html: string) {
   const frame = document.createElement("iframe");
   frame.setAttribute("aria-hidden", "true");
-  frame.style.cssText = "position:fixed;left:0;top:0;width:241mm;height:70mm;border:0;opacity:0;pointer-events:none;";
+  frame.style.cssText = "position:fixed;left:0;top:0;width:210mm;height:74.25mm;border:0;opacity:0;pointer-events:none;";
   document.body.appendChild(frame);
   const doc = frame.contentDocument;
   const win = frame.contentWindow;

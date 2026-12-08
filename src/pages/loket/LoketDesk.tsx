@@ -2746,7 +2746,9 @@ export function LoketSettingPage() {
   const savePrinter = () => {
     savePrinterSettings(loketCode, printerForm);
     setError("");
-    setMessage("Pengaturan printer tersimpan untuk loket ini.");
+    setMessage(printerForm.kind === "dotmatrix"
+      ? `Tersimpan: Dotmatrix / Termal · ${printerForm.format}. Cetak langsung aktif.`
+      : "Pengaturan printer tersimpan untuk loket ini.");
   };
   const refreshPrinter = () => {
     setPrinterForm(loadPrinterSettings(loketCode));
@@ -2760,8 +2762,8 @@ export function LoketSettingPage() {
     const loket = identityLine(loketCode, profile?.full_name || profile?.username || "Loket");
     const opened = printReceipts(stored, [sampleBill()], loket);
     if (printsDirect(stored)) {
-      setMessage("");
-      setError(opened ? "" : "Printer dotmatrix belum menerima tes print.");
+      setMessage(opened ? `Tersimpan: Dotmatrix / Termal · ${stored.format}. Cetak langsung aktif.` : "");
+      setError("");
       return;
     }
     setError(opened ? "" : "Jendela cetak diblokir browser.");
@@ -2771,12 +2773,12 @@ export function LoketSettingPage() {
   const previewSlip = previewPage.pages[0]?.[0];
 
   return (
-    <div className="grid w-full min-w-0 overflow-hidden rounded-md border border-slate-300 bg-white md:grid-cols-[200px_minmax(0,1fr)]">
-      <aside className="border-b border-slate-200 p-2 md:border-b-0 md:border-r">
-        <button onClick={() => setPanel("password")} className={`mb-1 block w-full rounded-md px-2 py-1.5 text-left text-sm font-black ${panel === "password" ? "bg-sky-700 text-white" : "text-slate-700"}`}>Ubah Password</button>
-        <button onClick={() => setPanel("printer")} className={`block w-full rounded-md px-2 py-1.5 text-left text-sm font-black ${panel === "printer" ? "bg-sky-700 text-white" : "text-slate-700"}`}>Setting Printer</button>
+    <div className="grid w-full min-w-0 rounded-md border border-slate-300 bg-white md:grid-cols-[11rem_minmax(0,1fr)]">
+      <aside className="border-b border-slate-200 p-3 md:border-b-0 md:border-r">
+        <button onClick={() => setPanel("password")} className={`mb-1 block w-full rounded-md px-3 py-2 text-left text-sm font-black ${panel === "password" ? "bg-sky-700 text-white" : "text-slate-700"}`}>Ubah Password</button>
+        <button onClick={() => setPanel("printer")} className={`block w-full rounded-md px-3 py-2 text-left text-sm font-black ${panel === "printer" ? "bg-sky-700 text-white" : "text-slate-700"}`}>Setting Printer</button>
       </aside>
-      <section className="space-y-2 p-3">
+      <section className="min-w-0 space-y-3 overflow-x-auto p-4">
         {panel === "password" && (
           <>
             <h1 className="text-lg font-black">Ubah Password</h1>
@@ -2806,26 +2808,29 @@ export function LoketSettingPage() {
               </div>
             )}
             <Field label="Jenis cetak">
-              <div className="flex flex-wrap gap-2">
+              <div className="flex max-w-xl flex-wrap gap-2">
                 {PRINT_KINDS.map((item) => (
                   <button key={item.id} type="button" onClick={() => setPrinterForm((form) => ({ ...form, kind: item.id, format: formatForKind(item.id, form.format) }))} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${printerForm.kind === item.id ? "bg-amber-500 text-white" : "bg-slate-100 text-slate-600"}`}>{item.label}</button>
                 ))}
               </div>
             </Field>
-            <Field label="Format struk" className="max-w-lg" hint="STRUK/4 adalah bawaan dotmatrix. Dotmatrix / Termal mencetak langsung. Printer Tinta dan PDF membuka dialog cetak.">
+            {printerForm.kind === "dotmatrix" && (
+              <p className="max-w-xl rounded-md bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-950">Dotmatrix / Termal tersimpan di loket ini setelah Simpan. Tes Print dan transaksi Postpaid langsung mencetak, tanpa pesan tambahan. Untuk menghilangkan dialog browser, jalankan Chrome kasir dengan <span className="font-mono">--kiosk-printing</span> dan jadikan printer dotmatrix sebagai printer default.</p>
+            )}
+            <Field label="Format struk" className="max-w-xl" hint="STRUK/4 adalah bawaan dotmatrix: 1/4 halaman A4 (lebar 210mm, tinggi 297mm / 4).">
               <Select value={printerForm.format} onChange={(event) => setPrinterForm((form) => ({ ...form, format: event.target.value as PrinterSettings["format"] }))}>
                 {PRINT_FORMATS.map((item) => <option key={item}>{item}</option>)}
               </Select>
             </Field>
             {previewSlip && previewPage.pair ? (
-              <div className="overflow-x-auto rounded-md border border-slate-300 bg-white p-3 text-black">
-                <div className="flex items-start font-mono text-[11px] leading-[1.15]">
-                  <pre className="m-0 shrink-0 whitespace-pre">{previewSlip.loket}</pre>
-                  <pre className="m-0 ml-[2ch] shrink-0 whitespace-pre">{previewSlip.customer}</pre>
+              <div className="max-w-full overflow-x-auto rounded-md border border-slate-300 bg-white p-3 text-black">
+                <div className="flex w-max items-start font-mono text-[11px] leading-[1.15]">
+                  <pre className="m-0 whitespace-pre">{previewSlip.loket}</pre>
+                  <pre className="m-0 ml-[2ch] whitespace-pre">{previewSlip.customer}</pre>
                 </div>
               </div>
             ) : (
-              <pre className="overflow-x-auto rounded-md border border-slate-300 bg-white p-3 font-mono text-[12px] leading-5 whitespace-pre text-black">{previewSlip?.customer}</pre>
+              <pre className="max-w-full overflow-x-auto rounded-md border border-slate-300 bg-white p-3 font-mono text-[12px] leading-5 whitespace-pre text-black">{previewSlip?.customer}</pre>
             )}
             <div className="flex flex-wrap gap-2">
               <Button onClick={savePrinter}>Simpan</Button>
