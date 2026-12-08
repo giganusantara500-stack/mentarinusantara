@@ -18,11 +18,17 @@ function applyStatus(status: DesktopUpdateStatus) {
   listeners.forEach((listener) => listener(status));
 }
 
+function quietUpdateMessage(message: string) {
+  return /sudah yang terbaru|tidak perlu dihapus atau dipasang ulang/i.test(message);
+}
+
 function readStatus(status: Partial<DesktopUpdateStatus> | null | undefined): DesktopUpdateStatus {
+  const incoming = status?.message || "";
+  const message = quietUpdateMessage(incoming) ? "" : incoming;
   return {
-    phase: status?.phase || "done",
-    message: status?.message || "",
-    percent: Number(status?.percent) || 0,
+    phase: message ? (status?.phase || "done") : "idle",
+    message,
+    percent: message ? Number(status?.percent) || 0 : 0,
     required: Boolean(status?.required),
     version: status?.version || "",
   };

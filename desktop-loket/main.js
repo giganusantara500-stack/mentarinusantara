@@ -254,42 +254,25 @@ function firmDraftLine(value) {
 }
 
 function draftBuffer(text, lineCount, heightMm) {
-  const slips = String(text || "").split("\f").map((item) => item.replace(/^\n+|\n+$/g, "")).filter((item) => item.length > 0);
+  const slips = String(text || "").split("\f").map((item) => item.replace(/^\n+|\n+$/g, "")).filter((item) => /[A-Za-z0-9]/.test(item));
   const target = Math.round((heightMm / 25.4) * 216);
   let spacing = 39;
   let pad = target - lineCount * spacing;
   if (pad < 0) {
-    spacing = Math.max(30, Math.floor(target / lineCount));
+    spacing = Math.max(30, Math.floor(target / Math.max(1, lineCount)));
     pad = Math.max(0, target - lineCount * spacing);
   }
-  if (pad > 255) pad = 255;
-  const chunks = [Buffer.from([0x1b, 0x40, 0x1b, 0x78, 0x00, 0x1b, 0x55, 0x00, 0x1b, 0x50, 0x12, 0x1b, 0x57, 0x00, 0x1b, 0x6c, 0x00, 0x1b, 0x46, 0x1b, 0x33, spacing])];
-  const pushFeed = (units) => {
-    let left = units;
-    while (left > 0) {
-      const step = Math.min(255, left);
-      chunks.push(Buffer.from([0x1b, 0x4a, step]));
-      left -= step;
-    }
-  };
+  if (pad > 16) pad = 16;
+  const chunks = [Buffer.from([0x1b, 0x40, 0x1b, 0x4f, 0x1b, 0x78, 0x00, 0x1b, 0x55, 0x00, 0x1b, 0x50, 0x12, 0x1b, 0x46, 0x1b, 0x33, spacing])];
   for (const slip of slips) {
     const rows = slip.split("\n");
-    let blankUnits = 0;
     for (let index = 0; index < lineCount; index += 1) {
       const line = asciiLine(rows[index] || "");
-      if (!line) {
-        blankUnits += spacing;
-        continue;
-      }
-      if (blankUnits) {
-        pushFeed(blankUnits);
-        blankUnits = 0;
-      }
-      if (firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x45]));
+      if (line && firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x45]));
       chunks.push(Buffer.from(`${line}\r\n`, "ascii"));
-      if (firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x46]));
+      if (line && firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x46]));
     }
-    pushFeed(blankUnits + pad);
+    if (pad) chunks.push(Buffer.from([0x1b, 0x4a, pad]));
   }
   return Buffer.concat(chunks);
 }
@@ -319,14 +302,10 @@ public class MentariRawSend {
   [DllImport("winspool.drv", SetLastError = true)]
   static extern bool WritePrinter(IntPtr h, byte[] b, int c, out int w);
   static int Main(string[] args) {
-    if (args.Length < 1 || args[0].Length == 0) return 2;
-    using (var input = Console.OpenStandardInput())
-    using (var memory = new MemoryStream()) {
-      input.CopyTo(memory);
-      byte[] data = memory.ToArray();
-      if (data.Length == 0) return 2;
-      return Send(args[0], data) ? 0 : 1;
-    }
+    if (args.Length < 2 || args[0].Length == 0 || args[1].Length == 0) return 2;
+    byte[] data = File.ReadAllBytes(args[0]);
+    if (data.Length == 0) return 2;
+    return Send(args[1], data) ? 0 : 1;
   }
   public static bool Send(string printer, byte[] data) {
     IntPtr handle;
@@ -372,7 +351,7 @@ function ensureRawSender() {
 
 async function compileRawSender() {
   const dir = path.join(app.getPath("userData"), "print");
-  const exe = path.join(dir, "mentari-rawprint.exe");
+  const exe = path.join(dir, "mentari-rawprint-v2.exe");
   const source = path.join(dir, "mentari-rawprint.cs");
   try {
     await fs.promises.access(exe);
@@ -404,53 +383,46 @@ async function compileRawSender() {
   return exe;
 }
 
-function spawnRaw(command, args, buffer) {
+function spawnRaw(command, args) {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { windowsHide: true, stdio: ["pipe", "ignore", "ignore"] });
+    const child = spawn(command, args, { windowsHide: true, stdio: "ignore" });
     const timer = setTimeout(() => {
       child.kill();
       resolve(false);
     }, 20000);
-    const done = (ok) => {
+    child.on("exit", (code) => {
       clearTimeout(timer);
-      resolve(ok);
-    };
-    child.on("exit", (code) => done(code === 0));
-    child.on("error", () => done(false));
-    if (!child.stdin) {
-      done(false);
-      return;
-    }
-    child.stdin.on("error", () => undefined);
-    child.stdin.end(buffer);
+      resolve(code === 0);
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
   });
 }
 
+function bufferHasText(buffer) {
+  let marks = 0;
+  for (let index = 0; index < buffer.length; index += 1) {
+    const byte = buffer[index];
+    if (byte >= 0x30 && byte <= 0x39 || byte >= 0x41 && byte <= 0x5a || byte >= 0x61 && byte <= 0x7a) marks += 1;
+    if (marks >= 8) return true;
+  }
+  return false;
+}
+
 async function sendRawDraft(printerName, buffer) {
-  const exe = await ensureRawSender();
-  if (exe) return spawnRaw(exe, [printerName], buffer);
+  if (!buffer || !buffer.length || !bufferHasText(buffer)) return false;
   const stamp = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
   const file = path.join(app.getPath("temp"), `mentari-draft-${stamp}.bin`);
   const scriptFile = path.join(app.getPath("temp"), `mentari-draft-${stamp}.ps1`);
-  const script = "$bytes = [System.IO.File]::ReadAllBytes($args[0])\nAdd-Type -TypeDefinition @'\n" + RAW_SENDER_SOURCE + "'@\nif (-not [MentariRawSend]::Send($args[1], $bytes)) { exit 1 }\n";
+  await fs.promises.writeFile(file, buffer);
   try {
-    await fs.promises.writeFile(file, buffer);
+    const exe = await ensureRawSender();
+    if (exe) return await spawnRaw(exe, [file, printerName]);
+    const script = "$bytes = [System.IO.File]::ReadAllBytes($args[0])\nAdd-Type -TypeDefinition @'\n" + RAW_SENDER_SOURCE + "'@\nif (-not [MentariRawSend]::Send($args[1], $bytes)) { exit 1 }\n";
     await fs.promises.writeFile(scriptFile, script, "utf8");
-    return await new Promise((resolve) => {
-      const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptFile, file, printerName], { windowsHide: true });
-      const timer = setTimeout(() => {
-        child.kill();
-        resolve(false);
-      }, 20000);
-      child.on("exit", (code) => {
-        clearTimeout(timer);
-        resolve(code === 0);
-      });
-      child.on("error", () => {
-        clearTimeout(timer);
-        resolve(false);
-      });
-    });
+    return await spawnRaw("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptFile, file, printerName]);
   } finally {
     fs.promises.rm(file, { force: true }).catch(() => undefined);
     fs.promises.rm(scriptFile, { force: true }).catch(() => undefined);
@@ -958,7 +930,7 @@ function finishUpdate(result, phase) {
   return result;
 }
 
-async function performCheck(announceCurrent) {
+async function performCheck() {
   publishStatus({ phase: "check", message: "Memeriksa pembaruan...", percent: 0, required: false, version: "" });
   const feeds = await readReleaseFeeds();
   if (feeds.length === 0) {
@@ -970,13 +942,10 @@ async function performCheck(announceCurrent) {
   const required = Boolean(minimum) && compareVersion(APP_VERSION, minimum) < 0;
   if (!newest || compareVersion(newest.version, APP_VERSION) <= 0) {
     pendingRelease = null;
-    if (!announceCurrent) {
-      const current = { ok: true, required, message: "" };
-      publishStatus({ phase: "idle", message: "", percent: 0, required, version: APP_VERSION });
-      lastUpdateResult = current;
-      return current;
-    }
-    return finishUpdate({ ok: true, required, version: APP_VERSION, message: `Aplikasi sudah yang terbaru (${APP_VERSION}). Tidak perlu dihapus atau dipasang ulang.` });
+    const current = { ok: true, required, message: "" };
+    publishStatus({ phase: "idle", message: "", percent: 0, required, version: APP_VERSION });
+    lastUpdateResult = current;
+    return current;
   }
   const download = allowedDownload(newest.url);
   if (!download) {
@@ -999,7 +968,7 @@ async function performCheck(announceCurrent) {
 
 async function performInstall() {
   if (!pendingRelease) {
-    const checked = await performCheck(true);
+    const checked = await performCheck();
     if (!pendingRelease) return checked;
   }
   const release = pendingRelease;
@@ -1075,7 +1044,7 @@ function runUpdate(interactive) {
   if (updateInflight) return updateInflight;
   if (bootUpdateDone && lastUpdateResult) return Promise.resolve(lastUpdateResult);
   updateMode = "check";
-  updateInflight = performCheck(false).catch(() => updateFailed()).finally(() => {
+  updateInflight = performCheck().catch(() => updateFailed()).finally(() => {
     if (updateMode === "check") {
       updateInflight = null;
       updateMode = "";
