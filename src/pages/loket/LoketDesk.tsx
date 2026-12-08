@@ -2723,8 +2723,13 @@ export function LoketSettingPage() {
   const [nextPassword, setNextPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [printerForm, setPrinterForm] = useState<PrinterSettings>(() => loadPrinterSettings(loketCode));
+  const [savedPrinter, setSavedPrinter] = useState<PrinterSettings>(() => loadPrinterSettings(loketCode));
   const [pickerOpen, setPickerOpen] = useState(false);
-  useEffect(() => { setPrinterForm(loadPrinterSettings(loketCode)); }, [loketCode]);
+  useEffect(() => {
+    const next = loadPrinterSettings(loketCode);
+    setPrinterForm(next);
+    setSavedPrinter(next);
+  }, [loketCode]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
@@ -2745,13 +2750,18 @@ export function LoketSettingPage() {
 
   const savePrinter = () => {
     savePrinterSettings(loketCode, printerForm);
+    const stored = loadPrinterSettings(loketCode);
+    setPrinterForm(stored);
+    setSavedPrinter(stored);
     setError("");
-    setMessage(printerForm.kind === "dotmatrix"
-      ? `Tersimpan: Dotmatrix / Termal · ${printerForm.format}. Cetak langsung aktif.`
-      : "Pengaturan printer tersimpan untuk loket ini.");
+    setMessage(stored.kind === "dotmatrix"
+      ? `Tersimpan: Dotmatrix / Termal · ${stored.format}.`
+      : `Tersimpan: ${PRINT_KINDS.find((item) => item.id === stored.kind)?.label || "Printer Tinta"} · ${stored.format}.`);
   };
   const refreshPrinter = () => {
-    setPrinterForm(loadPrinterSettings(loketCode));
+    const stored = loadPrinterSettings(loketCode);
+    setPrinterForm(stored);
+    setSavedPrinter(stored);
     setPickerOpen(false);
     setError("");
     setMessage("Pengaturan printer dimuat ulang.");
@@ -2759,10 +2769,12 @@ export function LoketSettingPage() {
   const testPrint = () => {
     savePrinterSettings(loketCode, printerForm);
     const stored = loadPrinterSettings(loketCode);
+    setPrinterForm(stored);
+    setSavedPrinter(stored);
     const loket = identityLine(loketCode, profile?.full_name || profile?.username || "Loket");
     const opened = printReceipts(stored, [sampleBill()], loket);
     if (printsDirect(stored)) {
-      setMessage(opened ? `Tersimpan: Dotmatrix / Termal · ${stored.format}. Cetak langsung aktif.` : "");
+      setMessage("");
       setError("");
       return;
     }
@@ -2773,12 +2785,12 @@ export function LoketSettingPage() {
   const previewSlip = previewPage.pages[0]?.[0];
 
   return (
-    <div className="grid w-full min-w-0 rounded-md border border-slate-300 bg-white md:grid-cols-[11rem_minmax(0,1fr)]">
-      <aside className="border-b border-slate-200 p-3 md:border-b-0 md:border-r">
-        <button onClick={() => setPanel("password")} className={`mb-1 block w-full rounded-md px-3 py-2 text-left text-sm font-black ${panel === "password" ? "bg-sky-700 text-white" : "text-slate-700"}`}>Ubah Password</button>
-        <button onClick={() => setPanel("printer")} className={`block w-full rounded-md px-3 py-2 text-left text-sm font-black ${panel === "printer" ? "bg-sky-700 text-white" : "text-slate-700"}`}>Setting Printer</button>
-      </aside>
-      <section className="min-w-0 space-y-3 overflow-x-auto p-4">
+    <div className="w-full min-w-0 rounded-md border border-slate-300 bg-white">
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 p-3">
+        <button onClick={() => setPanel("password")} className={`rounded-md px-3 py-2 text-left text-sm font-black ${panel === "password" ? "bg-sky-700 text-white" : "bg-slate-100 text-slate-700"}`}>Ubah Password</button>
+        <button onClick={() => setPanel("printer")} className={`rounded-md px-3 py-2 text-left text-sm font-black ${panel === "printer" ? "bg-sky-700 text-white" : "bg-slate-100 text-slate-700"}`}>Setting Printer</button>
+      </div>
+      <section className="w-full min-w-0 space-y-4 p-4">
         {panel === "password" && (
           <>
             <h1 className="text-lg font-black">Ubah Password</h1>
@@ -2793,7 +2805,7 @@ export function LoketSettingPage() {
         {panel === "printer" && (
           <>
             <h1 className="text-lg font-black">Setting Printer</h1>
-            <p className="text-xs text-slate-500">Pengaturan tersimpan di loket ini dan dipakai otomatis pada transaksi sukses maupun Tes Print.</p>
+            <p className="max-w-2xl text-sm text-slate-600">Mode tersimpan: <span className="font-bold text-slate-900">{PRINT_KINDS.find((item) => item.id === savedPrinter.kind)?.label}</span> · {savedPrinter.format}. Pengaturan ini yang dipakai Tes Print dan transaksi Postpaid.</p>
             <Field label="Nama printer" className="max-w-lg" hint="Khusus dotmatrix. Untuk printer tinta pilih Printer Tinta.">
               <div className="flex gap-2">
                 <Input className="h-10" value={printerForm.printer} onChange={(event) => setPrinterForm((form) => ({ ...form, printer: event.target.value }))} placeholder="EPSON LX-300+II ESC/P" />
@@ -2808,15 +2820,13 @@ export function LoketSettingPage() {
               </div>
             )}
             <Field label="Jenis cetak">
-              <div className="flex max-w-xl flex-wrap gap-2">
+              <div className="flex w-full max-w-2xl flex-wrap gap-2">
                 {PRINT_KINDS.map((item) => (
-                  <button key={item.id} type="button" onClick={() => setPrinterForm((form) => ({ ...form, kind: item.id, format: formatForKind(item.id, form.format) }))} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${printerForm.kind === item.id ? "bg-amber-500 text-white" : "bg-slate-100 text-slate-600"}`}>{item.label}</button>
+                  <button key={item.id} type="button" aria-pressed={printerForm.kind === item.id} onClick={() => setPrinterForm((form) => ({ ...form, kind: item.id, format: formatForKind(item.id, form.format) }))} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${printerForm.kind === item.id ? "bg-amber-500 text-white" : "bg-slate-100 text-slate-600"}`}>{item.label}</button>
                 ))}
               </div>
             </Field>
-            {printerForm.kind === "dotmatrix" && (
-              <p className="max-w-xl rounded-md bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-950">Dotmatrix / Termal tersimpan di loket ini setelah Simpan. Tes Print dan transaksi Postpaid langsung mencetak, tanpa pesan tambahan. Untuk menghilangkan dialog browser, jalankan Chrome kasir dengan <span className="font-mono">--kiosk-printing</span> dan jadikan printer dotmatrix sebagai printer default.</p>
-            )}
+            <p className="max-w-2xl rounded-md bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-950">Mode Dotmatrix / Termal mencetak langsung, tanpa pesan konfirmasi dari aplikasi. Agar dialog Print browser juga tidak muncul, jalankan browser loket dengan <span className="font-mono">--kiosk-printing</span> dan jadikan printer dotmatrix sebagai printer default Windows.</p>
             <Field label="Format struk" className="max-w-xl" hint="STRUK/4 adalah bawaan dotmatrix: 1/4 halaman A4 (lebar 210mm, tinggi 297mm / 4).">
               <Select value={printerForm.format} onChange={(event) => setPrinterForm((form) => ({ ...form, format: event.target.value as PrinterSettings["format"] }))}>
                 {PRINT_FORMATS.map((item) => <option key={item}>{item}</option>)}

@@ -45,14 +45,28 @@ function storageKey(loketCode: string) {
   return `mentari-printer-setting:${loketCode || "loket"}`;
 }
 
-export function loadPrinterSettings(loketCode: string): PrinterSettings {
+function parsePrinterSettings(raw: string | null): PrinterSettings {
+  if (!raw) return { ...DEFAULTS };
   try {
-    const raw = localStorage.getItem(storageKey(loketCode));
-    if (!raw) return { ...DEFAULTS };
     const parsed = JSON.parse(raw) as Partial<PrinterSettings>;
     const format = PRINT_FORMATS.includes(parsed.format as PrintFormat) ? parsed.format as PrintFormat : DEFAULTS.format;
     const kind = PRINT_KINDS.some((item) => item.id === parsed.kind) ? parsed.kind as PrintKind : DEFAULTS.kind;
     return { printer: parsed.printer?.trim() || DEFAULTS.printer, kind, format };
+  } catch {
+    return { ...DEFAULTS };
+  }
+}
+
+export function loadPrinterSettings(loketCode: string): PrinterSettings {
+  try {
+    const code = loketCode || "loket";
+    const key = storageKey(code);
+    let raw = localStorage.getItem(key);
+    if (!raw && code !== "loket") {
+      raw = localStorage.getItem(storageKey("loket"));
+      if (raw) localStorage.setItem(key, raw);
+    }
+    return parsePrinterSettings(raw);
   } catch {
     return { ...DEFAULTS };
   }
@@ -67,8 +81,15 @@ export function printsDirect(settings: PrinterSettings) {
 }
 
 export function formatForKind(kind: PrintKind, format: PrintFormat): PrintFormat {
-  if (kind === "dotmatrix") return format.startsWith("STRUK/") || format === "TERMAL" ? format : "STRUK/4";
-  return format.startsWith("STRUK/") || format === "TERMAL" ? "INKJET" : format;
+  if (kind === "dotmatrix" && (format === "INKJET" || format === "INKJET-SUMMARY")) return "STRUK/4";
+  return format;
+}
+
+export function settingsForPrint(settings: PrinterSettings): PrinterSettings {
+  if (settings.kind === "dotmatrix" && (settings.format === "INKJET" || settings.format === "INKJET-SUMMARY")) {
+    return { ...settings, format: "STRUK/4" };
+  }
+  return settings;
 }
 
 const FORM_W = 241;
@@ -91,7 +112,7 @@ function portion(parts: number, half = false) {
 }
 
 function sheetSpec(format: PrintFormat): SheetSpec {
-  if (format === "STRUK/4") return { rows: 4, lines: 16, bandMm: 74.25, formW: 210, pair: true, width: STRUK_W, summary: false, paper: "210mm calc(297mm / 4)" };
+  if (format === "STRUK/4") return { rows: 4, lines: 16, bandMm: 74.25, formW: 210, pair: true, width: STRUK_W, summary: false, paper: "210mm 74.25mm" };
   if (format === "STRUK/3") return { rows: 3, lines: 20, bandMm: portion(3), formW: FORM_W, pair: true, width: STRUK_W, summary: false, paper: `${FORM_W}mm ${portion(3)}mm` };
   if (format === "STRUK/3T-HALF") return { rows: 3, lines: 14, bandMm: portion(3, true), formW: FORM_W, pair: true, width: STRUK_W, summary: false, paper: `${FORM_W}mm ${portion(3, true)}mm` };
   if (format === "STRUK/2") return { rows: 2, lines: 28, bandMm: portion(2), formW: FORM_W, pair: true, width: STRUK_W, summary: false, paper: `${FORM_W}mm ${portion(2)}mm` };
@@ -381,10 +402,10 @@ function receiptHtml(settings: PrinterSettings, rendered: RenderedReceipts) {
   const spec = sheetSpec(settings.format);
   const direct = printsDirect(settings);
   const quarter = settings.format === "STRUK/4";
-  const font = spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
-  const pageSize = quarter ? "210mm calc(297mm / 4)" : spec.paper;
+  const font = quarter ? 7.5 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
+  const pageSize = quarter ? "210mm 74.25mm" : spec.paper;
   const boxW = quarter ? "210mm" : `${spec.formW}mm`;
-  const boxH = quarter ? "calc(297mm / 4)" : `${spec.bandMm}mm`;
+  const boxH = quarter ? "74mm" : `${spec.bandMm}mm`;
   const slips = rendered.pages.map((page) => {
     const slip = page[0];
     if (!slip) return "";
@@ -395,17 +416,15 @@ function receiptHtml(settings: PrinterSettings, rendered: RenderedReceipts) {
   const title = direct ? "" : escapeHtml(`${settings.printer} ${settings.format}`);
   return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>
     @page{size:${pageSize};margin:0}
+    @page :first{margin:0}
     @media print{
       @page{size:${pageSize};margin:0}
       html,body{margin:0;padding:0;background:#fff}
-      body *{visibility:hidden}
-      .slip,.slip *{visibility:visible}
-      .slip{position:relative}
     }
     html,body{margin:0;padding:0;background:#fff;color:#000}
     .slip{width:${boxW};height:${boxH};max-height:${boxH};overflow:hidden;box-sizing:border-box;display:flex;align-items:flex-start;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
-    .slip:last-child{break-after:auto;page-break-after:auto}
-    .segi,.struk,.single{margin:0;padding:0;overflow:hidden;white-space:pre;font-family:"Courier New",Courier,monospace;font-size:${font}pt;line-height:calc(${boxH} / ${spec.lines});height:${boxH}}
+    .slip:last-child{break-after:avoid;page-break-after:avoid;break-before:auto;page-break-before:auto}
+    .segi,.struk,.single{margin:0;padding:0;border:0;overflow:hidden;white-space:pre;font-family:"Courier New",Courier,monospace;font-size:${font}pt;line-height:calc(${boxH} / ${spec.lines});height:${boxH}}
     .segi{width:${SEGI_W}ch;flex:0 0 ${SEGI_W}ch}
     .struk{width:${spec.width}ch;flex:0 0 ${spec.width}ch;margin-left:2ch}
     .single{width:${spec.width}ch}
@@ -415,7 +434,7 @@ function receiptHtml(settings: PrinterSettings, rendered: RenderedReceipts) {
 function printDirect(html: string) {
   const frame = document.createElement("iframe");
   frame.setAttribute("aria-hidden", "true");
-  frame.style.cssText = "position:fixed;left:0;top:0;width:210mm;height:74.25mm;border:0;opacity:0;pointer-events:none;";
+  frame.style.cssText = "position:fixed;left:-2400px;top:0;width:210mm;height:74.25mm;border:0;pointer-events:none;";
   document.body.appendChild(frame);
   const doc = frame.contentDocument;
   const win = frame.contentWindow;
@@ -453,7 +472,7 @@ function printDialog(html: string, title: string) {
 
 export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], loket = "") {
   if (bills.length === 0) return false;
-  const stored = settings;
+  const stored = settingsForPrint(settings);
   const rendered = renderReceipts(stored, bills, loket);
   if (rendered.pages.length === 0) return false;
   const html = receiptHtml(stored, rendered);
