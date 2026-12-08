@@ -5,7 +5,7 @@ import { networkLoketIds, touchActivity } from "./accountAdmin";
 import { attachSaleReceipts, omitFeeBreakdown, requestedMode, runBillerPayment, syncPendingSales } from "./biller";
 import { digiflazzDeposit } from "./digiflazz";
 import { rajabillerBalance } from "./pln/rajabiller";
-import { balancePayload, cancelOwnTicket, claimTicket, createTicket, decideTicket, distributeBalance, listMutations, listSimulations, moneySnapshot, PUSAT_ACCOUNT, readNetworkSales, readTickets, readWalletBalance, syncProviderDeposit, walletBalance, type DepositTicket, type LoketSale } from "./ledger";
+import { balancePayload, cancelOwnTicket, claimTicket, createTicket, decideTicket, distributeBalance, listMutations, moneySnapshot, PUSAT_ACCOUNT, readNetworkSales, readTickets, readWalletBalance, syncProviderDeposit, walletBalance, type DepositTicket, type LoketSale } from "./ledger";
 import { loketCodeFor } from "./loketCode";
 import { releaseJwtCollectives } from "./ops";
 import { verifyAccessToken } from "./sessionToken";
@@ -414,9 +414,8 @@ export async function handleDepositRequest(method: string, pathname: string, bod
     }
     const sync = new URLSearchParams(search).get("sync") === "1";
     if (sync && caller.role === "loket") void syncPendingSales(env, caller.id).catch(() => undefined);
-    const [listed, simulations, balanceRead] = await Promise.all([
+    const [listed, balanceRead] = await Promise.all([
       readNetworkSales(env, caller.id),
-      caller.role === "loket" ? Promise.resolve([] as Awaited<ReturnType<typeof listSimulations>>) : listSimulations(env, caller.id),
       readWalletBalance(env, caller.id),
     ]);
     const rows = listed.sales;
@@ -431,7 +430,7 @@ export async function handleDepositRequest(method: string, pathname: string, bod
       status: 200,
       body: {
         ...(sales ? { sales } : { salesUnavailable: true }),
-        simulations: caller.role === "loket" ? [] : simulations,
+        simulations: [],
         ...balancePayload(balanceRead.balance),
         loketCode,
       },
@@ -473,6 +472,13 @@ export async function handleDepositRequest(method: string, pathname: string, bod
 
   if (pathname === "/api/loket-sales" && method === "POST") {
     if (caller.role !== "loket") return { status: 403, body: { error: "Hanya Loket yang dapat membayar dari saldo." } };
+    const postedAccount = clean(body.userId) || clean(body.loketId) || clean(body.accountId);
+    if (postedAccount && postedAccount !== caller.id) {
+      return { status: 403, body: { error: "Transaksi hanya memakai saldo akun yang sedang login. Loket, Sub Mitra, dan Mitra tidak dapat saling menitip." } };
+    }
+    if (body.channel === "simulation" || /^transfer\b/i.test(clean(body.category))) {
+      return { status: 403, body: { error: "Mode simulasi dimatikan. Transfer antar rekening dan pemindahan saldo antar akun tidak diizinkan. Saldo tidak berubah." } };
+    }
     const amount = Number(body.amount);
     const category = clean(body.category);
     const product = clean(body.product);

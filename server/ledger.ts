@@ -471,5 +471,5 @@ export function recordLoketSale(env: LedgerEnv, actorId: string, sale: {
   outcome?: "pending" | "success" | "failed" | "refund";
   clientRef: string;
 }) {
-  return ledgerApi(env, "record_sale", actorId, { ...sale });
+  return ledgerApi(env, "record_sale", actorId, { ...sale, channel: "production" });
 }

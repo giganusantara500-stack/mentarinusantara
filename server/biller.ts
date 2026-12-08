@@ -1,6 +1,6 @@
 import { effectiveAdmin, faceValue, foldLabel, resolveCollectiveProduct } from "../src/lib/billerCatalog";
 import { billIsPaid, callbackKeys, digiflazzReady, displayToken, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, providerDepositExplanation, providerDepositShort, quoteFrom, resolveBuyerSku, sameSecret, statusDigiflazz, type DigiKind, type DigiQuote } from "./digiflazz";
-import { balancePayload, listNetworkSales, listSimulations, readNetworkSales, recordLoketSale, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
+import { balancePayload, listNetworkSales, readNetworkSales, recordLoketSale, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
 import { stampSaleBook } from "./reporting";
 import { ownerCollectives } from "./ops";
 import { inquirePln, payPln, plnPublicConfig, statusPln } from "./pln/router";
@@ -173,12 +173,11 @@ export function rememberedCustomerName(
 }
 
 async function nameDirectory(env: LedgerEnv, actorId: string) {
-  const [sales, simulations, groups] = await Promise.all([
+  const [sales, groups] = await Promise.all([
     listNetworkSales(env, actorId).catch(() => []),
-    listSimulations(env, actorId).catch(() => []),
     ownerCollectives(env, actorId).catch(() => []),
   ]);
-  return { sales: [...sales, ...simulations], groups };
+  return { sales, groups };
 }
 
 const directoryCache = new Map<string, { at: number; pending: ReturnType<typeof nameDirectory> }>();
@@ -491,8 +490,8 @@ const h2hProvider: BillerProvider = {
   },
 };
 
-export function requestedMode(value: unknown): BillerMode {
-  return value === "production" || value === "h2h" || value === "digiflazz" ? "h2h" : "simulation";
+export function requestedMode(_value: unknown): BillerMode {
+  return "h2h";
 }
 
 export async function inquireBill(_mode: BillerMode, input: InquiryInput) {
@@ -516,24 +515,14 @@ function plnToken(...parts: string[]) {
 
 export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: BillerMode, input: PayInput) {
   input = { ...input, adminFee: effectiveAdmin(input.category, input.product, input.adminFee) };
-  if (mode === "simulation" && /^transfer\b/i.test(input.category)) {
-    const amount = Math.round(Number(input.amount) || 0);
-    if (amount < 10000) {
-      return { error: "Nominal transfer tidak valid. Saldo tidak berubah.", status: 400, balance: await walletBalance(env, actorId), paymentStatus: "failed" as PaymentStatus, mode };
-    }
-    const result = await recordLoketSale(env, actorId, {
-      ...input,
-      amount,
-      tagihan: Number(input.tagihan) || amount,
-      denda: 0,
-      adminFee: input.adminFee,
-      collfee: Number(input.collfee) || 0,
-      period: input.period || "",
-      customerName: input.customerName || "Transfer",
-      channel: "simulation",
-      outcome: "success",
-    });
-    return { ...result, paymentStatus: "simulated" as PaymentStatus, mode };
+  if (mode === "simulation" || /^transfer\b/i.test(input.category)) {
+    return {
+      error: "Mode simulasi dimatikan. Transfer antar rekening dan pemindahan saldo antar Loket, Sub Mitra, atau Mitra tidak diizinkan. Saldo tidak berubah.",
+      status: 403,
+      balance: await walletBalance(env, actorId),
+      paymentStatus: "failed" as PaymentStatus,
+      mode,
+    };
   }
 
   if (input.outcome === "refund") {
@@ -825,6 +814,13 @@ export async function handleBillerRequest(method: string, pathname: string, body
     return { status: 200, body: { results } };
   }
   if (pathname === "/api/biller/pay" && method === "POST") {
+    const postedAccount = clean(body.userId) || clean(body.loketId) || clean(body.accountId);
+    if (postedAccount && postedAccount !== actorId) {
+      return { status: 403, body: { error: "Transaksi hanya memakai saldo akun yang sedang login. Loket, Sub Mitra, dan Mitra tidak dapat saling menitip." } };
+    }
+    if (body.mode === "simulation" || body.channel === "simulation" || /^transfer\b/i.test(clean(body.category))) {
+      return { status: 403, body: { error: "Mode simulasi dimatikan. Transfer antar rekening dan pemindahan saldo antar akun tidak diizinkan. Saldo tidak berubah." } };
+    }
     const mode = requestedMode(body.mode ?? body.channel);
     const result = await runBillerPayment(env, actorId, mode, {
       clientRef: clean(body.clientRef),

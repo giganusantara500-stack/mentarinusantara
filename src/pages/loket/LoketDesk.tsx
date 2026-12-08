@@ -1332,7 +1332,7 @@ export function LoketKolektifPage() {
         const parsed = response ? await readApi(response) : { ok: false, json: true, body: { error: "" } };
         let sale = (parsed.body as { sale?: Sale }).sale;
         let statusText = String((parsed.body as { statusText?: string }).statusText || sale?.status || (response ? "" : "pending"));
-        if (sale?.status === "success" || sale?.status === "simulated") statusText = sale.status;
+        if (sale?.status === "success") statusText = sale.status;
         if (statusText === "pending" || !response) {
           for (let attempt = 0; attempt < 4 && statusText === "pending"; attempt += 1) {
             if (attempt > 0) await new Promise((resolve) => window.setTimeout(resolve, 2000));
@@ -1344,7 +1344,7 @@ export function LoketKolektifPage() {
               }, 28_000);
               const body = await checked.json().catch(() => ({})) as { statusText?: string; error?: string; sale?: Sale };
               if (body.sale) sale = { ...sale, ...body.sale, sn: body.sale.sn || sale?.sn || "" };
-              statusText = String(body.sale?.status === "success" || body.sale?.status === "simulated" ? body.sale.status : (body.statusText || body.sale?.status || statusText));
+              statusText = String(body.sale?.status === "success" ? body.sale.status : (body.statusText || body.sale?.status || statusText));
               if (body.error && loketWalletBlocked(body.error) && statusText !== "success") {
                 stopped = body.error;
                 break;
@@ -1355,7 +1355,7 @@ export function LoketKolektifPage() {
           }
         }
         if (stopped) break;
-        if (statusText !== "success" && statusText !== "simulated") {
+        if (statusText !== "success") {
           stopped = parsed.body.error || (statusText === "pending"
             ? "Pembayaran masih diproses. Tekan Sinkronkan di kasir. Saldo hanya terpotong bila Sukses."
             : "Pembayaran kolektif gagal. Saldo tidak berubah.");
@@ -2295,29 +2295,16 @@ export function LoketKolektifPage() {
 }
 
 export function LoketTransferPage() {
-  const { requestRefresh } = useLoketRefresh();
   const [bank, setBank] = useState(BANKS[0]);
   const [account, setAccount] = useState("");
   const [holder, setHolder] = useState("");
   const [amount, setAmount] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [sending, setSending] = useState(false);
 
-  const send = async () => {
-    if (sending) return;
-    setSending(true);
-    const response = await fetch("/api/loket-sales", {
-      method: "POST",
-      headers: await authHeader(),
-      body: JSON.stringify({ channel: "simulation", clientRef: `transfer:${crypto.randomUUID()}`, category: "Transfer", product: `Transfer ${bank}`, customerNumber: account, customerName: holder || bank, amount: Number(amount) }),
-    });
-    const body = await response.json();
-    if (!response.ok) { setError(body.error || "Transfer gagal."); setMessage(""); setSending(false); return; }
-    setError("");
-    setMessage(`Simulasi transfer ${bank} tercatat. Status: Simulasi. Saldo produksi ${formatRupiah(Number(body.balance))} tidak berubah.`);
-    requestRefresh();
-    setSending(false);
+  const send = () => {
+    setError("Transfer antar rekening dan pemindahan saldo antar Loket, Sub Mitra, atau Mitra tidak diizinkan. Saldo tidak berubah.");
+    setMessage("");
   };
 
   return (
@@ -2333,7 +2320,7 @@ export function LoketTransferPage() {
         <Field label="Nama pemilik"><Input className="h-9 font-black" value={holder} onChange={(event) => setHolder(event.target.value)} /></Field>
         <Field label="Nominal"><Input className="h-9 text-base font-black" inputMode="numeric" value={amount} onChange={(event) => setAmount(event.target.value.replace(/\D/g, ""))} /></Field>
       </div>
-      <Button onClick={send} disabled={sending || account.trim().length < 6 || Number(amount) < 10000}>{sending ? "Mengirim..." : "Kirim Transfer"}</Button>
+      <Button onClick={send} disabled={account.trim().length < 6 || Number(amount) < 10000}>Kirim Transfer</Button>
       {error && <p className="text-sm text-rose-600">{error}</p>}
       {message && <p className="text-sm text-emerald-700">{message}</p>}
     </section>

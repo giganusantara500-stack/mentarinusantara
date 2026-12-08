@@ -199,7 +199,7 @@ export function faceValue(label: string) {
 }
 
 export const LOCKED_PREPAID_ADMIN = 15000;
-const LOCKED_PREPAID_FACES = new Set([5_000_000, 10_000_000, 50_000_000]);
+const LOCKED_PREPAID_FACES = new Set([10_000_000, 50_000_000]);
 
 export function plnTokenFace(label: string) {
   const named = faceValue(label);

@@ -197,17 +197,17 @@ function queueTokens(period: string): string[] {
 }
 
 function paymentLabel(status: string) {
-  if (status === "success" || status === "simulated") return "Sukses";
-  if (status === "failed" || status === "refunded") return "Gagal";
+  if (status === "success") return "Sukses";
+  if (status === "failed" || status === "refunded" || status === "simulated") return "Gagal";
   return "Pending";
 }
 
 function isSettled(status: string) {
-  return status === "success" || status === "simulated" || status === "failed" || status === "refunded";
+  return status === "success" || status === "failed" || status === "refunded";
 }
 
 function isPaid(status: string) {
-  return status === "success" || status === "simulated";
+  return status === "success";
 }
 
 function groupMoney(group: { amount: number; denda: number; admin: number; collfee: number; total: number }[]) {
@@ -682,12 +682,12 @@ export function LoketTransaksiPage() {
       if (incoming.length > 0) {
         const before = new Map(salesRef.current.map((sale) => [sale.id, sale.status]));
         const next = [
-          ...incoming,
-          ...salesRef.current.filter((sale) => sale.status === "simulated" && !incoming.some((row) => row.id === sale.id)),
+          ...incoming.filter((sale) => sale.status !== "simulated"),
+          ...salesRef.current.filter((sale) => sale.status !== "simulated" && !incoming.some((row) => row.id === sale.id)),
         ];
         salesRef.current = next;
         setSales(next);
-        const fresh = next.filter((sale) => (sale.status === "success" || sale.status === "simulated") && (before.get(sale.id) === "pending" || before.get(sale.id) === "failed"));
+        const fresh = next.filter((sale) => sale.status === "success" && (before.get(sale.id) === "pending" || before.get(sale.id) === "failed"));
         if (fresh.length > 0 && !printPaid(fresh)) setError("Struk belum terbuka. Gunakan Cetak Ulang.");
         else if (!response.ok) setError(body.error || "Sinkron gagal. Saldo loket tidak berubah.");
         else if (announce && fresh.length === 0) setError("Tidak ada status yang berubah. Saldo loket tidak dipotong.");
@@ -795,7 +795,7 @@ export function LoketTransaksiPage() {
         response = new Response(null, { status: 504 });
       }
       let statusText = String(body.statusText || body.sale?.status || (response.ok ? "pending" : "failed"));
-      if (body.sale?.status === "success" || body.sale?.status === "simulated") statusText = String(body.sale.status);
+      if (body.sale?.status === "success") statusText = "success";
       if (body.error && loketWalletBlocked(body.error) && !isPaid(statusText)) {
         stopped = body.error;
         break;
@@ -815,7 +815,7 @@ export function LoketTransaksiPage() {
             const checked = await readStatus(payKey);
             if (checked.body.sale) body.sale = { ...body.sale, ...checked.body.sale, sn: checked.body.sale.sn || body.sale?.sn || "" };
             statusText = String(checked.body.statusText || checked.body.sale?.status || statusText);
-            if (checked.body.sale?.status === "success" || checked.body.sale?.status === "simulated") statusText = String(checked.body.sale.status);
+            if (checked.body.sale?.status === "success") statusText = "success";
             if (statusText !== "success" && checked.body.error && loketWalletBlocked(checked.body.error)) {
               stopped = checked.body.error;
               break;
@@ -883,7 +883,7 @@ export function LoketTransaksiPage() {
         response = checked.response;
         body = checked.body;
         statusText = String(body.statusText || body.sale?.status || "pending");
-        if (body.sale?.status === "success" || body.sale?.status === "simulated") statusText = String(body.sale.status);
+        if (body.sale?.status === "success") statusText = "success";
         if (draftRef.current !== generation) return;
         if (statusText === "pending" && attempt < 3) await new Promise((resolve) => window.setTimeout(resolve, 2000));
       }
