@@ -241,22 +241,35 @@ function readPrintJob(job) {
   return { html, text, lines, widthMm, heightMm, deviceName, silent: job.silent !== false };
 }
 
+const DRAFT_COLUMNS = 78;
+
 function asciiLine(value) {
-  return String(value || "").replace(/[^\x20-\x7E]/g, " ");
+  const text = String(value || "").replace(/[^\x20-\x7E]/g, " ");
+  return text.length > DRAFT_COLUMNS ? text.slice(0, DRAFT_COLUMNS) : text;
+}
+
+function firmDraftLine(value) {
+  return /TOTAL|RPTAG|RP TAG|NOMINAL|SEGI PELUNASAN|SEGI PEMBELIAN|STRUK PEMBAYARAN|STRUK PEMBELIAN/.test(value);
 }
 
 function draftBuffer(text, lineCount, heightMm) {
   const slips = String(text || "").split("\f").map((item) => item.replace(/^\n+|\n+$/g, "")).filter((item) => item.length > 0);
-  const spacing = 36;
-  const blockMm = (lineCount * spacing) / 216 * 25.4;
-  let pad = Math.round(((heightMm - blockMm) / 25.4) * 216);
-  if (pad < 0) pad = 0;
+  const target = Math.round((heightMm / 25.4) * 216);
+  let spacing = 39;
+  let pad = target - lineCount * spacing;
+  if (pad < 0) {
+    spacing = Math.max(30, Math.floor(target / lineCount));
+    pad = Math.max(0, target - lineCount * spacing);
+  }
   if (pad > 255) pad = 255;
-  const chunks = [Buffer.from([0x1b, 0x40, 0x1b, 0x78, 0x00, 0x1b, 0x4d, 0x1b, 0x33, spacing])];
+  const chunks = [Buffer.from([0x1b, 0x40, 0x1b, 0x78, 0x00, 0x1b, 0x50, 0x12, 0x1b, 0x57, 0x00, 0x1b, 0x6c, 0x00, 0x1b, 0x46, 0x1b, 0x33, spacing])];
   for (const slip of slips) {
     const rows = slip.split("\n");
     for (let index = 0; index < lineCount; index += 1) {
-      chunks.push(Buffer.from(`${asciiLine(rows[index] || "")}\r\n`, "ascii"));
+      const line = asciiLine(rows[index] || "");
+      if (firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x45]));
+      chunks.push(Buffer.from(`${line}\r\n`, "ascii"));
+      if (firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x46]));
     }
     if (pad) chunks.push(Buffer.from([0x1b, 0x4a, pad]));
   }

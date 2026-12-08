@@ -100,20 +100,21 @@ interface SheetSpec {
   pair: boolean;
   width: number;
   segi: number;
+  gap: number;
   summary: boolean;
   paper: string;
 }
 
 function sheetSpec(format: PrintFormat): SheetSpec {
-  if (format === "STRUK/4") return { rows: 4, lines: 16, bandMm: 74, formW: 210, pair: true, width: 66, segi: 30, summary: false, paper: "210mm 74mm" };
-  if (format === "STRUK/3") return { rows: 3, lines: 18, bandMm: 99, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, summary: false, paper: "210mm 99mm" };
-  if (format === "STRUK/3T-HALF") return { rows: 3, lines: 12, bandMm: 49.5, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, summary: false, paper: "210mm 49.5mm" };
-  if (format === "STRUK/2") return { rows: 2, lines: 28, bandMm: 148.5, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, summary: false, paper: "210mm 148.5mm" };
-  if (format === "STRUK/2T") return { rows: 2, lines: 24, bandMm: 148.5, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, summary: false, paper: "210mm 148.5mm" };
-  if (format === "STRUK/2T-HALF") return { rows: 2, lines: 16, bandMm: 74, formW: 210, pair: true, width: 66, segi: 30, summary: false, paper: "210mm 74mm" };
-  if (format === "TERMAL") return { rows: 1, lines: 24, bandMm: 96, formW: 80, pair: false, width: 32, segi: 0, summary: false, paper: "80mm 96mm" };
-  if (format === "INKJET-SUMMARY") return { rows: 1, lines: 48, bandMm: 270, formW: 210, pair: false, width: 72, segi: 0, summary: true, paper: "A4 portrait" };
-  return { rows: 1, lines: 36, bandMm: 270, formW: 210, pair: false, width: 72, segi: 0, summary: false, paper: "A4 portrait" };
+  if (format === "STRUK/4") return { rows: 4, lines: 16, bandMm: 74, formW: 210, pair: true, width: 53, segi: 24, gap: 1, summary: false, paper: "210mm 74mm" };
+  if (format === "STRUK/3") return { rows: 3, lines: 18, bandMm: 99, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, gap: 2, summary: false, paper: "210mm 99mm" };
+  if (format === "STRUK/3T-HALF") return { rows: 3, lines: 12, bandMm: 49.5, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, gap: 2, summary: false, paper: "210mm 49.5mm" };
+  if (format === "STRUK/2") return { rows: 2, lines: 28, bandMm: 148.5, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, gap: 2, summary: false, paper: "210mm 148.5mm" };
+  if (format === "STRUK/2T") return { rows: 2, lines: 24, bandMm: 148.5, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, gap: 2, summary: false, paper: "210mm 148.5mm" };
+  if (format === "STRUK/2T-HALF") return { rows: 2, lines: 16, bandMm: 74, formW: 210, pair: true, width: 53, segi: 24, gap: 1, summary: false, paper: "210mm 74mm" };
+  if (format === "TERMAL") return { rows: 1, lines: 24, bandMm: 96, formW: 80, pair: false, width: 32, segi: 0, gap: 0, summary: false, paper: "80mm 96mm" };
+  if (format === "INKJET-SUMMARY") return { rows: 1, lines: 48, bandMm: 270, formW: 210, pair: false, width: 72, segi: 0, gap: 0, summary: true, paper: "A4 portrait" };
+  return { rows: 1, lines: 36, bandMm: 270, formW: 210, pair: false, width: 72, segi: 0, gap: 0, summary: false, paper: "A4 portrait" };
 }
 
 function plain(value: string) {
@@ -164,10 +165,10 @@ function field(label: string, value: string, labelWidth: number, width: number) 
 }
 
 function pairLine(leftLabel: string, leftValue: string, rightLabel: string, rightValue: string, width: number) {
-  const leftWidth = width >= 72 ? 38 : 34;
+  const leftWidth = width >= 72 ? 38 : width >= 60 ? 34 : 27;
   const rightWidth = Math.max(0, width - leftWidth);
   const left = field(leftLabel, leftValue, 11, leftWidth);
-  const right = rightLabel ? field(rightLabel, rightValue, 12, rightWidth) : " ".repeat(rightWidth);
+  const right = rightLabel ? field(rightLabel, rightValue, rightWidth >= 32 ? 12 : 11, rightWidth) : " ".repeat(rightWidth);
   return `${left}${right}`.slice(0, width);
 }
 
@@ -412,13 +413,13 @@ function slipCss(spec: SheetSpec) {
   const boxW = `${spec.formW}mm`;
   const boxH = `${spec.bandMm}mm`;
   const quarter = spec.paper === "210mm 74mm";
-  const font = quarter ? 10 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
+  const font = quarter ? 12 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
   const charMm = (font * 0.6 * 25.4) / 72;
-  const lineMm = quarter ? 4.233 : spec.bandMm / spec.lines;
+  const lineMm = quarter ? 4.586 : spec.bandMm / spec.lines;
   const line = `${lineMm.toFixed(3)}mm`;
-  const slack = quarter ? 0.12 : 0.3;
+  const slack = quarter ? 0.1 : 0.3;
   const segiW = `${((spec.segi || SEGI_W) * charMm + slack).toFixed(2)}mm`;
-  const gapW = `${(2 * charMm).toFixed(2)}mm`;
+  const gapW = `${(spec.gap * charMm).toFixed(2)}mm`;
   const textW = `${(spec.width * charMm + slack).toFixed(2)}mm`;
   const face = `Consolas,"Courier New",Courier,monospace`;
   const type = `margin:0;padding:0;border:0;color:#000;background:transparent;font-family:${face};font-style:normal;font-weight:400;font-synthesis:none;font-size:${font}pt;letter-spacing:0;word-spacing:0;text-shadow:none;text-rendering:optimizeSpeed;-webkit-font-smoothing:none;font-kerning:none;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0,"kern" 0;transform:none`;
@@ -493,7 +494,7 @@ function explainPrintFailure(result: { reason?: string; printer?: string } | voi
 }
 
 function draftText(rendered: RenderedReceipts, spec: SheetSpec) {
-  const gap = rendered.pair ? 2 : 0;
+  const gap = rendered.pair ? spec.gap : 0;
   return rendered.pages.map((page) => {
     const slip = page[0];
     if (!slip) return "";

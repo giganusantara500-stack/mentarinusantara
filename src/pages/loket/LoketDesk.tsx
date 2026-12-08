@@ -2823,9 +2823,9 @@ export function LoketSettingPage() {
             </Field>
             {previewSlip && previewPage.pair ? (
               <div className="max-w-full overflow-x-auto rounded-md border border-slate-300 bg-white p-3 text-black">
-                <div className="flex w-max items-start text-[13px] text-black" style={{ fontFamily: "Consolas, 'Courier New', Courier, monospace", fontWeight: 400, lineHeight: "15px", letterSpacing: 0, textShadow: "none" }}>
+                <div className="flex w-max items-start text-[15px] text-black" style={{ fontFamily: "Consolas, 'Courier New', Courier, monospace", fontWeight: 400, lineHeight: "18px", letterSpacing: 0, textShadow: "none" }}>
                   <pre className="m-0 whitespace-pre" style={{ fontWeight: 400 }}>{previewSlip.loket}</pre>
-                  <pre className="m-0 whitespace-pre" style={{ marginLeft: "2ch", fontWeight: 400 }}>{previewSlip.customer}</pre>
+                  <pre className="m-0 whitespace-pre" style={{ marginLeft: "1ch", fontWeight: 400 }}>{previewSlip.customer}</pre>
                 </div>
               </div>
             ) : (
