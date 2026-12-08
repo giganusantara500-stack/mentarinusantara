@@ -27,6 +27,12 @@ contextBridge.exposeInMainWorld("loketDesktop", {
   printPage() {
     return ipcRenderer.invoke("loket-print-page");
   },
+  version() {
+    return ipcRenderer.invoke("app-version");
+  },
+  updateApp() {
+    return ipcRenderer.invoke("app-update");
+  },
 });
 
 const SLOT_ID = "loket-caption-slot";

@@ -1,7 +1,7 @@
 {
   "name": "mentari-nusantara-loket",
   "productName": "Mentari Nusantara",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Aplikasi desktop Giga Mentari Nusantara",
   "author": "Giga Mentari Nusantara",
   "main": "main.js",
@@ -42,6 +42,8 @@
       "oneClick": true,
       "perMachine": false,
       "allowToChangeInstallationDirectory": false,
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
       "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
       "shortcutName": "Mentari Nusantara",

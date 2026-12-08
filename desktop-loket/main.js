@@ -1,8 +1,13 @@
 const { app, BaseWindow, BrowserWindow, WebContentsView, Menu, ipcMain } = require("electron");
+const { spawn } = require("child_process");
+const fs = require("fs");
+const https = require("https");
+const http = require("http");
 const path = require("path");
 
 const APP_URL = process.env.LOKET_APP_URL || "https://mentarinusantara.giganusantara500.workers.dev/#/loket-login";
 const APP_ORIGIN = new URL(APP_URL).origin;
+const APP_VERSION = require("./package.json").version;
 const WINDOW_TITLE = "Mentari Nusantara";
 
 const pageOptions = {
@@ -428,6 +433,106 @@ function queuePrint(task) {
 
 ipcMain.handle("loket-print-slip", (event, job) => queuePrint(() => printSlipJob(event, job)));
 ipcMain.handle("loket-print-page", (event) => queuePrint(() => printCurrentPage(event)));
+
+function compareVersion(left, right) {
+  const a = String(left || "").split(".").map((part) => parseInt(part, 10) || 0);
+  const b = String(right || "").split(".").map((part) => parseInt(part, 10) || 0);
+  const length = Math.max(a.length, b.length);
+  for (let index = 0; index < length; index += 1) {
+    const av = a[index] || 0;
+    const bv = b[index] || 0;
+    if (av > bv) return 1;
+    if (av < bv) return -1;
+  }
+  return 0;
+}
+
+function requestText(raw) {
+  return new Promise((resolve, reject) => {
+    let target;
+    try {
+      target = new URL(raw);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const lib = target.protocol === "https:" ? https : http;
+    const req = lib.get(target, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        requestText(new URL(res.headers.location, target).toString()).then(resolve, reject);
+        return;
+      }
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => {
+        if (res.statusCode !== 200) reject(new Error("HTTP " + res.statusCode));
+        else resolve(Buffer.concat(chunks));
+      });
+    });
+    req.on("error", reject);
+  });
+}
+
+function allowedDownload(raw) {
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw, APP_ORIGIN);
+    if (parsed.protocol !== "https:") return "";
+    const host = parsed.hostname;
+    const appHost = new URL(APP_ORIGIN).hostname;
+    if (host === appHost || host === "github.com" || host.endsWith(".githubusercontent.com")) return parsed.toString();
+    return "";
+  } catch {
+    return "";
+  }
+}
+
+async function installDownloaded(file, version) {
+  const child = spawn(file, ["/S", "--force-run"], { detached: true, stdio: "ignore" });
+  child.unref();
+  setTimeout(() => app.quit(), 600);
+  return {
+    ok: true,
+    updating: true,
+    message: `Memasang versi ${version}. Aplikasi tertutup sebentar, berkas diganti, lalu Mentari Nusantara terbuka lagi.`,
+  };
+}
+
+ipcMain.handle("app-version", (event) => {
+  if (!shellWindow(event)) return "";
+  return APP_VERSION;
+});
+
+ipcMain.handle("app-update", async (event) => {
+  if (!shellWindow(event)) return { ok: false, message: "Pembaruan hanya dapat dijalankan dari aplikasi desktop." };
+  const manual = "Jalankan file MentariNusantara-Loket-Setup.exe dengan klik dua kali. Installer menutup aplikasi lama, mengganti berkas, lalu membuka versi terbaru.";
+  let release = null;
+  try {
+    const body = await requestText(new URL("/desktop-release.json", APP_ORIGIN).toString());
+    release = JSON.parse(body.toString("utf8"));
+  } catch {
+    return { ok: false, message: `Pembaruan belum dapat diperiksa. ${manual}` };
+  }
+  const latest = String(release && release.version || "").trim();
+  if (!latest || compareVersion(latest, APP_VERSION) <= 0) {
+    return { ok: true, reload: true, message: `Aplikasi desktop sudah versi terbaru (${APP_VERSION}). Halaman loket akan dimuat ulang.` };
+  }
+  const download = allowedDownload(release && release.url);
+  if (!download) {
+    const notes = release && release.notes ? String(release.notes) : manual;
+    return { ok: false, message: `Versi ${latest} tersedia. ${notes}` };
+  }
+  const dest = path.join(app.getPath("temp"), "MentariNusantara-Loket-Setup.exe");
+  try {
+    const file = await requestText(download);
+    if (!file || file.length < 200_000) return { ok: false, message: `Berkas versi ${latest} belum lengkap. ${manual}` };
+    await fs.promises.writeFile(dest, file);
+  } catch {
+    return { ok: false, message: `Versi ${latest} belum terunduh. ${manual}` };
+  }
+  return installDownloaded(dest, latest);
+});
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);

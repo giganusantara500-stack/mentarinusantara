@@ -114,6 +114,26 @@ interface HeaderProps {
 
 export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showStats = true, version }: HeaderProps) {
   const { profile, user } = useAuth();
+  const [updateNote, setUpdateNote] = useState("");
+  const [updating, setUpdating] = useState(false);
+  const installUpdate = async () => {
+    const desktop = window.loketDesktop;
+    if (!desktop?.updateApp) {
+      window.location.reload();
+      return;
+    }
+    setUpdating(true);
+    setUpdateNote("Memeriksa pembaruan aplikasi desktop...");
+    try {
+      const result = await desktop.updateApp();
+      setUpdateNote(result?.message || "Pembaruan selesai diperiksa.");
+      if (result?.reload) window.setTimeout(() => window.location.reload(), 1400);
+    } catch {
+      setUpdateNote("Pembaruan belum dapat diperiksa. Jalankan file MentariNusantara-Loket-Setup.exe. Installer menutup aplikasi lama, mengganti berkas, lalu membuka versi terbaru.");
+    } finally {
+      setUpdating(false);
+    }
+  };
   if (!profile) return null;
   const sessionDead = Boolean(stats.sessionError) && !/tidak terkirim/i.test(stats.sessionError);
   const mfaOn = profile.role === "mitra" || user?.user_metadata?.mfa_enabled === true || user?.user_metadata?.mfa_status === true || user?.user_metadata?.mfa_status === "active";
@@ -136,8 +156,8 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
             <button onClick={onDeposit} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-400 px-2.5 py-1 text-sm font-black text-slate-900">
               <Landmark size={18} strokeWidth={2.6} /> Deposit
             </button>
-            <button onClick={onRefresh} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-sm font-black">
-              <RefreshCw size={18} strokeWidth={2.6} /> Update
+            <button type="button" onClick={() => void installUpdate()} disabled={updating} title="Periksa dan pasang pembaruan aplikasi desktop" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-sm font-black disabled:opacity-60">
+              <RefreshCw size={18} strokeWidth={2.6} /> {updating ? "Memeriksa..." : "Update"}
             </button>
             <button onClick={onRefresh} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-sm font-black">
               <RotateCw size={18} strokeWidth={2.6} /> Refresh
@@ -152,6 +172,7 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
           <WindowCaptionButtons />
         </div>
       </div>
+      {updateNote && <p className="bg-sky-50 px-3 py-2 text-sm font-semibold leading-5 text-sky-950">{updateNote}</p>}
       {showStats && (
         <div className="flex w-full items-stretch justify-start gap-2 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2 text-slate-900">
           <Stat icon={Wallet} tone="bg-cyan-400 text-sky-950" label={stats.sessionError ? "Saldo · sesi" : stats.stale && stats.balance != null ? "Saldo · tertunda" : "Saldo"} value={stats.sessionError || (stats.balance == null ? "Belum terbaca" : formatRupiah(stats.balance))} wrap={Boolean(stats.sessionError)} className="w-[220px]" />
