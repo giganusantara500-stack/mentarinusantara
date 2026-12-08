@@ -7,7 +7,7 @@ interface LoketDesktopApi {
   onMaximized: (callback: (maximized: boolean) => void) => (() => void) | void;
   notifyChrome?: () => void;
   notifyChromeHidden?: () => void;
-  printSlip?: (job: { html: string; deviceName: string; widthMm: number; heightMm: number; silent?: boolean }) => Promise<{ ok?: boolean } | void>;
+  printSlip?: (job: { html: string; deviceName: string; widthMm: number; heightMm: number; silent?: boolean }) => Promise<{ ok?: boolean; reason?: string; printer?: string } | void>;
   printPage?: () => Promise<{ ok?: boolean } | void>;
 }
 

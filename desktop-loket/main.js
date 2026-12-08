@@ -262,17 +262,21 @@ function printOptions(silent, deviceName, size) {
     margins: { marginType: "none" },
     landscape: false,
     copies: 1,
-    header: "",
-    footer: "",
   };
   if (deviceName) options.deviceName = deviceName;
-  if (silent && size) {
+  if (size) {
     options.pageSize = {
       width: Math.round(size.widthMm * 1000),
       height: Math.round(size.heightMm * 1000),
     };
+  } else if (silent) {
+    options.usePrinterDefaultPageSize = true;
   }
   return options;
+}
+
+function logPrint(message, detail) {
+  console.error("[loket-print]", message, detail || "");
 }
 
 function sendToPrinter(contents, options) {
@@ -291,10 +295,22 @@ function sendToPrinter(contents, options) {
 }
 
 async function silentPrint(contents, deviceName, size) {
-  const first = await sendToPrinter(contents, printOptions(true, deviceName, size));
-  if (first.ok || first.reason !== "Invalid printer settings" || !size) return first.ok;
-  const second = await sendToPrinter(contents, printOptions(true, deviceName, null));
-  return second.ok;
+  const attempts = [
+    { deviceName, size, label: "ukuran struk" },
+    { deviceName, size: null, label: "kertas bawaan printer" },
+    { deviceName: "", size, label: "printer default, ukuran struk" },
+    { deviceName: "", size: null, label: "printer default" },
+  ];
+  let last = { ok: false, reason: "Print job failed", printer: deviceName || "" };
+  for (const attempt of attempts) {
+    const options = printOptions(true, attempt.deviceName, attempt.size);
+    const result = await sendToPrinter(contents, options);
+    const printer = options.deviceName || deviceName || "printer default";
+    last = { ok: result.ok, reason: result.reason || last.reason, printer };
+    logPrint(result.ok ? "terkirim" : "gagal", { label: attempt.label, printer, reason: result.reason || "" });
+    if (result.ok) return last;
+  }
+  return last;
 }
 
 async function printPrepared(page, job) {
@@ -304,15 +320,13 @@ async function printPrepared(page, job) {
   } catch {
     printers = [];
   }
+  if (printers.length === 0) logPrint("daftar printer kosong, coba printer default", job.deviceName);
   const device = matchPrinter(printers, job.deviceName);
   const deviceName = device && device.name ? device.name : "";
   const printWin = new BrowserWindow({
     show: false,
     frame: false,
     skipTaskbar: true,
-    focusable: false,
-    x: -16000,
-    y: -16000,
     width: 900,
     height: 700,
     webPreferences: {
@@ -322,25 +336,28 @@ async function printPrepared(page, job) {
       backgroundThrottling: false,
     },
   });
-  const place = () => {
-    if (!printWin.isDestroyed()) printWin.setBounds({ x: -16000, y: -16000, width: 900, height: 700 });
-  };
   try {
-    await printWin.loadURL("about:blank");
-    await printWin.webContents.executeJavaScript(`document.open();document.write(${JSON.stringify(job.html)});document.close();true;`);
-    await printWin.webContents.executeJavaScript("new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
-    place();
-    if (typeof printWin.showInactive === "function") printWin.showInactive();
-    place();
+    const dataUrl = "data:text/html;charset=utf-8," + encodeURIComponent(job.html);
+    try {
+      await printWin.loadURL(dataUrl);
+    } catch (loadError) {
+      logPrint("muat data url gagal", loadError && loadError.message ? loadError.message : loadError);
+      await printWin.loadURL("about:blank");
+      await printWin.webContents.executeJavaScript(`document.open();document.write(${JSON.stringify(job.html)});document.close();true;`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
     if (!job.silent) {
       const dialog = await sendToPrinter(printWin.webContents, printOptions(false, deviceName, { widthMm: job.widthMm, heightMm: job.heightMm }));
-      return { ok: dialog.ok };
+      if (dialog.ok) await new Promise((resolve) => setTimeout(resolve, 1200));
+      return { ok: dialog.ok, reason: dialog.reason || "", printer: deviceName || "printer default" };
     }
-    const ok = await silentPrint(printWin.webContents, deviceName, { widthMm: job.widthMm, heightMm: job.heightMm });
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    return { ok };
-  } catch {
-    return { ok: false };
+    const sent = await silentPrint(printWin.webContents, deviceName, { widthMm: job.widthMm, heightMm: job.heightMm });
+    if (sent.ok) await new Promise((resolve) => setTimeout(resolve, 1500));
+    return sent;
+  } catch (error) {
+    const reason = error && error.message ? error.message : "Print job failed";
+    logPrint("exception", reason);
+    return { ok: false, reason, printer: deviceName };
   } finally {
     if (!printWin.isDestroyed()) printWin.close();
   }

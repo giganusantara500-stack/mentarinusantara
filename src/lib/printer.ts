@@ -406,13 +406,13 @@ function slipMarkup(rendered: RenderedReceipts) {
 function slipCss(spec: SheetSpec) {
   const boxW = `${spec.formW}mm`;
   const boxH = `${spec.bandMm}mm`;
-  const font = spec.paper === "210mm 74mm" ? 7.5 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
+  const font = spec.paper === "210mm 74mm" ? 8 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
   return `@page{size:${spec.paper};margin:0}
 @page :first{margin:0}
 html,body{margin:0;padding:0;height:auto;min-height:0;background:#fff}
 .slip{box-sizing:border-box;width:${boxW};height:${boxH};max-height:${boxH};margin:0;padding:0;overflow:hidden;display:flex;align-items:flex-start;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
 .slip:last-child{break-after:auto;page-break-after:auto;break-before:auto;page-break-before:auto}
-.segi,.struk,.single{margin:0;padding:0;border:0;overflow:hidden;white-space:pre;font-family:"Courier New",Courier,monospace;font-size:${font}pt;line-height:calc(${boxH} / ${spec.lines});height:${boxH};max-height:${boxH}}
+.segi,.struk,.single{margin:0;padding:0;border:0;overflow:hidden;white-space:pre;letter-spacing:0;font-family:Consolas,"Courier New",Courier,monospace;font-size:${font}pt;line-height:calc(${boxH} / ${spec.lines});height:${boxH};max-height:${boxH}}
 .segi{width:${SEGI_W}ch;flex:0 0 ${SEGI_W}ch}
 .struk{width:${spec.width}ch;flex:0 0 ${spec.width}ch;margin-left:2ch}
 .single{width:${spec.width}ch}
@@ -461,15 +461,47 @@ function printInPage(spec: SheetSpec, markup: string) {
   return true;
 }
 
+function notifyPrint(detail: string) {
+  window.dispatchEvent(new CustomEvent("mentari-print-failed", { detail }));
+}
+
+function explainPrintFailure(result: { reason?: string; printer?: string } | void) {
+  const reason = result?.reason?.trim() || "job tidak terkirim";
+  if (/tidak ada printer/i.test(reason)) return "Tidak ada printer yang terpasang di Windows.";
+  const printer = result?.printer?.trim();
+  return printer
+    ? `Printer tidak menerima struk (${reason}). Dicoba ke ${printer}.`
+    : `Printer tidak menerima struk (${reason}).`;
+}
+
 function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, silent: boolean) {
   const printSlip = window.loketDesktop?.printSlip;
-  if (!printSlip) return false;
-  void printSlip({
+  if (!printSlip) {
+    if (window.loketDesktop) notifyPrint("Aplikasi desktop belum memuat jalur cetak langsung. Pasang ulang installer loket, lalu buka lagi.");
+    return false;
+  }
+  const job = {
     html: receiptDocument(spec, markup),
     deviceName: printerName,
     widthMm: spec.formW,
     heightMm: spec.bandMm,
     silent,
+  };
+  void printSlip(job).then(async (result) => {
+    if (result?.ok) {
+      notifyPrint("");
+      return;
+    }
+    if (silent) {
+      const dialog = await printSlip({ ...job, silent: false });
+      if (dialog?.ok) {
+        notifyPrint("");
+        return;
+      }
+    }
+    notifyPrint(explainPrintFailure(result));
+  }).catch((error: unknown) => {
+    notifyPrint(`Printer tidak menerima struk (${error instanceof Error ? error.message : "gagal kirim"}).`);
   });
   return true;
 }
