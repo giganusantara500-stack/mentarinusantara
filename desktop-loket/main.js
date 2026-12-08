@@ -280,22 +280,30 @@ function draftBuffer(text, lineCount, heightMm) {
 let spooler = null;
 
 function explainSpool(line, printerName) {
-  const text = String(line || "");
-  if (text.startsWith("OPEN")) return `Printer "${printerName}" tidak ditemukan di Windows.`;
-  if (text.startsWith("START") || text.startsWith("PAGE") || text.startsWith("WRITE")) return `Spooler menolak struk ke ${printerName}.`;
-  if (text === "TIMEOUT") return "Spooler tidak menjawab. Ulangi Tes Print.";
-  if (text === "EXIT") return "Pengirim cetak berhenti. Ulangi Tes Print.";
-  if (text.startsWith("ERR")) return `Pengiriman cetak gagal. ${text.slice(4).trim()}`;
-  return `Printer menolak struk (${text || "tidak ada jawaban"}).`;
+  const text = String(line || "").trim();
+  if (text.startsWith("OPEN")) return `Gagal ke spooler (${text}). Printer "${printerName}" tidak ditemukan di Windows.`;
+  if (text.startsWith("START") || text.startsWith("PAGE") || text.startsWith("WRITE")) return `Gagal ke spooler (${text}). ${printerName} menolak data cetak.`;
+  if (text === "TIMEOUT") return "Gagal ke spooler (TIMEOUT). Spooler tidak menjawab.";
+  if (text === "EXIT") return "Gagal ke spooler (EXIT). Pengirim cetak berhenti sebelum data masuk.";
+  if (text.startsWith("ERR")) return `Gagal ke spooler (${text}).`;
+  return `Gagal ke spooler (${text || "tidak ada jawaban"}).`;
+}
+
+function spoolScriptFile() {
+  const dir = path.join(app.getPath("userData"), "print");
+  fs.mkdirSync(dir, { recursive: true });
+  const dest = path.join(dir, "raw-spool.ps1");
+  fs.copyFileSync(path.join(__dirname, "raw-spool.ps1"), dest);
+  return dest;
 }
 
 function startSpooler() {
-  const scriptFile = path.join(__dirname, "raw-spool.ps1");
+  const scriptFile = spoolScriptFile();
   const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptFile], {
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
   });
-  const state = { child, buffer: "", pending: null };
+  const state = { child, buffer: "", pending: null, err: "" };
   let readySettled = false;
   let rejectReady = () => undefined;
   const ready = new Promise((resolve, reject) => {
@@ -331,6 +339,7 @@ function startSpooler() {
     });
   });
   child.stderr.on("data", (chunk) => {
+    state.err += chunk.toString("utf8");
     logPrint("spooler", chunk.toString("utf8").trim());
   });
   child.on("exit", () => {
@@ -341,7 +350,8 @@ function startSpooler() {
     }
     if (!readySettled) {
       readySettled = true;
-      rejectReady(new Error("Pengirim cetak berhenti"));
+      const detail = state.err.replace(/\s+/g, " ").trim().slice(0, 180);
+      rejectReady(new Error(detail || "Pengirim cetak berhenti sebelum siap"));
     }
     if (spooler && spooler.child === child) spooler = null;
   });
@@ -384,7 +394,11 @@ async function sendRawDraft(printerName, buffer) {
   await fs.promises.writeFile(file, buffer);
   try {
     const line = await ensureSpooler().send(file, printerName);
-    if (line === "OK") return { ok: true, reason: "" };
+    if (String(line || "").startsWith("OK")) {
+      const parts = String(line).trim().split(/\s+/);
+      const jobId = parts[1] || "-";
+      return { ok: true, reason: `Masuk spooler Windows: ${printerName}. Antrian job ${jobId}, ${buffer.length} byte.` };
+    }
     return { ok: false, reason: explainSpool(line, printerName) };
   } catch (error) {
     spooler = null;
@@ -564,7 +578,7 @@ async function sendDraftJob(page, job) {
     const sent = await sendRawDraft(firstName, buffer);
     if (sent.ok) {
       draftPrinterAlias.set(wanted, firstName);
-      return { ok: true, printer: firstName };
+      return { ok: true, printer: firstName, reason: sent.reason };
     }
     reason = sent.reason || reason;
   }
@@ -575,7 +589,7 @@ async function sendDraftJob(page, job) {
     const sent = await sendRawDraft(deviceName, buffer);
     if (sent.ok) {
       draftPrinterAlias.set(wanted, deviceName);
-      return { ok: true, printer: deviceName };
+      return { ok: true, printer: deviceName, reason: sent.reason };
     }
     reason = sent.reason || reason;
   }
@@ -585,9 +599,9 @@ async function sendDraftJob(page, job) {
 
 async function printSlipJob(event, raw) {
   const page = pageContents();
-  if (!page || !event.sender || event.sender.id !== page.id) return { ok: false };
+  if (!page || !event.sender || event.sender.id !== page.id) return { ok: false, reason: "Klik Tes Print tidak sampai ke aplikasi desktop." };
   const job = readPrintJob(raw);
-  if (!job) return { ok: false };
+  if (!job) return { ok: false, reason: "Data struk tidak lengkap, tidak dikirim ke spooler." };
   if (job.silent && job.text && job.heightMm === 74 && job.widthMm === 210) {
     const sent = await sendDraftJob(page, job);
     if (sent.ok) return sent;

@@ -517,7 +517,9 @@ const DRAFT_STUB_HTML = "<!doctype html><html><head><meta charset=\"utf-8\"><tit
 function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, silent: boolean, plain = "", lazyMarkup?: () => string) {
   const printSlip = window.loketDesktop?.printSlip;
   if (!printSlip) {
-    if (window.loketDesktop && window.loketDesktop.directPrint !== true) notifyPrint("Aplikasi desktop belum memuat jalur cetak langsung. Pasang ulang installer loket, lalu buka lagi.");
+    notifyPrint(window.loketDesktop
+      ? "Aplikasi desktop belum memuat jalur cetak. Pasang ulang aplikasi, lalu buka lagi."
+      : "Tes Print hanya jalan di aplikasi desktop Mentari Nusantara.");
     return false;
   }
   const job = {
@@ -532,7 +534,7 @@ function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, si
   void printSlip(job).then(async (result) => {
     if (result?.ok) {
       const printer = result.printer?.trim();
-      notifyPrint({ ok: true, message: printer ? `Struk terkirim ke ${printer}.` : "Struk terkirim ke printer." });
+      notifyPrint({ ok: true, message: result.reason?.trim() || (printer ? `Masuk spooler Windows: ${printer}.` : "Masuk spooler Windows.") });
       return;
     }
     if (plain) {

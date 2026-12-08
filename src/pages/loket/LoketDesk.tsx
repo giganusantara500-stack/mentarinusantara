@@ -2785,8 +2785,12 @@ export function LoketSettingPage() {
     };
     setPrinterForm(draft);
     setError("");
-    setMessage(`Mengirim struk ke ${draft.printer}...`);
-    printReceipts(draft, [sampleBill()], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
+    setMessage(`Mengirim ke spooler: ${draft.printer}...`);
+    const started = printReceipts(draft, [sampleBill()], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
+    if (!started) {
+      setMessage("");
+      setError("Tes Print berhenti sebelum data dikirim ke spooler.");
+    }
   };
   const previewPage = renderReceipts(printerForm, [sampleBill()], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
   const previewSlip = previewPage.pages[0]?.[0];
@@ -2853,10 +2857,13 @@ export function LoketSettingPage() {
               <Button variant="outline" onClick={refreshPrinter}>Refresh</Button>
               <button type="button" onClick={testPrint} className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-semibold text-white">TES PRINT</button>
             </div>
+            {(message || error) && panel === "printer" && (
+              <p className={`max-w-2xl rounded-xl px-4 py-3 text-base font-bold leading-7 ${error ? "bg-rose-50 text-rose-800" : "bg-emerald-50 text-emerald-900"}`}>{error || message}</p>
+            )}
           </>
         )}
-        {error && <p className="text-sm text-rose-600">{error}</p>}
-        {message && <p className="text-sm text-emerald-700">{message}</p>}
+        {panel !== "printer" && error && <p className="text-sm text-rose-600">{error}</p>}
+        {panel !== "printer" && message && <p className="text-sm text-emerald-700">{message}</p>}
       </section>
     </div>
   );

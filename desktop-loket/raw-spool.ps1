@@ -34,14 +34,15 @@ public class MentariRawSend {
       DOCINFOW info = new DOCINFOW();
       info.pDocName = "Struk";
       info.pDataType = "RAW";
-      if (StartDocPrinter(handle, 1, info) == 0) return "START " + Marshal.GetLastWin32Error();
+      int job = StartDocPrinter(handle, 1, info);
+      if (job == 0) return "START " + Marshal.GetLastWin32Error();
       if (!StartPagePrinter(handle)) { EndDocPrinter(handle); return "PAGE " + Marshal.GetLastWin32Error(); }
       int written;
       bool ok = WritePrinter(handle, data, data.Length, out written);
       EndPagePrinter(handle);
       EndDocPrinter(handle);
-      if (!ok || written != data.Length) return "WRITE " + written + "/" + data.Length;
-      return "OK";
+      if (!ok || written != data.Length) return "WRITE " + written + "/" + data.Length + " " + Marshal.GetLastWin32Error();
+      return "OK " + job + " " + written;
     } finally { ClosePrinter(handle); }
   }
 }
