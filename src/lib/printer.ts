@@ -520,11 +520,7 @@ function draftText(rendered: RenderedReceipts, spec: SheetSpec) {
 const DRAFT_STUB_HTML = "<!doctype html><html><head><meta charset=\"utf-8\"><title> </title></head><body><p>struk</p></body></html>";
 
 function reportRawResult(result: { ok?: boolean; reason?: string; printer?: string } | void) {
-  if (result?.ok) {
-    const printer = result.printer?.trim();
-    notifyPrint({ ok: true, message: result.reason?.trim() || (printer ? `Masuk spooler Windows: ${printer}.` : "Masuk spooler Windows.") });
-    return;
-  }
+  if (result?.ok) return;
   notifyPrint(explainPrintFailure(result));
 }
 

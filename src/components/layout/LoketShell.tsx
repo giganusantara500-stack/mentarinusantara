@@ -62,7 +62,11 @@ export function LoketShell({ current, onNavigate, onLogout, children }: Props) {
     const onPrint = (event: Event) => {
       const detail = (event as CustomEvent<string | { message?: string; ok?: boolean }>).detail;
       if (detail && typeof detail === "object") {
-        setPrintNote({ text: detail.message || "", ok: Boolean(detail.ok) });
+        if (detail.ok) {
+          setPrintNote({ text: "", ok: false });
+          return;
+        }
+        setPrintNote({ text: detail.message || "", ok: false });
         return;
       }
       setPrintNote({ text: String(detail || ""), ok: false });
@@ -78,7 +82,7 @@ export function LoketShell({ current, onNavigate, onLogout, children }: Props) {
     <LoketRefreshContext.Provider value={{ tick, requestRefresh, loketCode, openDeposit: () => setDepositOpen(true) }}>
       <div className="flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-white">
         <DeskHeader brand={LOKET_BRAND} version={LOKET_VERSION_LABEL} stats={stats} onDeposit={() => setDepositOpen(true)} onRefresh={requestRefresh} onLogout={onLogout} />
-        {printNote.text && <p className={`shrink-0 px-3 py-2 text-sm font-semibold ${printNote.ok ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-700"}`}>{printNote.text}</p>}
+        {printNote.text && <p className="shrink-0 truncate px-3 py-1 text-xs text-rose-700">{printNote.text}</p>}
         <main className="loket-desk flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden px-3 pt-0">
           <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
           <div className="h-[calc(4rem+env(safe-area-inset-bottom))] shrink-0" />

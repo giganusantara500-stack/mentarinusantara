@@ -2726,29 +2726,6 @@ export function LoketSettingPage() {
   }, [loketCode]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [shellVersion, setShellVersion] = useState("");
-  useEffect(() => {
-    const read = window.loketDesktop?.version;
-    if (!read) return;
-    void read().then((value) => setShellVersion(value || "")).catch(() => undefined);
-  }, []);
-  useEffect(() => {
-    const onPrint = (event: Event) => {
-      const detail = (event as CustomEvent<string | { message?: string; ok?: boolean }>).detail;
-      const text = detail && typeof detail === "object" ? detail.message || "" : String(detail || "");
-      const ok = Boolean(detail && typeof detail === "object" && detail.ok);
-      if (!text) return;
-      if (ok) {
-        setMessage(text);
-        setError("");
-        return;
-      }
-      setError(text);
-      setMessage("");
-    };
-    window.addEventListener("mentari-print-failed", onPrint);
-    return () => window.removeEventListener("mentari-print-failed", onPrint);
-  }, []);
 
   const changePassword = async () => {
     if (!profile?.username) return;
@@ -2791,7 +2768,7 @@ export function LoketSettingPage() {
     };
     setPrinterForm(draft);
     setError("");
-    setMessage(`Mengirim RAW ke spooler Windows: ${draft.printer}...`);
+    setMessage("");
     const started = printReceipts(draft, [sampleBill()], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
     if (!started) {
       setMessage("");
@@ -2863,13 +2840,8 @@ export function LoketSettingPage() {
               <Button variant="outline" onClick={refreshPrinter}>Refresh</Button>
               <button type="button" onClick={testPrint} className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-semibold text-white">TES PRINT</button>
             </div>
-            <p className="max-w-2xl text-sm font-semibold text-slate-600">
-              Jalur cetak: {window.loketDesktop?.printRaw ? "RAW spooler Windows" : "pengirim RAW belum ada di installer ini"}
-              {shellVersion ? ` · shell ${shellVersion}` : ""}
-            </p>
-            {(message || error) && panel === "printer" && (
-              <p className={`max-w-2xl rounded-xl px-4 py-3 text-base font-bold leading-7 ${error ? "bg-rose-50 text-rose-800" : "bg-emerald-50 text-emerald-900"}`}>{error || message}</p>
-            )}
+            {error && <p className="max-w-2xl truncate text-sm text-rose-700">{error}</p>}
+            {message && !error && <p className="max-w-2xl truncate text-sm text-slate-600">{message}</p>}
           </>
         )}
         {panel !== "printer" && error && <p className="text-sm text-rose-600">{error}</p>}
