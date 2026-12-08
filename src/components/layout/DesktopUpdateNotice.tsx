@@ -19,16 +19,17 @@ function applyStatus(status: DesktopUpdateStatus) {
 }
 
 function quietUpdateMessage(message: string) {
-  return /sudah yang terbaru|tidak perlu dihapus atau dipasang ulang/i.test(message);
+  return /sudah yang terbaru|tidak perlu dihapus|sedang disiapkan|memeriksa pembaruan/i.test(message);
 }
 
 function readStatus(status: Partial<DesktopUpdateStatus> | null | undefined): DesktopUpdateStatus {
   const incoming = status?.message || "";
-  const message = quietUpdateMessage(incoming) ? "" : incoming;
+  const phase = status?.phase || "done";
+  if (phase === "check" || phase === "idle" || quietUpdateMessage(incoming)) return { ...idle, version: status?.version || "" };
   return {
-    phase: message ? (status?.phase || "done") : "idle",
-    message,
-    percent: message ? Number(status?.percent) || 0 : 0,
+    phase,
+    message: incoming,
+    percent: Number(status?.percent) || 0,
     required: Boolean(status?.required),
     version: status?.version || "",
   };
@@ -67,25 +68,36 @@ export function useDesktopUpdate(auto = false) {
   return status;
 }
 
-export function DesktopUpdateBanner({ auto = false, prominent = false }: { auto?: boolean; prominent?: boolean }) {
+export function DesktopUpdateBanner({ auto = false }: { auto?: boolean; prominent?: boolean }) {
   const status = useDesktopUpdate(auto);
   const [later, setLater] = useState(false);
+  const [closedNote, setClosedNote] = useState("");
   const busy = status.phase === "download" || status.phase === "install";
   const offer = status.phase === "available" && !later;
   const percent = Math.max(0, Math.min(100, status.percent));
+  const note = !offer && !busy ? status.message : "";
   const start = () => {
     setLater(false);
     void window.loketDesktop?.updateApp?.(true);
   };
+  const heading = status.phase === "install"
+    ? "Memasang pembaruan, aplikasi akan memuat ulang..."
+    : status.phase === "download"
+      ? "Mengunduh pembaruan..."
+      : "Ada pembaruan aplikasi";
   return (
     <>
       {(offer || busy) && (
         <div className="fixed inset-0 z-[200000] grid place-items-center bg-slate-950/70 p-6">
           <div className="w-full max-w-xl rounded-3xl bg-white p-8 text-slate-950 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="loket-update-title">
             <p className="text-sm font-black uppercase tracking-[0.28em] text-amber-600">Mentari Nusantara</p>
-            <h2 id="loket-update-title" className="mt-3 text-3xl font-black leading-tight">
-              {busy ? "Sedang mengunduh & memasang pembaruan, mohon tunggu..." : status.message}
-            </h2>
+            <h2 id="loket-update-title" className="mt-3 text-3xl font-black leading-tight">{heading}</h2>
+            {offer && (
+              <p className="mt-4 text-lg leading-8 text-slate-700">
+                {status.version ? `Versi ${status.version} sudah siap. ` : ""}
+                Tekan tombol di bawah. Aplikasi akan memasang sendiri, lalu terbuka kembali di layar masuk.
+              </p>
+            )}
             {busy ? (
               <div className="mt-6 h-4 overflow-hidden rounded-full bg-slate-200">
                 <div className="h-full bg-amber-400 transition-[width]" style={{ width: percent > 0 ? `${percent}%` : "12%" }} />
@@ -95,18 +107,21 @@ export function DesktopUpdateBanner({ auto = false, prominent = false }: { auto?
                 Perbarui Sekarang
               </button>
             )}
-            {busy && percent > 0 && <p className="mt-3 text-center text-lg font-black text-slate-700">{percent}%</p>}
+            {status.phase === "download" && percent > 0 && <p className="mt-3 text-center text-lg font-black text-slate-700">{percent}%</p>}
             {offer && !status.required && (
-              <button type="button" onClick={() => setLater(true)} className="mt-4 w-full text-sm font-semibold text-slate-500">
+              <button type="button" onClick={() => setLater(true)} className="mt-4 w-full py-2 text-base font-semibold text-slate-500">
                 Nanti
               </button>
             )}
           </div>
         </div>
       )}
-      {status.message && !offer && !busy && (
-        <div className={(status.required || prominent) ? "bg-amber-200 text-slate-950" : "bg-sky-50 text-sky-950"}>
-          <p className={`px-4 py-3 font-semibold leading-6 ${(status.required || prominent) ? "text-lg" : "text-sm"}`}>{status.message}</p>
+      {note && note !== closedNote && (
+        <div className="flex items-center gap-3 bg-amber-50 px-4 py-3 text-slate-900">
+          <p className="min-w-0 flex-1 text-base font-semibold leading-6">{note}</p>
+          <button type="button" onClick={() => setClosedNote(note)} className="shrink-0 rounded-lg px-3 py-2 text-sm font-black text-slate-600">
+            Tutup
+          </button>
         </div>
       )}
     </>

@@ -147,8 +147,8 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
             <button onClick={onDeposit} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-400 px-2.5 py-1 text-sm font-black text-slate-900">
               <Landmark size={18} strokeWidth={2.6} /> Deposit
             </button>
-            <button type="button" onClick={() => void installUpdate()} disabled={updating} title="Periksa dan pasang pembaruan aplikasi desktop" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-sm font-black disabled:opacity-60">
-              <RefreshCw size={18} strokeWidth={2.6} /> {update.phase === "download" || update.phase === "install" ? "Memasang..." : updating ? "Memeriksa..." : update.phase === "available" ? "Perbarui" : "Update"}
+            <button type="button" onClick={() => void installUpdate()} disabled={updating} title="Pasang pembaruan aplikasi" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-sm font-black disabled:opacity-60">
+              <RefreshCw size={18} strokeWidth={2.6} /> {update.phase === "download" ? "Mengunduh..." : update.phase === "install" ? "Memasang..." : updating ? "Memeriksa..." : "Perbarui"}
             </button>
             <button onClick={onRefresh} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-sm font-black">
               <RotateCw size={18} strokeWidth={2.6} /> Refresh
