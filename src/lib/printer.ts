@@ -403,33 +403,40 @@ function slipMarkup(rendered: RenderedReceipts) {
   }).join("");
 }
 
-function printStyle(spec: SheetSpec) {
+function slipCss(spec: SheetSpec) {
   const boxW = `${spec.formW}mm`;
   const boxH = `${spec.bandMm}mm`;
   const font = spec.paper === "210mm 74mm" ? 7.5 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
   return `@page{size:${spec.paper};margin:0}
 @page :first{margin:0}
+html,body{margin:0;padding:0;height:auto;min-height:0;background:#fff}
+.slip{box-sizing:border-box;width:${boxW};height:${boxH};max-height:${boxH};margin:0;padding:0;overflow:hidden;display:flex;align-items:flex-start;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
+.slip:last-child{break-after:auto;page-break-after:auto;break-before:auto;page-break-before:auto}
+.segi,.struk,.single{margin:0;padding:0;border:0;overflow:hidden;white-space:pre;font-family:"Courier New",Courier,monospace;font-size:${font}pt;line-height:calc(${boxH} / ${spec.lines});height:${boxH};max-height:${boxH}}
+.segi{width:${SEGI_W}ch;flex:0 0 ${SEGI_W}ch}
+.struk{width:${spec.width}ch;flex:0 0 ${spec.width}ch;margin-left:2ch}
+.single{width:${spec.width}ch}
 #${PRINT_ROOT_ID}{position:fixed;left:-3200px;top:0;margin:0;padding:0}
 @media print{
   @page{size:${spec.paper};margin:0}
   html,html.loket-app,body,body.mentari-slip-print,#root{height:auto !important;min-height:0 !important;max-height:none !important;margin:0 !important;padding:0 !important;overflow:visible !important;background:#fff !important}
-  body.mentari-slip-print > *:not(#${PRINT_ROOT_ID}),#root{display:none !important}
-  #${PRINT_ROOT_ID}{display:block !important;position:static !important;left:auto !important;top:auto !important;margin:0 !important;padding:0 !important;width:${boxW};height:auto !important;min-height:0 !important}
-  #${PRINT_ROOT_ID} .slip{box-sizing:border-box;width:${boxW};height:${boxH};max-height:${boxH};margin:0;padding:0;overflow:hidden;display:flex !important;align-items:flex-start;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
-  #${PRINT_ROOT_ID} .slip:last-child{break-after:auto;page-break-after:auto;break-before:auto;page-break-before:auto}
-  #${PRINT_ROOT_ID} .segi,#${PRINT_ROOT_ID} .struk,#${PRINT_ROOT_ID} .single{display:block !important;margin:0;padding:0;border:0;overflow:hidden;white-space:pre;font-family:"Courier New",Courier,monospace;font-size:${font}pt;line-height:calc(${boxH} / ${spec.lines});height:${boxH};max-height:${boxH}}
-  #${PRINT_ROOT_ID} .segi{width:${SEGI_W}ch;flex:0 0 ${SEGI_W}ch}
-  #${PRINT_ROOT_ID} .struk{width:${spec.width}ch;flex:0 0 ${spec.width}ch;margin-left:2ch}
-  #${PRINT_ROOT_ID} .single{width:${spec.width}ch}
+  body.mentari-slip-print > *:not(#${PRINT_ROOT_ID}){display:none !important}
+  #${PRINT_ROOT_ID}{display:block !important;position:static !important;left:auto !important;top:auto !important;width:${boxW};height:auto !important;min-height:0 !important}
+  .slip{box-sizing:border-box;width:${boxW};height:${boxH};max-height:${boxH};margin:0;padding:0;overflow:hidden;display:flex !important;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
+  .slip:last-child{break-after:auto;page-break-after:auto}
 }`;
 }
 
-function printOnce(spec: SheetSpec, markup: string) {
+function receiptDocument(spec: SheetSpec, markup: string) {
+  return `<!doctype html><html><head><meta charset="utf-8"><title> </title><style>${slipCss(spec)}</style></head><body>${markup}</body></html>`;
+}
+
+function printInPage(spec: SheetSpec, markup: string) {
   document.getElementById(PRINT_STYLE_ID)?.remove();
   document.getElementById(PRINT_ROOT_ID)?.remove();
   const style = document.createElement("style");
   style.id = PRINT_STYLE_ID;
-  style.textContent = printStyle(spec);
+  style.textContent = slipCss(spec);
   const root = document.createElement("div");
   root.id = PRINT_ROOT_ID;
   root.innerHTML = markup;
@@ -454,10 +461,23 @@ function printOnce(spec: SheetSpec, markup: string) {
   return true;
 }
 
+function printDirect(spec: SheetSpec, markup: string, printerName: string) {
+  const html = receiptDocument(spec, markup);
+  const silent = window.loketDesktop?.printSlip;
+  if (!silent) return printInPage(spec, markup);
+  void silent({ html, deviceName: printerName, widthMm: spec.formW, heightMm: spec.bandMm }).then((result) => {
+    if (result && result.ok === false) printInPage(spec, markup);
+  }).catch(() => printInPage(spec, markup));
+  return true;
+}
+
 export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], loket = "") {
   if (bills.length === 0) return false;
   const stored = settingsForPrint(settings);
   const rendered = renderReceipts(stored, bills, loket);
   if (rendered.pages.length === 0) return false;
-  return printOnce(sheetSpec(stored.format), slipMarkup(rendered));
+  const spec = sheetSpec(stored.format);
+  const markup = slipMarkup(rendered);
+  if (printsDirect(stored)) return printDirect(spec, markup, stored.printer);
+  return printInPage(spec, markup);
 }

@@ -1,4 +1,4 @@
-const { app, BaseWindow, WebContentsView, Menu, ipcMain } = require("electron");
+const { app, BaseWindow, BrowserWindow, WebContentsView, Menu, ipcMain } = require("electron");
 const path = require("path");
 
 const APP_URL = process.env.LOKET_APP_URL || "https://mentarinusantara.giganusantara500.workers.dev/#/loket-login";
@@ -183,6 +183,96 @@ ipcMain.on("window-close", (event) => {
 ipcMain.on("window-chrome-ready", (event) => {
   if (!shellWindow(event)) return;
   sendMaximized();
+});
+
+function readPrintJob(job) {
+  if (!job || typeof job.html !== "string") return null;
+  const html = job.html;
+  if (html.length < 40 || html.length > 2_000_000) return null;
+  const widthMm = Number(job.widthMm);
+  const heightMm = Number(job.heightMm);
+  if (!Number.isFinite(widthMm) || !Number.isFinite(heightMm)) return null;
+  if (widthMm < 40 || widthMm > 300 || heightMm < 20 || heightMm > 400) return null;
+  const deviceName = typeof job.deviceName === "string" ? job.deviceName.trim().slice(0, 120) : "";
+  return { html, widthMm, heightMm, deviceName };
+}
+
+function matchPrinter(printers, wanted) {
+  const name = wanted.trim().toLowerCase();
+  const list = Array.isArray(printers) ? printers : [];
+  if (name) {
+    const exact = list.find((item) => String(item.name || "").toLowerCase() === name);
+    if (exact) return exact;
+    const partial = list.find((item) => {
+      const current = String(item.name || "").toLowerCase();
+      return current.includes(name) || name.includes(current);
+    });
+    if (partial) return partial;
+  }
+  return list.find((item) => item.isDefault) || list[0] || null;
+}
+
+async function printSlipJob(event, raw) {
+  const page = pageContents();
+  if (!page || !event.sender || event.sender.id !== page.id) return { ok: false };
+  const job = readPrintJob(raw);
+  if (!job) return { ok: false };
+  let printers = [];
+  try {
+    printers = await page.getPrintersAsync();
+  } catch {
+    printers = [];
+  }
+  const device = matchPrinter(printers, job.deviceName);
+  const printWin = new BrowserWindow({
+    show: false,
+    frame: false,
+    width: 900,
+    height: 700,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  try {
+    await printWin.loadURL("about:blank");
+    await printWin.webContents.executeJavaScript(`document.open();document.write(${JSON.stringify(job.html)});document.close();true;`);
+    const ok = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), 25000);
+      printWin.webContents.print({
+        silent: true,
+        printBackground: false,
+        deviceName: device?.name || "",
+        margins: { marginType: "none" },
+        landscape: false,
+        pagesPerSheet: 1,
+        copies: 1,
+        collate: false,
+        preferCSSPageSize: true,
+        pageSize: {
+          width: Math.round(job.widthMm * 1000),
+          height: Math.round(job.heightMm * 1000),
+        },
+      }, (success) => {
+        clearTimeout(timer);
+        resolve(Boolean(success));
+      });
+    });
+    return { ok };
+  } catch {
+    return { ok: false };
+  } finally {
+    if (!printWin.isDestroyed()) printWin.close();
+  }
+}
+
+let printQueue = Promise.resolve();
+ipcMain.handle("loket-print-slip", (event, job) => {
+  const run = printQueue.then(() => printSlipJob(event, job));
+  printQueue = run.then(() => undefined, () => undefined);
+  return run;
 });
 
 app.whenReady().then(() => {
