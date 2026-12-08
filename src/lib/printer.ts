@@ -486,7 +486,7 @@ function notifyPrint(detail: string | { message?: string; ok?: boolean }) {
 
 function explainPrintFailure(result: { reason?: string; printer?: string } | void) {
   const reason = result?.reason?.trim() || "job tidak terkirim";
-  if (/printer|spooler|struk|pengirim|tidak ditemukan|kosong/i.test(reason)) return reason;
+  if (/printer|spooler|struk|pengirim|tidak ditemukan|kosong|failureReason|dibatalkan|Cetak gagal/i.test(reason)) return reason;
   if (/tidak ada printer/i.test(reason)) return "Tidak ada printer yang terpasang di Windows.";
   const printer = result?.printer?.trim();
   return printer

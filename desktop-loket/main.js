@@ -477,22 +477,32 @@ function logPrint(message, detail) {
   console.error("[loket-print]", message, detail || "");
 }
 
+function describePrintFailure(failureReason, detail) {
+  const name = String(failureReason || "").trim() || "tanpa failureReason";
+  const lead = /cancel|timeout/i.test(name) ? "Cetak dibatalkan" : "Cetak gagal";
+  return `${lead} (failureReason: ${name}). ${detail}`;
+}
+
 function sendToPrinter(contents, options, timeoutMs) {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve({ ok: false, reason: "timeout" }), timeoutMs || 12000);
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish({ ok: false, reason: "timeout" }), timeoutMs || 20000);
     try {
       contents.print(options, (success, failureReason) => {
-        clearTimeout(timer);
-        resolve({ ok: Boolean(success), reason: failureReason || "" });
+        finish({ ok: Boolean(success), reason: failureReason || "" });
       });
     } catch (error) {
-      clearTimeout(timer);
-      resolve({ ok: false, reason: String(error && error.message ? error.message : error) });
+      finish({ ok: false, reason: String(error && error.message ? error.message : error) });
     }
   });
 }
 
-let preferredAttempt = null;
 let printerCache = { at: 0, list: [] };
 
 async function printerList(page) {
@@ -505,33 +515,28 @@ async function printerList(page) {
   return printerCache.list;
 }
 
-async function silentPrint(contents, deviceName, size) {
-  const attempts = [];
-  if (preferredAttempt) attempts.push(Object.assign({ label: "pengaturan terakhir", timeout: 8000 }, preferredAttempt));
-  attempts.push(
-    { deviceName, size, dpi: 180, timeout: 6000, label: "ukuran struk" },
-    { deviceName, size, dpi: 0, timeout: 6000, label: "ukuran struk ulang" },
-    { deviceName, size: null, dpi: 0, timeout: 10000, label: "kertas bawaan printer" },
-    { deviceName: "", size, dpi: 0, timeout: 6000, label: "printer default, ukuran struk" },
-    { deviceName: "", size: null, dpi: 0, timeout: 10000, label: "printer default" },
-  );
-  let last = { ok: false, reason: "Print job failed", printer: deviceName || "" };
-  const seen = new Set();
-  for (const attempt of attempts) {
-    const key = `${attempt.deviceName || ""}|${attempt.size ? "size" : "default"}|${attempt.dpi || 0}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const options = printOptions(true, attempt.deviceName, attempt.size, attempt.dpi);
-    const result = await sendToPrinter(contents, options, attempt.timeout);
-    const printer = options.deviceName || deviceName || "printer default";
-    last = { ok: result.ok, reason: result.reason || last.reason, printer };
-    logPrint(result.ok ? "terkirim" : "gagal", { label: attempt.label, printer, reason: result.reason || "" });
-    if (result.ok) {
-      preferredAttempt = { deviceName: attempt.deviceName, size: attempt.size, dpi: attempt.dpi || 0 };
-      return last;
-    }
+function showPrintSurface(printWin, dialog) {
+  if (dialog) {
+    printWin.setOpacity(1);
+    printWin.show();
+    return;
   }
-  return last;
+  printWin.setOpacity(0);
+  if (typeof printWin.showInactive === "function") printWin.showInactive();
+  else printWin.show();
+}
+
+async function silentPrint(contents, deviceName) {
+  const options = printOptions(true, deviceName, null, 0);
+  const result = await sendToPrinter(contents, options, 20000);
+  const printer = options.deviceName || deviceName || "printer default";
+  logPrint(result.ok ? "terkirim" : "gagal", { printer, reason: result.reason || "" });
+  if (result.ok) return { ok: true, reason: result.reason || "", printer };
+  return {
+    ok: false,
+    reason: describePrintFailure(result.reason, "Jendela cetak sudah ditampilkan, ukuran kertas custom 210mm x 74mm tidak dikirim, dan tidak ada percobaan kedua yang membatalkan antrean."),
+    printer,
+  };
 }
 
 async function printPrepared(page, job) {
@@ -568,18 +573,27 @@ async function printPrepared(page, job) {
     if (!printers.length) logPrint("daftar printer kosong, coba printer default", job.deviceName);
     const device = matchPrinter(printers, job.deviceName);
     const deviceName = device && device.name ? device.name : "";
+    const quarter = Math.abs(job.heightMm - 74) < 0.2 && Math.abs(job.widthMm - 210) < 0.2;
+    const pageSize = quarter ? null : { widthMm: job.widthMm, heightMm: job.heightMm };
     if (!job.silent) {
-      const dialog = await sendToPrinter(printWin.webContents, printOptions(false, deviceName, { widthMm: job.widthMm, heightMm: job.heightMm }, 0), 20000);
+      showPrintSurface(printWin, true);
+      const dialog = await sendToPrinter(printWin.webContents, printOptions(false, deviceName, pageSize, 0), 20000);
       if (dialog.ok) await new Promise((resolve) => setTimeout(resolve, 700));
-      return { ok: dialog.ok, reason: dialog.reason || "", printer: deviceName || "printer default" };
+      else logPrint("dialog gagal", dialog.reason || "");
+      return {
+        ok: dialog.ok,
+        reason: dialog.ok ? "" : describePrintFailure(dialog.reason, "Dialog cetak Windows ditutup atau dibatalkan sebelum struk masuk antrean."),
+        printer: deviceName || "printer default",
+      };
     }
-    const sent = await silentPrint(printWin.webContents, deviceName, { widthMm: job.widthMm, heightMm: job.heightMm });
+    showPrintSurface(printWin, false);
+    const sent = await silentPrint(printWin.webContents, deviceName);
     if (sent.ok) await new Promise((resolve) => setTimeout(resolve, 500));
     return sent;
   } catch (error) {
     const reason = error && error.message ? error.message : "Print job failed";
     logPrint("exception", reason);
-    return { ok: false, reason, printer: job.deviceName || "" };
+    return { ok: false, reason: describePrintFailure(reason, "Proses cetak berhenti sebelum data masuk spooler."), printer: job.deviceName || "" };
   } finally {
     if (!printWin.isDestroyed()) printWin.close();
   }
@@ -621,10 +635,10 @@ async function printSlipJob(event, raw) {
   if (!page || !event.sender || event.sender.id !== page.id) return { ok: false, reason: "Klik Tes Print tidak sampai ke aplikasi desktop." };
   const job = readPrintJob(raw);
   if (!job) return { ok: false, reason: "Data struk tidak lengkap, tidak dikirim ke spooler." };
-  if (job.silent && job.text && job.heightMm === 74 && job.widthMm === 210) {
-    const sent = await sendDraftJob(page, job);
-    if (sent.ok) return sent;
-    if (!job.html.includes("mentari-slip-root")) return sent;
+  const quarter = Math.abs(job.heightMm - 74) < 0.2 && Math.abs(job.widthMm - 210) < 0.2;
+  if (job.silent && quarter) {
+    if (!job.text || !/[A-Za-z0-9]/.test(job.text)) return { ok: false, reason: "Data struk kosong, tidak dikirim ke printer." };
+    return sendDraftJob(page, job);
   }
   return printPrepared(page, job);
 }
