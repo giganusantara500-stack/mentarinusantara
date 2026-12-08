@@ -293,7 +293,10 @@ let spooler = null;
 function explainSpool(line, printerName) {
   const text = String(line || "").trim();
   if (text.startsWith("OPEN")) return `Gagal ke spooler (${text}). OpenPrinter tidak menemukan "${printerName}" dengan nama persis di Windows.`;
-  if (text.startsWith("START")) return `Gagal ke spooler (${text}). StartDocPrinter menolak dokumen RAW untuk "${printerName}".`;
+  if (text.startsWith("START")) {
+    const deleted = /1905/.test(text) ? " GetLastError 1905 artinya antrean printer itu sudah dihapus Windows." : "";
+    return `Gagal ke spooler (${text}).${deleted} StartDocPrinter gagal untuk "${printerName}".`;
+  }
   if (text.startsWith("PAGE") || text.startsWith("WRITE") || text.startsWith("PORT")) return `Gagal ke spooler (${text}). ${printerName} menolak data cetak.`;
   if (text === "TIMEOUT") return "Gagal ke spooler (TIMEOUT). Spooler tidak menjawab.";
   if (text === "EXIT") return "Gagal ke spooler (EXIT). Pengirim cetak berhenti sebelum data masuk.";
@@ -304,7 +307,7 @@ function explainSpool(line, printerName) {
 function spoolScriptFile() {
   const dir = path.join(app.getPath("userData"), "print");
   fs.mkdirSync(dir, { recursive: true });
-  const dest = path.join(dir, "raw-spool.ps1");
+  const dest = path.join(dir, "raw-spool-v4.ps1");
   fs.copyFileSync(path.join(__dirname, "raw-spool.ps1"), dest);
   return dest;
 }

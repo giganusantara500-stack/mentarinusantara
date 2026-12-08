@@ -36,7 +36,7 @@ public class MentariRawSend {
   [DllImport("winspool.drv", SetLastError = true)]
   static extern bool ClosePrinter(IntPtr handle);
   [DllImport("winspool.drv", EntryPoint = "StartDocPrinterW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-  static extern int StartDocPrinter(IntPtr handle, int level, ref MentariDocInfo info);
+  static extern int StartDocPrinter(IntPtr handle, int level, IntPtr info);
   [DllImport("winspool.drv", SetLastError = true)]
   static extern bool EndDocPrinter(IntPtr handle);
   [DllImport("winspool.drv", SetLastError = true)]
@@ -96,26 +96,43 @@ public class MentariRawSend {
         string printer = info.pPrinterName ?? "";
         string port = info.pPortName ?? "";
         if (printer.Length == 0) continue;
-        if (string.Equals(printer, wanted, StringComparison.OrdinalIgnoreCase)) {
-          names.Insert(0, printer);
-          ports.Insert(0, port);
-          continue;
-        }
+        bool exact = string.Equals(printer, wanted, StringComparison.OrdinalIgnoreCase);
         string itemKey = keyOf(printer);
-        if (wantKey.Length > 0 && itemKey.Length > 0 && (itemKey == wantKey || itemKey.Contains(wantKey) || wantKey.Contains(itemKey))) {
+        bool related = exact || (wantKey.Length > 0 && itemKey.Length > 0 && (itemKey == wantKey || itemKey.Contains(wantKey) || wantKey.Contains(itemKey)));
+        if (!related) continue;
+        bool usb = livePort(port) && !port.Trim().StartsWith("LPT", StringComparison.OrdinalIgnoreCase);
+        if (exact && usb) {
+          extraNames.Insert(0, printer);
+          extraPorts.Insert(0, port);
+        } else if (usb) {
+          extraNames.Add(printer);
+          extraPorts.Add(port);
+        } else if (exact) {
+          extraNames.Add(printer);
+          extraPorts.Add(port);
+        } else {
           extraNames.Add(printer);
           extraPorts.Add(port);
         }
       }
-      for (int pass = 0; pass < 2; pass++) {
-        for (int index = 0; index < extraNames.Count; index++) {
-          bool usb = livePort(extraPorts[index]) && !extraPorts[index].Trim().StartsWith("LPT", StringComparison.OrdinalIgnoreCase);
-          if (pass == 0 && !usb) continue;
-          if (pass == 1 && usb) continue;
-          names.Add(extraNames[index]);
-          ports.Add(extraPorts[index]);
+      var usbNames = new List<string>();
+      var usbPorts = new List<string>();
+      var otherNames = new List<string>();
+      var otherPorts = new List<string>();
+      for (int index = 0; index < extraNames.Count; index++) {
+        bool usb = livePort(extraPorts[index]) && !extraPorts[index].Trim().StartsWith("LPT", StringComparison.OrdinalIgnoreCase);
+        if (usb) {
+          usbNames.Add(extraNames[index]);
+          usbPorts.Add(extraPorts[index]);
+        } else {
+          otherNames.Add(extraNames[index]);
+          otherPorts.Add(extraPorts[index]);
         }
       }
+      names.AddRange(usbNames);
+      ports.AddRange(usbPorts);
+      names.AddRange(otherNames);
+      ports.AddRange(otherPorts);
     } finally {
       Marshal.FreeHGlobal(buffer);
     }
@@ -161,23 +178,38 @@ public class MentariRawSend {
       CloseHandle(handle);
     }
   }
-  static string sendOne(string exact, byte[] data, out int startCode) {
+  static int startRawDoc(IntPtr handle, out int error) {
+    error = 0;
+    IntPtr docName = Marshal.StringToHGlobalUni("Struk");
+    IntPtr dataType = Marshal.StringToHGlobalUni("RAW");
+    IntPtr info = Marshal.AllocHGlobal(IntPtr.Size * 3);
+    try {
+      Marshal.WriteIntPtr(info, 0, docName);
+      Marshal.WriteIntPtr(info, IntPtr.Size, IntPtr.Zero);
+      Marshal.WriteIntPtr(info, IntPtr.Size * 2, dataType);
+      int job = StartDocPrinter(handle, 1, info);
+      if (job == 0) error = Marshal.GetLastWin32Error();
+      return job;
+    } finally {
+      Marshal.FreeHGlobal(docName);
+      Marshal.FreeHGlobal(dataType);
+      Marshal.FreeHGlobal(info);
+    }
+  }
+  static string sendOne(string exact, string port, byte[] data, out int startCode) {
     startCode = 0;
     IntPtr handle;
-    string rawOpen = tryOpen(exact, true, out handle);
-    if (rawOpen != null) {
-      string plainOpen = tryOpen(exact, false, out handle);
-      if (plainOpen != null) return "OPEN " + plainOpen + " name=" + exact;
+    string plainOpen = tryOpen(exact, false, out handle);
+    if (plainOpen != null) {
+      string rawOpen = tryOpen(exact, true, out handle);
+      if (rawOpen != null) return "OPEN " + plainOpen + " name=" + exact + " port=" + port;
     }
     try {
-      MentariDocInfo info = new MentariDocInfo();
-      info.pDocName = "Struk";
-      info.pOutputFile = null;
-      info.pDatatype = "RAW";
-      int job = StartDocPrinter(handle, 1, ref info);
+      int startError;
+      int job = startRawDoc(handle, out startError);
       if (job == 0) {
-        startCode = Marshal.GetLastWin32Error();
-        return "START " + win32(startCode) + " name=" + exact + " datatype=RAW";
+        startCode = startError;
+        return "START GetLastError " + win32(startCode) + " name=" + exact + " port=" + port + " datatype=RAW";
       }
       if (!StartPagePrinter(handle)) {
         int code = Marshal.GetLastWin32Error();
@@ -206,10 +238,10 @@ public class MentariRawSend {
     string last = "START 0 tidak ada printer";
     for (int index = 0; index < names.Count; index++) {
       int code;
-      string result = sendOne(names[index], data, out code);
+      string result = sendOne(names[index], ports[index], data, out code);
       if (result.StartsWith("OK")) return result;
       last = result;
-      if (!(code == 1905 || code == 1906)) break;
+      if (result.StartsWith("PAGE") || result.StartsWith("WRITE")) break;
     }
     for (int index = 0; index < ports.Count; index++) {
       string port = ports[index] ?? "";
