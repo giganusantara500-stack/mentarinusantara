@@ -152,25 +152,17 @@ function createWindow() {
     const frame = contents.mainFrame || contents;
     frame.executeJavaScript(`(() => {
       const run = function () {
-        const api = window.loketDesktop;
-        if (!api || typeof api.printSlip !== "function") return;
-        const pending = window.__mentariPrintJob;
-        if (pending && pending.html) {
-          const sent = api.printSlip(pending);
-          if (sent && typeof sent.finally === "function") sent.finally(() => window.dispatchEvent(new Event("afterprint")));
-          return;
-        }
-        if (typeof api.printPage === "function") {
-          const sent = api.printPage();
-          if (sent && typeof sent.finally === "function") sent.finally(() => window.dispatchEvent(new Event("afterprint")));
-        }
+        window.dispatchEvent(new CustomEvent("mentari-print-failed", {
+          detail: "window.print dimatikan di aplikasi desktop. Tes Print dotmatrix hanya mengirim data RAW ke spooler Windows.",
+        }));
+        window.dispatchEvent(new Event("afterprint"));
       };
       try {
         Object.defineProperty(window, "print", { configurable: true, writable: true, value: run });
       } catch (error) {
         window.print = run;
       }
-      window.__mentariPrintHook = "direct";
+      window.__mentariPrintHook = "raw-only";
     })()`).catch(() => undefined);
   };
   contentView.webContents.on("dom-ready", installPrintHook);
@@ -635,60 +627,24 @@ async function printSlipJob(event, raw) {
   if (!page || !event.sender || event.sender.id !== page.id) return { ok: false, reason: "Klik Tes Print tidak sampai ke aplikasi desktop." };
   const job = readPrintJob(raw);
   if (!job) return { ok: false, reason: "Data struk tidak lengkap, tidak dikirim ke spooler." };
-  const quarter = Math.abs(job.heightMm - 74) < 0.2 && Math.abs(job.widthMm - 210) < 0.2;
-  if (job.silent && quarter) {
+  if (job.silent || (job.text && Math.abs(job.heightMm - 74) < 0.2 && Math.abs(job.widthMm - 210) < 0.2)) {
     if (!job.text || !/[A-Za-z0-9]/.test(job.text)) return { ok: false, reason: "Data struk kosong, tidak dikirim ke printer." };
     return sendDraftJob(page, job);
   }
   return printPrepared(page, job);
 }
 
-async function printCurrentPage(event) {
+async function printRawJob(event, raw) {
   const page = pageContents();
-  if (!page || !event.sender || event.sender.id !== page.id) return { ok: false };
-  let job = null;
-  try {
-    const reader = page.mainFrame || page;
-    job = await reader.executeJavaScript(`(() => {
-      const keys = [];
-      for (let i = 0; i < localStorage.length; i += 1) {
-        const key = localStorage.key(i);
-        if (key && key.indexOf("mentari-printer-setting:") === 0) keys.push(key);
-      }
-      const preferred = keys.find((key) => key !== "mentari-printer-setting:loket") || keys[0];
-      let settings = null;
-      if (preferred) {
-        try { settings = JSON.parse(localStorage.getItem(preferred) || "null"); } catch (error) { settings = null; }
-      }
-      const root = document.getElementById("mentari-slip-root");
-      const style = document.getElementById("mentari-slip-style");
-      const markup = root ? root.innerHTML : "";
-      if (!markup) return null;
-      const format = settings && settings.format ? settings.format : "STRUK/4";
-      const kind = settings && settings.kind ? settings.kind : "dotmatrix";
-      let widthMm = 210;
-      let heightMm = 74;
-      if (format === "STRUK/3") heightMm = 99;
-      else if (format === "STRUK/3T-HALF") heightMm = 49.5;
-      else if (format === "STRUK/2" || format === "STRUK/2T") heightMm = 148.5;
-      else if (format === "TERMAL") { widthMm = 80; heightMm = 96; }
-      else if (format === "INKJET" || format === "INKJET-SUMMARY") heightMm = 297;
-      const css = style ? style.textContent : "";
-      const html = "<!doctype html><html><head><meta charset=\\"utf-8\\"><title> </title><style>" + css + "</style></head><body>" + markup + "</body></html>";
-      return {
-        html,
-        deviceName: settings && settings.printer ? settings.printer : "",
-        widthMm,
-        heightMm,
-        silent: kind !== "tinta" && kind !== "pdf",
-      };
-    })()`);
-  } catch {
-    job = null;
-  }
-  const ready = readPrintJob(job);
-  if (!ready) return { ok: false };
-  return printPrepared(page, ready);
+  if (!page || !event.sender || event.sender.id !== page.id) return { ok: false, reason: "Klik Tes Print tidak sampai ke pengirim RAW." };
+  const text = raw && typeof raw.text === "string" ? raw.text : "";
+  const widthMm = Number(raw && raw.widthMm);
+  const heightMm = Number(raw && raw.heightMm);
+  const deviceName = raw && typeof raw.deviceName === "string" ? raw.deviceName.trim().slice(0, 120) : "";
+  const lines = Math.max(8, Math.min(40, Number(raw && raw.lines) || 16));
+  if (!/[A-Za-z0-9]/.test(text)) return { ok: false, reason: "Data struk kosong, tidak dikirim ke printer." };
+  if (!(Math.abs(widthMm - 210) < 0.2 && Math.abs(heightMm - 74) < 0.2)) return { ok: false, reason: "Ukuran struk bukan 210mm x 74mm, tidak dikirim ke spooler RAW." };
+  return sendDraftJob(page, { text, lines, heightMm, deviceName });
 }
 
 let printQueue = Promise.resolve();
@@ -698,8 +654,9 @@ function queuePrint(task) {
   return run;
 }
 
+ipcMain.handle("loket-print-raw", (event, job) => queuePrint(() => printRawJob(event, job)));
 ipcMain.handle("loket-print-slip", (event, job) => queuePrint(() => printSlipJob(event, job)));
-ipcMain.handle("loket-print-page", (event) => queuePrint(() => printCurrentPage(event)));
+ipcMain.handle("loket-print-page", () => ({ ok: false, reason: "window.print dimatikan di aplikasi desktop. Struk dotmatrix hanya lewat pengirim RAW." }));
 
 function feedUrl() {
   const publish = DESKTOP_PACKAGE.build && DESKTOP_PACKAGE.build.publish;
@@ -1084,7 +1041,7 @@ ipcMain.handle("app-update", (event, interactive) => {
 
 async function refreshWebCache() {
   const marker = path.join(app.getPath("userData"), "web-cache-stamp.txt");
-  const stamp = `${APP_VERSION}:css-1`;
+  const stamp = `${APP_VERSION}:raw-only`;
   let previous = "";
   try {
     previous = fs.readFileSync(marker, "utf8");

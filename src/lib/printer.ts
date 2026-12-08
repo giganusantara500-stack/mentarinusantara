@@ -451,6 +451,10 @@ function receiptDocument(spec: SheetSpec, markup: string) {
 }
 
 function printInPage(spec: SheetSpec, markup: string) {
+  if (window.loketDesktop) {
+    notifyPrint("Aplikasi desktop tidak mencetak lewat window.print. Struk dotmatrix hanya lewat pengirim RAW.");
+    return false;
+  }
   document.getElementById(PRINT_STYLE_ID)?.remove();
   document.getElementById(PRINT_ROOT_ID)?.remove();
   const style = document.createElement("style");
@@ -486,6 +490,7 @@ function notifyPrint(detail: string | { message?: string; ok?: boolean }) {
 
 function explainPrintFailure(result: { reason?: string; printer?: string } | void) {
   const reason = result?.reason?.trim() || "job tidak terkirim";
+  if (/print job canceled/i.test(reason)) return "Cetak grafik Electron dibatalkan (failureReason: Print job canceled). Tes Print dotmatrix hanya boleh lewat pengirim RAW. Pasang installer terbaru, lalu buka lagi.";
   if (/printer|spooler|struk|pengirim|tidak ditemukan|kosong|failureReason|dibatalkan|Cetak gagal/i.test(reason)) return reason;
   if (/tidak ada printer/i.test(reason)) return "Tidak ada printer yang terpasang di Windows.";
   const printer = result?.printer?.trim();
@@ -514,44 +519,76 @@ function draftText(rendered: RenderedReceipts, spec: SheetSpec) {
 
 const DRAFT_STUB_HTML = "<!doctype html><html><head><meta charset=\"utf-8\"><title> </title></head><body><p>struk</p></body></html>";
 
+function reportRawResult(result: { ok?: boolean; reason?: string; printer?: string } | void) {
+  if (result?.ok) {
+    const printer = result.printer?.trim();
+    notifyPrint({ ok: true, message: result.reason?.trim() || (printer ? `Masuk spooler Windows: ${printer}.` : "Masuk spooler Windows.") });
+    return;
+  }
+  notifyPrint(explainPrintFailure(result));
+}
+
 function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, silent: boolean, plain = "", lazyMarkup?: () => string) {
-  const printSlip = window.loketDesktop?.printSlip;
-  if (!printSlip) {
-    notifyPrint(window.loketDesktop
-      ? "Aplikasi desktop belum memuat jalur cetak. Pasang ulang aplikasi, lalu buka lagi."
-      : "Tes Print hanya jalan di aplikasi desktop Mentari Nusantara.");
+  const desktop = window.loketDesktop;
+  if (!desktop) {
+    notifyPrint("Tes Print hanya jalan di aplikasi desktop Mentari Nusantara.");
     return false;
   }
+  const quarter = spec.paper === "210mm 74mm";
+  if (silent && quarter) {
+    const printRaw = desktop.printRaw;
+    if (!printRaw) {
+      notifyPrint("Pengirim RAW belum dimuat. Tutup aplikasi, pasang installer terbaru, lalu buka lagi. Tes Print tidak memanggil window.print.");
+      return true;
+    }
+    if (!plain.trim()) {
+      notifyPrint("Data struk kosong, tidak dikirim ke printer.");
+      return true;
+    }
+    void printRaw({
+      text: plain,
+      lines: spec.lines,
+      deviceName: printerName,
+      widthMm: spec.formW,
+      heightMm: spec.bandMm,
+    }).then((result) => reportRawResult(result)).catch((error: unknown) => {
+      notifyPrint(`Printer tidak menerima struk (${error instanceof Error ? error.message : "gagal kirim"}).`);
+    });
+    return true;
+  }
+  const printSlip = desktop.printSlip;
+  if (!printSlip) {
+    notifyPrint("Aplikasi desktop belum memuat jalur cetak. Pasang ulang aplikasi, lalu buka lagi.");
+    return true;
+  }
+  if (silent) {
+    if (!plain.trim()) {
+      notifyPrint("Data struk kosong, tidak dikirim ke printer.");
+      return true;
+    }
+    void printSlip({
+      html: DRAFT_STUB_HTML,
+      text: plain,
+      lines: spec.lines,
+      deviceName: printerName,
+      widthMm: spec.formW,
+      heightMm: spec.bandMm,
+      silent: true,
+    }).then((result) => reportRawResult(result)).catch((error: unknown) => {
+      notifyPrint(`Printer tidak menerima struk (${error instanceof Error ? error.message : "gagal kirim"}).`);
+    });
+    return true;
+  }
   const job = {
-    html: plain ? DRAFT_STUB_HTML : receiptDocument(spec, markup),
-    text: plain,
+    html: receiptDocument(spec, lazyMarkup ? lazyMarkup() : markup),
+    text: "",
     lines: spec.lines,
     deviceName: printerName,
     widthMm: spec.formW,
     heightMm: spec.bandMm,
-    silent,
+    silent: false,
   };
-  void printSlip(job).then(async (result) => {
-    if (result?.ok) {
-      const printer = result.printer?.trim();
-      notifyPrint({ ok: true, message: result.reason?.trim() || (printer ? `Masuk spooler Windows: ${printer}.` : "Masuk spooler Windows.") });
-      return;
-    }
-    if (plain) {
-      notifyPrint(explainPrintFailure(result));
-      return;
-    }
-    const full = { ...job, html: receiptDocument(spec, lazyMarkup ? lazyMarkup() : markup), text: "" };
-    if (silent) {
-      const dialog = await printSlip({ ...full, silent: false });
-      if (dialog?.ok) {
-        const printer = dialog.printer?.trim();
-        notifyPrint({ ok: true, message: printer ? `Struk terkirim ke ${printer}.` : "Struk terkirim ke printer." });
-        return;
-      }
-    }
-    notifyPrint(explainPrintFailure(result));
-  }).catch((error: unknown) => {
+  void printSlip(job).then((result) => reportRawResult(result)).catch((error: unknown) => {
     notifyPrint(`Printer tidak menerima struk (${error instanceof Error ? error.message : "gagal kirim"}).`);
   });
   return true;
@@ -564,9 +601,8 @@ export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], l
   if (rendered.pages.length === 0) return false;
   const spec = sheetSpec(stored.format);
   const silent = printsDirect(stored);
-  const desktopDraft = Boolean(window.loketDesktop?.printSlip) && silent && spec.paper === "210mm 74mm";
-  const plain = desktopDraft ? draftText(rendered, spec) : "";
-  const markup = desktopDraft ? "" : slipMarkup(rendered);
+  const plain = silent ? draftText(rendered, spec) : "";
+  const markup = silent ? "" : slipMarkup(rendered);
   if (printOnDesktop(spec, markup, stored.printer, silent, plain, plain ? () => slipMarkup(rendered) : undefined)) return true;
   if (window.loketDesktop) return true;
   return printInPage(spec, markup);

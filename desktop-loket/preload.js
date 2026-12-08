@@ -22,11 +22,11 @@ contextBridge.exposeInMainWorld("loketDesktop", {
   notifyChromeHidden() {
     ipcRenderer.send("window-chrome-hidden");
   },
+  printRaw(job) {
+    return ipcRenderer.invoke("loket-print-raw", job);
+  },
   printSlip(job) {
     return ipcRenderer.invoke("loket-print-slip", job);
-  },
-  printPage() {
-    return ipcRenderer.invoke("loket-print-page");
   },
   version() {
     return ipcRenderer.invoke("app-version");
