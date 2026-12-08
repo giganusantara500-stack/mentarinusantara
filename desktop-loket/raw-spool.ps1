@@ -5,45 +5,221 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 $OutputEncoding = $utf8
 Add-Type -TypeDefinition @"
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct MentariDocInfo {
+  [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
+  [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
+  [MarshalAs(UnmanagedType.LPWStr)] public string pDatatype;
+}
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct MentariPrinterDefaults {
+  [MarshalAs(UnmanagedType.LPWStr)] public string pDatatype;
+  public IntPtr pDevMode;
+  public int DesiredAccess;
+}
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct MentariPrinterInfo5 {
+  [MarshalAs(UnmanagedType.LPWStr)] public string pPrinterName;
+  [MarshalAs(UnmanagedType.LPWStr)] public string pPortName;
+  public uint Attributes;
+  public uint DeviceNotSelectedTimeout;
+  public uint TransmissionRetryTimeout;
+}
 public class MentariRawSend {
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  public class DOCINFOW {
-    [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
-    [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
-    [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;
+  const int EnumLocal = 2;
+  const int EnumConnections = 4;
+  [DllImport("winspool.drv", EntryPoint = "OpenPrinterW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+  static extern bool OpenPrinter(string name, out IntPtr handle, IntPtr defaults);
+  [DllImport("winspool.drv", SetLastError = true)]
+  static extern bool ClosePrinter(IntPtr handle);
+  [DllImport("winspool.drv", EntryPoint = "StartDocPrinterW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+  static extern int StartDocPrinter(IntPtr handle, int level, ref MentariDocInfo info);
+  [DllImport("winspool.drv", SetLastError = true)]
+  static extern bool EndDocPrinter(IntPtr handle);
+  [DllImport("winspool.drv", SetLastError = true)]
+  static extern bool StartPagePrinter(IntPtr handle);
+  [DllImport("winspool.drv", SetLastError = true)]
+  static extern bool EndPagePrinter(IntPtr handle);
+  [DllImport("winspool.drv", SetLastError = true)]
+  static extern bool WritePrinter(IntPtr handle, byte[] data, int count, out int written);
+  [DllImport("winspool.drv", EntryPoint = "EnumPrintersW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+  static extern bool EnumPrinters(int flags, string name, int level, IntPtr buffer, int size, out int needed, out int returned);
+  [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+  static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool WriteFile(IntPtr handle, byte[] data, int count, out int written, IntPtr overlapped);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern uint FormatMessage(uint flags, IntPtr source, uint code, uint language, StringBuilder buffer, uint size, IntPtr arguments);
+  static string systemMessage(int code) {
+    StringBuilder buffer = new StringBuilder(320);
+    uint count = FormatMessage(0x1200, IntPtr.Zero, (uint)code, 0, buffer, (uint)buffer.Capacity, IntPtr.Zero);
+    if (count == 0) return "";
+    return buffer.ToString().Replace("\r", " ").Replace("\n", " ").Trim();
   }
-  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
-  static extern bool OpenPrinter(string n, out IntPtr h, IntPtr d);
-  [DllImport("winspool.drv", SetLastError = true)]
-  static extern bool ClosePrinter(IntPtr h);
-  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
-  static extern int StartDocPrinter(IntPtr h, int lvl, DOCINFOW i);
-  [DllImport("winspool.drv", SetLastError = true)]
-  static extern bool EndDocPrinter(IntPtr h);
-  [DllImport("winspool.drv", SetLastError = true)]
-  static extern bool StartPagePrinter(IntPtr h);
-  [DllImport("winspool.drv", SetLastError = true)]
-  static extern bool EndPagePrinter(IntPtr h);
-  [DllImport("winspool.drv", SetLastError = true)]
-  static extern bool WritePrinter(IntPtr h, byte[] b, int c, out int w);
-  public static string Deliver(string printer, byte[] data) {
-    IntPtr handle;
-    if (!OpenPrinter(printer, out handle, IntPtr.Zero)) return "OPEN " + Marshal.GetLastWin32Error();
+  static string win32(int code) {
+    string text = systemMessage(code);
+    return text.Length == 0 ? code.ToString() : code + " " + text;
+  }
+  static string keyOf(string value) {
+    if (string.IsNullOrEmpty(value)) return "";
+    StringBuilder buffer = new StringBuilder(value.Length);
+    foreach (char item in value) {
+      if (char.IsLetterOrDigit(item)) buffer.Append(char.ToLowerInvariant(item));
+    }
+    return buffer.ToString();
+  }
+  static bool livePort(string port) {
+    if (string.IsNullOrEmpty(port)) return false;
+    string name = port.Trim().ToUpperInvariant();
+    return name.StartsWith("USB") || name.StartsWith("DOT") || name.StartsWith("ESD") || name.StartsWith("LPT");
+  }
+  static void collect(string wanted, List<string> names, List<string> ports) {
+    int needed;
+    int returned;
+    EnumPrinters(EnumLocal | EnumConnections, null, 5, IntPtr.Zero, 0, out needed, out returned);
+    if (needed <= 0) return;
+    IntPtr buffer = Marshal.AllocHGlobal(needed);
     try {
-      DOCINFOW info = new DOCINFOW();
+      if (!EnumPrinters(EnumLocal | EnumConnections, null, 5, buffer, needed, out needed, out returned)) return;
+      int stride = Marshal.SizeOf(typeof(MentariPrinterInfo5));
+      string wantKey = keyOf(wanted);
+      var extraNames = new List<string>();
+      var extraPorts = new List<string>();
+      for (int index = 0; index < returned; index++) {
+        IntPtr item = new IntPtr(buffer.ToInt64() + (long)index * stride);
+        MentariPrinterInfo5 info = (MentariPrinterInfo5)Marshal.PtrToStructure(item, typeof(MentariPrinterInfo5));
+        string printer = info.pPrinterName ?? "";
+        string port = info.pPortName ?? "";
+        if (printer.Length == 0) continue;
+        if (string.Equals(printer, wanted, StringComparison.OrdinalIgnoreCase)) {
+          names.Insert(0, printer);
+          ports.Insert(0, port);
+          continue;
+        }
+        string itemKey = keyOf(printer);
+        if (wantKey.Length > 0 && itemKey.Length > 0 && (itemKey == wantKey || itemKey.Contains(wantKey) || wantKey.Contains(itemKey))) {
+          extraNames.Add(printer);
+          extraPorts.Add(port);
+        }
+      }
+      for (int pass = 0; pass < 2; pass++) {
+        for (int index = 0; index < extraNames.Count; index++) {
+          bool usb = livePort(extraPorts[index]) && !extraPorts[index].Trim().StartsWith("LPT", StringComparison.OrdinalIgnoreCase);
+          if (pass == 0 && !usb) continue;
+          if (pass == 1 && usb) continue;
+          names.Add(extraNames[index]);
+          ports.Add(extraPorts[index]);
+        }
+      }
+    } finally {
+      Marshal.FreeHGlobal(buffer);
+    }
+  }
+  static string tryOpen(string printer, bool rawDatatype, out IntPtr handle) {
+    handle = IntPtr.Zero;
+    if (!rawDatatype) {
+      if (OpenPrinter(printer, out handle, IntPtr.Zero)) return null;
+      int code = Marshal.GetLastWin32Error();
+      handle = IntPtr.Zero;
+      return win32(code);
+    }
+    MentariPrinterDefaults defaults = new MentariPrinterDefaults();
+    defaults.pDatatype = "RAW";
+    defaults.pDevMode = IntPtr.Zero;
+    defaults.DesiredAccess = 0x8;
+    int size = Marshal.SizeOf(typeof(MentariPrinterDefaults));
+    IntPtr pointer = Marshal.AllocHGlobal(size);
+    try {
+      Marshal.StructureToPtr(defaults, pointer, false);
+      bool opened = OpenPrinter(printer, out handle, pointer);
+      int code = Marshal.GetLastWin32Error();
+      if (opened) return null;
+      handle = IntPtr.Zero;
+      return win32(code);
+    } finally {
+      Marshal.DestroyStructure(pointer, typeof(MentariPrinterDefaults));
+      Marshal.FreeHGlobal(pointer);
+    }
+  }
+  static string writePort(string port, byte[] data) {
+    if (string.IsNullOrEmpty(port)) return "PORT 0 nama port kosong";
+    string trimmed = port.Trim().TrimEnd(':');
+    string path = trimmed.StartsWith("\\\\") ? trimmed : "\\\\.\\" + trimmed;
+    IntPtr handle = CreateFile(path, 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+    if (handle == new IntPtr(-1)) return "PORT " + win32(Marshal.GetLastWin32Error()) + " path=" + path;
+    try {
+      int written;
+      bool ok = WriteFile(handle, data, data.Length, out written, IntPtr.Zero);
+      if (!ok || written != data.Length) return "PORT " + win32(Marshal.GetLastWin32Error()) + " " + written + "/" + data.Length;
+      return "OK PORT " + written;
+    } finally {
+      CloseHandle(handle);
+    }
+  }
+  static string sendOne(string exact, byte[] data, out int startCode) {
+    startCode = 0;
+    IntPtr handle;
+    string rawOpen = tryOpen(exact, true, out handle);
+    if (rawOpen != null) {
+      string plainOpen = tryOpen(exact, false, out handle);
+      if (plainOpen != null) return "OPEN " + plainOpen + " name=" + exact;
+    }
+    try {
+      MentariDocInfo info = new MentariDocInfo();
       info.pDocName = "Struk";
-      info.pDataType = "RAW";
-      int job = StartDocPrinter(handle, 1, info);
-      if (job == 0) return "START " + Marshal.GetLastWin32Error();
-      if (!StartPagePrinter(handle)) { EndDocPrinter(handle); return "PAGE " + Marshal.GetLastWin32Error(); }
+      info.pOutputFile = null;
+      info.pDatatype = "RAW";
+      int job = StartDocPrinter(handle, 1, ref info);
+      if (job == 0) {
+        startCode = Marshal.GetLastWin32Error();
+        return "START " + win32(startCode) + " name=" + exact + " datatype=RAW";
+      }
+      if (!StartPagePrinter(handle)) {
+        int code = Marshal.GetLastWin32Error();
+        EndDocPrinter(handle);
+        return "PAGE " + win32(code) + " name=" + exact;
+      }
       int written;
       bool ok = WritePrinter(handle, data, data.Length, out written);
+      int writeCode = ok ? 0 : Marshal.GetLastWin32Error();
       EndPagePrinter(handle);
       EndDocPrinter(handle);
-      if (!ok || written != data.Length) return "WRITE " + written + "/" + data.Length + " " + Marshal.GetLastWin32Error();
-      return "OK " + job + " " + written;
-    } finally { ClosePrinter(handle); }
+      if (!ok || written != data.Length) return "WRITE " + written + "/" + data.Length + " " + win32(writeCode) + " name=" + exact;
+      return "OK " + job + " " + written + " | " + exact;
+    } finally {
+      if (handle != IntPtr.Zero) ClosePrinter(handle);
+    }
+  }
+  public static string Deliver(string printer, byte[] data) {
+    var names = new List<string>();
+    var ports = new List<string>();
+    collect(printer, names, ports);
+    if (names.Count == 0) {
+      names.Add(printer ?? "");
+      ports.Add("");
+    }
+    string last = "START 0 tidak ada printer";
+    for (int index = 0; index < names.Count; index++) {
+      int code;
+      string result = sendOne(names[index], data, out code);
+      if (result.StartsWith("OK")) return result;
+      last = result;
+      if (!(code == 1905 || code == 1906)) break;
+    }
+    for (int index = 0; index < ports.Count; index++) {
+      string port = ports[index] ?? "";
+      if (!port.Trim().StartsWith("USB", StringComparison.OrdinalIgnoreCase)) continue;
+      string portResult = writePort(port, data);
+      if (portResult.StartsWith("OK")) return portResult;
+      last = last + " | " + portResult;
+      break;
+    }
+    return last;
   }
 }
 "@

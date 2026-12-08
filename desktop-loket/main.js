@@ -292,8 +292,9 @@ let spooler = null;
 
 function explainSpool(line, printerName) {
   const text = String(line || "").trim();
-  if (text.startsWith("OPEN")) return `Gagal ke spooler (${text}). Printer "${printerName}" tidak ditemukan di Windows.`;
-  if (text.startsWith("START") || text.startsWith("PAGE") || text.startsWith("WRITE")) return `Gagal ke spooler (${text}). ${printerName} menolak data cetak.`;
+  if (text.startsWith("OPEN")) return `Gagal ke spooler (${text}). OpenPrinter tidak menemukan "${printerName}" dengan nama persis di Windows.`;
+  if (text.startsWith("START")) return `Gagal ke spooler (${text}). StartDocPrinter menolak dokumen RAW untuk "${printerName}".`;
+  if (text.startsWith("PAGE") || text.startsWith("WRITE") || text.startsWith("PORT")) return `Gagal ke spooler (${text}). ${printerName} menolak data cetak.`;
   if (text === "TIMEOUT") return "Gagal ke spooler (TIMEOUT). Spooler tidak menjawab.";
   if (text === "EXIT") return "Gagal ke spooler (EXIT). Pengirim cetak berhenti sebelum data masuk.";
   if (text.startsWith("ERR")) return `Gagal ke spooler (${text}).`;
@@ -406,9 +407,17 @@ async function sendRawDraft(printerName, buffer) {
   try {
     const line = await ensureSpooler().send(file, printerName);
     if (String(line || "").startsWith("OK")) {
-      const parts = String(line).trim().split(/\s+/);
-      const jobId = parts[1] || "-";
-      return { ok: true, reason: `Masuk spooler Windows: ${printerName}. Antrian job ${jobId}, ${buffer.length} byte.` };
+      const text = String(line).trim();
+      if (text.startsWith("OK PORT")) {
+        const bytes = text.split(/\s+/)[2] || String(buffer.length);
+        return { ok: true, reason: `Masuk port Windows: ${printerName}. ${bytes} byte.` };
+      }
+      const split = text.slice(2).split("|");
+      const head = (split[0] || "").trim().split(/\s+/);
+      const actual = (split[1] || printerName).trim() || printerName;
+      const jobId = head[0] || "-";
+      const bytes = head[1] || String(buffer.length);
+      return { ok: true, reason: `Masuk spooler Windows: ${actual}. Antrian job ${jobId}, ${bytes} byte.` };
     }
     return { ok: false, reason: explainSpool(line, printerName) };
   } catch (error) {
