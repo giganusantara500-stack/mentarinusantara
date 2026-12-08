@@ -414,7 +414,7 @@ function slipCss(spec: SheetSpec) {
   const quarter = spec.paper === "210mm 74mm";
   const font = quarter ? 10 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
   const charMm = (font * 0.6 * 25.4) / 72;
-  const lineMm = quarter ? 4.5 : spec.bandMm / spec.lines;
+  const lineMm = quarter ? 4.233 : spec.bandMm / spec.lines;
   const line = `${lineMm.toFixed(3)}mm`;
   const slack = quarter ? 0.12 : 0.3;
   const segiW = `${((spec.segi || SEGI_W) * charMm + slack).toFixed(2)}mm`;
@@ -492,7 +492,25 @@ function explainPrintFailure(result: { reason?: string; printer?: string } | voi
     : `Printer tidak menerima struk (${reason}).`;
 }
 
-function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, silent: boolean) {
+function draftText(rendered: RenderedReceipts, spec: SheetSpec) {
+  const gap = rendered.pair ? 2 : 0;
+  return rendered.pages.map((page) => {
+    const slip = page[0];
+    if (!slip) return "";
+    if (!rendered.pair) return (slip.customer || "").split("\n").slice(0, spec.lines).join("\n");
+    const left = (slip.loket || "").split("\n");
+    const right = (slip.customer || "").split("\n");
+    const rows = [];
+    for (let index = 0; index < spec.lines; index += 1) {
+      const segi = (left[index] || "").padEnd(spec.segi).slice(0, spec.segi);
+      const struk = (right[index] || "").padEnd(spec.width).slice(0, spec.width);
+      rows.push(`${segi}${" ".repeat(gap)}${struk}`);
+    }
+    return rows.join("\n");
+  }).filter(Boolean).join("\f");
+}
+
+function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, silent: boolean, plain = "") {
   const printSlip = window.loketDesktop?.printSlip;
   if (!printSlip) {
     if (window.loketDesktop && window.loketDesktop.directPrint !== true) notifyPrint("Aplikasi desktop belum memuat jalur cetak langsung. Pasang ulang installer loket, lalu buka lagi.");
@@ -500,6 +518,8 @@ function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, si
   }
   const job = {
     html: receiptDocument(spec, markup),
+    text: plain,
+    lines: spec.lines,
     deviceName: printerName,
     widthMm: spec.formW,
     heightMm: spec.bandMm,
@@ -532,7 +552,8 @@ export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], l
   const spec = sheetSpec(stored.format);
   const markup = slipMarkup(rendered);
   const silent = printsDirect(stored);
-  if (printOnDesktop(spec, markup, stored.printer, silent)) return true;
+  const plain = silent && spec.paper === "210mm 74mm" ? draftText(rendered, spec) : "";
+  if (printOnDesktop(spec, markup, stored.printer, silent, plain)) return true;
   if (window.loketDesktop) return true;
   return printInPage(spec, markup);
 }

@@ -230,13 +230,108 @@ function normalizePrinter(value) {
 function readPrintJob(job) {
   if (!job || typeof job.html !== "string") return null;
   const html = job.html;
-  if (html.length < 40 || html.length > 2_000_000) return null;
+  if (html.length < 40 || html.length > 4_000_000) return null;
   const widthMm = Number(job.widthMm);
   const heightMm = Number(job.heightMm);
   if (!Number.isFinite(widthMm) || !Number.isFinite(heightMm)) return null;
   if (widthMm < 40 || widthMm > 300 || heightMm < 20 || heightMm > 400) return null;
   const deviceName = typeof job.deviceName === "string" ? job.deviceName.trim().slice(0, 120) : "";
-  return { html, widthMm, heightMm, deviceName, silent: job.silent !== false };
+  const text = typeof job.text === "string" ? job.text.slice(0, 1_500_000) : "";
+  const lines = Math.max(8, Math.min(40, Number(job.lines) || 16));
+  return { html, text, lines, widthMm, heightMm, deviceName, silent: job.silent !== false };
+}
+
+function asciiLine(value) {
+  return String(value || "").replace(/[^\x20-\x7E]/g, " ");
+}
+
+function draftBuffer(text, lineCount, heightMm) {
+  const slips = String(text || "").split("\f").map((item) => item.replace(/^\n+|\n+$/g, "")).filter((item) => item.length > 0);
+  const spacing = 36;
+  const blockMm = (lineCount * spacing) / 216 * 25.4;
+  let pad = Math.round(((heightMm - blockMm) / 25.4) * 216);
+  if (pad < 0) pad = 0;
+  if (pad > 255) pad = 255;
+  const chunks = [Buffer.from([0x1b, 0x40, 0x1b, 0x78, 0x00, 0x1b, 0x4d, 0x1b, 0x33, spacing])];
+  for (const slip of slips) {
+    const rows = slip.split("\n");
+    for (let index = 0; index < lineCount; index += 1) {
+      chunks.push(Buffer.from(`${asciiLine(rows[index] || "")}\r\n`, "ascii"));
+    }
+    if (pad) chunks.push(Buffer.from([0x1b, 0x4a, pad]));
+  }
+  return Buffer.concat(chunks);
+}
+
+function sendRawDraft(printerName, buffer) {
+  const stamp = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  const file = path.join(app.getPath("temp"), `mentari-draft-${stamp}.bin`);
+  const scriptFile = path.join(app.getPath("temp"), `mentari-draft-${stamp}.ps1`);
+  const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class MentariRawPrint {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public class DOCINFOW {
+    [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
+    [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
+    [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;
+  }
+  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern bool OpenPrinter(string n, out IntPtr h, IntPtr d);
+  [DllImport("winspool.drv", SetLastError = true)]
+  public static extern bool ClosePrinter(IntPtr h);
+  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern int StartDocPrinter(IntPtr h, int lvl, DOCINFOW i);
+  [DllImport("winspool.drv", SetLastError = true)]
+  public static extern bool EndDocPrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)]
+  public static extern bool StartPagePrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)]
+  public static extern bool EndPagePrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)]
+  public static extern bool WritePrinter(IntPtr h, byte[] b, int c, out int w);
+  public static bool Send(string printer, byte[] data) {
+    IntPtr handle;
+    if (!OpenPrinter(printer, out handle, IntPtr.Zero)) return false;
+    try {
+      DOCINFOW info = new DOCINFOW();
+      info.pDocName = "Struk";
+      info.pDataType = "RAW";
+      if (StartDocPrinter(handle, 1, info) == 0) return false;
+      if (!StartPagePrinter(handle)) { EndDocPrinter(handle); return false; }
+      int written;
+      bool ok = WritePrinter(handle, data, data.Length, out written);
+      EndPagePrinter(handle);
+      EndDocPrinter(handle);
+      return ok && written == data.Length;
+    } finally { ClosePrinter(handle); }
+  }
+}
+'@
+$bytes = [System.IO.File]::ReadAllBytes($args[0])
+if (-not [MentariRawPrint]::Send($args[1], $bytes)) { exit 1 }
+`;
+  return fs.promises.writeFile(file, buffer).then(() => fs.promises.writeFile(scriptFile, script, "utf8")).then(() => new Promise((resolve) => {
+    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptFile, file, printerName], { windowsHide: true });
+    const timer = setTimeout(() => {
+      child.kill();
+      resolve(false);
+    }, 20000);
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      resolve(code === 0);
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+  })).finally(() => {
+    fs.promises.rm(file, { force: true }).catch(() => undefined);
+    fs.promises.rm(scriptFile, { force: true }).catch(() => undefined);
+  });
 }
 
 function matchPrinter(printers, wanted) {
@@ -402,6 +497,16 @@ async function printSlipJob(event, raw) {
   if (!page || !event.sender || event.sender.id !== page.id) return { ok: false };
   const job = readPrintJob(raw);
   if (!job) return { ok: false };
+  if (job.silent && job.text && job.heightMm === 74 && job.widthMm === 210) {
+    const printers = await printerList(page);
+    const device = matchPrinter(printers, job.deviceName);
+    const deviceName = device && device.name ? device.name : "";
+    if (deviceName) {
+      const sent = await sendRawDraft(deviceName, draftBuffer(job.text, job.lines, job.heightMm));
+      if (sent) return { ok: true, printer: deviceName };
+      logPrint("draft langsung gagal, lanjut gambar", deviceName);
+    }
+  }
   return printPrepared(page, job);
 }
 
