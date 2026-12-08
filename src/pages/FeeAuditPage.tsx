@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/Button";
 import { Field, Input, Select } from "@/components/ui/Form";
 import { Badge } from "@/components/ui/Badge";
 import { formatRupiah, formatWaktu } from "@/lib/format";
+import { downloadFeeSheet } from "@/lib/feeSheet";
 
 interface FeeRow {
   id: string;
@@ -73,6 +74,8 @@ export function FeeAuditPage() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [akun, setAkun] = useState("");
 
   const load = async (announce = true) => {
     if (!isSuperAdmin) return;
@@ -118,7 +121,25 @@ export function FeeAuditPage() {
     }
   };
 
+  const exportExcel = async () => {
+    setExporting(true);
+    setError("");
+    const [year, monthPart] = month.split("-").map(Number);
+    const last = new Date(Date.UTC(year, monthPart, 0)).getUTCDate();
+    try {
+      await downloadFeeSheet(`${month}-01`, `${month}-${String(last).padStart(2, "0")}`, akun);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Excel belum terunduh.");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   if (!isSuperAdmin) return null;
+  const needle = akun.trim().toLowerCase();
+  const shown = needle
+    ? rows.filter((row) => `${row.loketName} ${row.loketCode} ${row.product}`.toLowerCase().includes(needle))
+    : rows;
 
   const cards = [
     ["Transaksi sukses", String(totals.count)],
@@ -159,22 +180,20 @@ export function FeeAuditPage() {
               <option value="semua">Semua</option>
             </Select>
           </Field>
-          <Field label="Loket">
-            <Select value={loket} onChange={(event) => setLoket(event.target.value)}>
-              <option value="semua">Semua loket</option>
-              {lokets.map((item) => <option key={item.id} value={item.id}>{item.code ? `${item.code} - ${item.name}` : item.name}</option>)}
-            </Select>
+          <Field label="Akun">
+            <Input value={akun} placeholder="Mitra, Sub Mitra, atau Loket" onChange={(event) => setAkun(event.target.value)} />
           </Field>
           <div className="flex items-end gap-2">
-            <Button variant="outline" onClick={() => void load()} disabled={loading || syncing}>{loading ? "Memuat..." : "Tampilkan"}</Button>
-            <Button onClick={() => void sync()} disabled={loading || syncing}>{syncing ? "Menyinkronkan..." : "Sinkronkan"}</Button>
+            <Button variant="outline" onClick={() => void load()} disabled={loading || syncing || exporting}>{loading ? "Memuat..." : "Tampilkan"}</Button>
+            <Button variant="outline" onClick={() => void exportExcel()} disabled={loading || syncing || exporting}>{exporting ? "Menyiapkan..." : "Export Excel"}</Button>
+            <Button onClick={() => void sync()} disabled={loading || syncing || exporting}>{syncing ? "Menyinkronkan..." : "Sinkronkan"}</Button>
           </div>
         </div>
         <p className="mt-3 text-xs text-slate-500">Nominal adalah nilai tagihan atau token. Modal adalah biaya pokok. Fee H2H adalah bagian penyedia. Fee Mentari adalah margin internal dan tidak mengurangi saldo DigiFlazz. Harga jual dipotong dari saldo loket hanya saat status Sukses. Ringkasan menjumlahkan transaksi Sukses pada bulan yang dipilih.</p>
         {error && <p className="mt-2 text-sm font-medium text-rose-600">{error}</p>}
       </Card>
       <Card>
-        <CardHeader title="Rincian transaksi" subtitle={loading ? "Memuat..." : `${rows.length} baris`} />
+        <CardHeader title="Rincian transaksi" subtitle={loading ? "Memuat..." : `${shown.length} baris dari ${rows.length} yang dimuat. Excel memuat rekap lengkap periode ini.`} />
         <div className="w-full max-w-full overflow-x-auto">
           <table className="w-full min-w-[1080px] text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
@@ -185,8 +204,8 @@ export function FeeAuditPage() {
               </tr>
             </thead>
             <tbody>
-              {rows.length === 0 && <tr><td colSpan={10} className="px-4 py-8 text-center text-slate-500">Tidak ada transaksi pada filter ini.</td></tr>}
-              {rows.map((row) => (
+              {shown.length === 0 && <tr><td colSpan={10} className="px-4 py-8 text-center text-slate-500">Tidak ada transaksi pada filter ini.</td></tr>}
+              {shown.map((row) => (
                 <tr key={row.id} className="border-t border-slate-100">
                   <td className="px-2.5 py-2 whitespace-nowrap">{formatWaktu(row.at)}</td>
                   <td className="px-2.5 py-2"><div className="font-semibold text-slate-900">{row.loketName}</div>{row.loketCode && <div className="text-xs text-slate-500">{row.loketCode}</div>}</td>

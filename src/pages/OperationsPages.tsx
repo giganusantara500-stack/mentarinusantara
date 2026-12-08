@@ -3,7 +3,7 @@ import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { useProfiles, useTransactions, roleToUi } from "@/lib/hooks";
 import { TransactionRecap } from "@/pages/ReportingPages";
-import { useReportLines, withDirectory } from "@/lib/reporting";
+import { todayLocal, useReportLines, withDirectory } from "@/lib/reporting";
 import { PageContainer } from "@/components/PageContainer";
 import { PageHeader } from "@/components/ui/Common";
 import { Card, CardHeader } from "@/components/ui/Card";
@@ -680,7 +680,10 @@ export function RecapPage() {
 
 export function QrisReportPage() {
   const { profiles } = useProfiles();
-  const { lines, loading } = useReportLines();
+  const today = todayLocal();
+  const [year, month, day] = today.split("-").map(Number);
+  const start = new Date(Date.UTC(year, month - 1, day - 92)).toISOString().slice(0, 10);
+  const { lines, loading } = useReportLines({ from: start, to: today, product: "qris", status: "semua" });
   const drill = useDrill(profiles);
   const [nodeSearch, setNodeSearch] = useState("");
   const rows = useMemo(() => {

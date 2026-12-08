@@ -490,13 +490,15 @@ interface SaleWire {
   superAdminId?: string | null;
 }
 
-function saleStatus(sale: SaleWire): TransactionRow["status"] {
-  if (sale.channel === "simulation" || sale.status === "simulated") return "simulated";
+function saleStatus(sale: SaleWire): TransactionRow["status"] | null {
+  if (sale.channel === "simulation" || sale.status === "simulated") return null;
   if (sale.status === "pending" || sale.status === "failed" || sale.status === "refunded" || sale.status === "success") return sale.status;
-  return "success";
+  return null;
 }
 
-function mapSale(sale: SaleWire): TransactionRow {
+function mapSale(sale: SaleWire): TransactionRow | null {
+  const status = saleStatus(sale);
+  if (!status) return null;
   return {
     id: sale.id,
     invoice_code: sale.loketCode || sale.id.slice(0, 8),
@@ -506,10 +508,10 @@ function mapSale(sale: SaleWire): TransactionRow {
     category_slug_snapshot: (sale.category || "kolektif").toLowerCase(),
     customer_number: sale.customerNumber,
     amount: Number(sale.amount),
-    cost_price: Number(sale.providerCost ?? sale.amount),
+    cost_price: Number(sale.providerCost ?? 0),
     sell_price: Number(sale.sellPrice ?? sale.amount),
     profit: Number(sale.profit ?? 0),
-    status: saleStatus(sale),
+    status,
     provider_reference: sale.loketName ?? null,
     note: sale.customerName ?? null,
     created_at: sale.createdAt,
@@ -545,9 +547,9 @@ export function useNetworkLoketSales() {
       if (stop || body?.salesUnavailable || !Array.isArray(body?.sales)) return;
       const role = canonicalRole(profile.role);
       const merged = new Map<string, TransactionRow>();
-      for (const sale of [...(body.simulations ?? []), ...(body.sales ?? [])] as SaleWire[]) {
+      for (const sale of (body.sales ?? []) as SaleWire[]) {
         const row = mapSale(sale);
-        if (saleInRole(role, profile.id, row)) merged.set(row.id, row);
+        if (row && saleInRole(role, profile.id, row)) merged.set(row.id, row);
       }
       setRows([...merged.values()]);
     };

@@ -92,18 +92,36 @@ async function readRows(env: LedgerEnv, params: URLSearchParams) {
   return { ok: true as const, rows: body as StoredRow[] };
 }
 
-async function loketDirectory(env: LedgerEnv) {
-  const response = await fetch(`${env.supabaseUrl}/rest/v1/profiles?select=id,full_name,username,loket_code&role=eq.loket&limit=1000`, {
-    headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
-    signal: AbortSignal.timeout(12_000),
-  });
-  const body = await response.json().catch(() => null);
-  if (!response.ok || !Array.isArray(body)) return [] as { id: string; name: string; code: string }[];
-  return body.map((row: { id?: string; full_name?: string | null; username?: string | null; loket_code?: string | null }) => ({
-    id: String(row.id || ""),
-    name: String(row.full_name || row.username || "Loket"),
-    code: String(row.loket_code || ""),
-  })).filter((row) => row.id);
+async function profilesByIds(env: LedgerEnv, ids: string[]) {
+  const unique = [...new Set(ids.filter((id) => /^[0-9a-f-]{36}$/i.test(id)))];
+  const names = new Map<string, { id: string; name: string; code: string }>();
+  for (let index = 0; index < unique.length; index += 80) {
+    const chunk = unique.slice(index, index + 80).join(",");
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/profiles?select=id,full_name,username,loket_code&id=in.(${chunk})`, {
+      headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
+      signal: AbortSignal.timeout(12_000),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !Array.isArray(body)) continue;
+    for (const row of body as { id?: string; full_name?: string | null; username?: string | null; loket_code?: string | null }[]) {
+      const id = String(row.id || "");
+      if (!id) continue;
+      names.set(id, { id, name: String(row.full_name || row.username || ""), code: String(row.loket_code || "") });
+    }
+  }
+  return names;
+}
+
+function calendarWindow(from: string, to: string, maxDays: number) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) return null;
+  const [fromYear, fromMonth, fromDay] = from.split("-").map(Number);
+  const [toYear, toMonth, toDay] = to.split("-").map(Number);
+  const startUtc = Date.UTC(fromYear, fromMonth - 1, fromDay);
+  const endUtc = Date.UTC(toYear, toMonth - 1, toDay);
+  const days = Math.round((endUtc - startUtc) / 86_400_000) + 1;
+  if (days < 1 || days > maxDays) return null;
+  const endText = new Date(endUtc + 86_400_000).toISOString().slice(0, 10);
+  return { start: `${from}T00:00:00.000+07:00`, end: `${endText}T00:00:00.000+07:00` };
 }
 
 function shiftMonth(year: number, month: number, delta: number) {
@@ -137,6 +155,7 @@ function jakartaDay(iso: string) {
 async function loadSuccessWindow(env: LedgerEnv, start: string, end: string) {
   const rows: StoredRow[] = [];
   const page = 1000;
+  let capped = false;
   for (let offset = 0; offset < 8000; offset += page) {
     const params = new URLSearchParams();
     params.set("select", "id,user_id,product_name_snapshot,category_slug_snapshot,customer_number,customer_name,amount,cost_price,sell_price,profit,status,created_at,provider_response");
@@ -148,18 +167,19 @@ async function loadSuccessWindow(env: LedgerEnv, start: string, end: string) {
     params.set("limit", String(page));
     params.set("offset", String(offset));
     const stored = await readRows(env, params);
-    if (!stored.ok) return { ok: false as const, rows };
+    if (!stored.ok) return { ok: false as const, rows, capped };
     rows.push(...stored.rows);
     if (stored.rows.length < page) break;
+    if (offset + page >= 8000) capped = true;
   }
-  return { ok: true as const, rows };
+  return { ok: true as const, rows, capped };
 }
 
 async function feeReport(env: LedgerEnv) {
   const window = rollingFeeWindow();
-  const [stored, lokets] = await Promise.all([loadSuccessWindow(env, window.start, window.end), loketDirectory(env)]);
+  const stored = await loadSuccessWindow(env, window.start, window.end);
   if (!stored.ok) return { status: 502, body: { error: "Laporan fee belum dapat dibaca." } };
-  const names = new Map(lokets.map((loket) => [loket.id, loket]));
+  const names = await profilesByIds(env, stored.rows.map((row) => row.user_id));
   const daily = new Map<string, { h2h: number; mentari: number; count: number }>();
   const byLoket = new Map<string, { id: string; name: string; code: string; h2h: number; mentari: number; count: number; months: Record<string, { h2h: number; mentari: number; count: number }> }>();
   for (const row of stored.rows) {
@@ -221,7 +241,61 @@ async function feeReport(env: LedgerEnv) {
     total: sum.total + month.total,
     count: sum.count + month.count,
   }), { h2h: 0, mentari: 0, total: 0, count: 0 });
-  return { status: 200, body: { months: window.months, days, monthsSummary, lokets: loketRows, totals } };
+  return {
+    status: 200,
+    body: {
+      months: window.months,
+      days,
+      monthsSummary,
+      lokets: loketRows,
+      totals,
+      notice: stored.capped ? "Kurva harian memakai 8.000 transaksi sukses terawal. Export Excel memakai rekap lengkap per akun dan produk." : "",
+    },
+  };
+}
+
+async function feeSheet(env: LedgerEnv, search: string) {
+  const query = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const window = calendarWindow(query.get("from") || "", query.get("to") || "", 366);
+  if (!window) return { status: 400, body: { error: "Periode rekap fee tidak valid. Gunakan tanggal mulai dan selesai, paling lama 366 hari." } };
+  const needle = (query.get("q") || "").replace(/[%_\\*,()]/g, "").trim().slice(0, 80);
+  const cap = 20000;
+  const rows: Record<string, unknown>[] = [];
+  let complete = true;
+  for (let offset = 0; offset < cap; offset += 1000) {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/rpc/fee_sheet`, {
+      method: "POST",
+      headers: {
+        apikey: env.serviceRoleKey,
+        Authorization: `Bearer ${env.serviceRoleKey}`,
+        "Content-Type": "application/json",
+        Range: `${offset}-${Math.min(offset + 999, cap - 1)}`,
+        Prefer: "count=exact",
+      },
+      body: JSON.stringify({ p_start: window.start, p_end: window.end, p_query: needle }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !Array.isArray(body)) {
+      const message = body && typeof body === "object" && "message" in body ? String((body as { message?: unknown }).message) : "";
+      const missing = /fee_sheet|schema cache|could not find/i.test(message);
+      return { status: 502, body: { error: missing ? "Fungsi rekap fee belum aktif. Jalankan SQL fee_sheet di Supabase SQL Editor." : "Rekap fee belum dapat dibaca." } };
+    }
+    rows.push(...body);
+    const total = Number(String(response.headers.get("content-range") || "").split("/")[1]);
+    if (body.length < 1000 || offset + body.length >= cap) {
+      complete = Number.isFinite(total) ? total <= rows.length : body.length < 1000;
+      break;
+    }
+  }
+  return {
+    status: 200,
+    body: {
+      rows,
+      complete,
+      notice: complete ? "" : "Rekap melebihi 20.000 baris. Persempit tanggal atau akun sebelum mengunduh.",
+    },
+  };
 }
 
 export async function handleFeeAudit(method: string, pathname: string, search: string, caller: Caller, env: LedgerEnv) {
@@ -232,6 +306,7 @@ export async function handleFeeAudit(method: string, pathname: string, search: s
     return { status: 200, body: { checked: checked.changed } };
   }
   if (pathname === "/api/fee-report" && method === "GET") return feeReport(env);
+  if (pathname === "/api/fee-sheet" && method === "GET") return feeSheet(env, search);
   if (pathname !== "/api/fee-audit" || method !== "GET") return null;
   const query = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   const month = monthWindow(query.get("month") || "") ? query.get("month") || "" : currentMonth();
@@ -250,9 +325,9 @@ export async function handleFeeAudit(method: string, pathname: string, search: s
   if (status && status !== "semua") params.set("status", `eq.${status}`);
   if (/^[0-9a-f-]{36}$/i.test(loketId)) params.set("user_id", `eq.${loketId}`);
   if (product) params.set("product_name_snapshot", `ilike.*${product.replace(/[%*,()]/g, "")}*`);
-  const [stored, lokets] = await Promise.all([readRows(env, params), loketDirectory(env)]);
+  const stored = await readRows(env, params);
   if (!stored.ok) return { status: 502, body: { error: "Rincian transaksi belum dapat dibaca." } };
-  const names = new Map(lokets.map((loket) => [loket.id, loket]));
+  const names = await profilesByIds(env, stored.rows.map((row) => row.user_id));
   const rows = stored.rows.map((row) => {
     const meta = row.provider_response ?? {};
     const parts = splitFee({
@@ -290,5 +365,6 @@ export async function handleFeeAudit(method: string, pathname: string, search: s
     mentariFee: sum.mentariFee + row.mentariFee,
     amount: sum.amount + row.amount,
   }), { count: 0, nominal: 0, modal: 0, h2hFee: 0, mentariFee: 0, amount: 0 });
-  return { status: 200, body: { month, rows, totals, lokets } };
+  const lokets = [...names.values()];
+  return { status: 200, body: { month, rows, totals, lokets, notice: "Tabel menampilkan hingga 800 baris. Export Excel memakai rekap lengkap per Mitra, Sub Mitra, Loket, dan produk." } };
 }

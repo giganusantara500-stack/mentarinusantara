@@ -5,7 +5,9 @@ import { apiUrl } from "@/lib/apiBase";
 import { PageContainer } from "@/components/PageContainer";
 import { PageHeader } from "@/components/ui/Common";
 import { Card } from "@/components/ui/Card";
+import { Button } from "@/components/ui/Button";
 import { formatRupiah } from "@/lib/format";
+import { downloadFeeSheet } from "@/lib/feeSheet";
 
 interface FeeDay {
   date: string;
@@ -44,6 +46,7 @@ interface FeeReport {
   monthsSummary: FeeMonth[];
   lokets: FeeLoket[];
   totals: { h2h: number; mentari: number; total: number; count: number };
+  notice?: string;
 }
 
 function monthLabel(month: string) {
@@ -63,6 +66,7 @@ export function FeeReportPage() {
   const [report, setReport] = useState<FeeReport | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     if (!isSuperAdmin) return;
@@ -99,9 +103,27 @@ export function FeeReportPage() {
     <PageContainer>
       <PageHeader
         title="Laporan Fee"
-        description="Khusus Super Admin. Jendela 3 bulan berjalan dihitung dari tanggal Jakarta: bulan terlama keluar dan bulan baru masuk saat pergantian bulan. Angka hanya dari transaksi Sukses."
-      />
+        description="Khusus Super Admin. Jendela 3 bulan berjalan dihitung dari tanggal Jakarta. Angka hanya dari transaksi sukses. Hari tanpa transaksi tetap 0."
+      >
+        <Button
+          disabled={exporting || !report?.months?.length}
+          onClick={() => {
+            const months = report?.months ?? [];
+            const endMonth = months[months.length - 1] || "";
+            const [year, monthPart] = endMonth.split("-").map(Number);
+            const last = new Date(Date.UTC(year, monthPart, 0)).getUTCDate();
+            setExporting(true);
+            setError("");
+            void downloadFeeSheet(`${months[0]}-01`, `${endMonth}-${String(last).padStart(2, "0")}`)
+              .catch((err: unknown) => setError(err instanceof Error ? err.message : "Excel belum terunduh."))
+              .finally(() => setExporting(false));
+          }}
+        >
+          {exporting ? "Menyiapkan..." : "Export Excel"}
+        </Button>
+      </PageHeader>
       {error && <div className="mb-3 text-sm text-rose-600">{error}</div>}
+      {report?.notice && <div className="mb-3 text-sm text-amber-700">{report.notice}</div>}
       {loading && <div className="mb-3 text-sm text-slate-500">Membaca laporan fee...</div>}
       <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {cards.map(([label, value]) => (

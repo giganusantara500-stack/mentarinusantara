@@ -47,6 +47,7 @@ export interface ReportSummary {
 
 export interface RecapQuery {
   mitraId: string;
+  submitra: string;
   loketId: string;
   period: "bulan" | "hari" | "rentang";
   month: string;
@@ -60,11 +61,24 @@ export interface DetailQuery {
   from: string;
   to: string;
   mitraId: string;
+  submitra: string;
   loketId: string;
   operatorId: string;
   product: string;
   status: string;
   search: string;
+}
+
+export interface ReportFetch {
+  from?: string;
+  to?: string;
+  status?: string;
+  product?: string;
+  mitraId?: string;
+  submitra?: string;
+  loketId?: string;
+  operatorId?: string;
+  search?: string;
 }
 
 export interface RecapGroup {
@@ -162,10 +176,18 @@ export function withDirectory(lines: ReportLine[], profiles: Profile[]) {
   });
 }
 
-function inScope(line: ReportLine, mitraId: string, loketId: string, operatorId = "semua") {
+function named(line: ReportLine, value: string) {
+  if (!value || value === "semua") return true;
+  if (/^[0-9a-f-]{36}$/i.test(value)) return line.mitraId === value || line.submitraId === value || line.loketId === value || line.operatorId === value;
+  const blob = `${line.picName} ${line.loketName} ${line.loketCode} ${line.operatorCode}`.toLowerCase();
+  return blob.includes(value.toLowerCase());
+}
+
+function inScope(line: ReportLine, mitraId: string, loketId: string, operatorId = "semua", submitra = "semua") {
   if (mitraId !== "semua" && line.mitraId !== mitraId && line.loketId !== mitraId) return false;
-  if (loketId !== "semua" && line.loketId !== loketId) return false;
-  if (operatorId !== "semua" && line.operatorId !== operatorId && line.loketId !== operatorId) return false;
+  if (!named(line, submitra)) return false;
+  if (loketId !== "semua" && line.loketId !== loketId && !named(line, loketId)) return false;
+  if (operatorId !== "semua" && line.operatorId !== operatorId && line.loketId !== operatorId && !named(line, operatorId)) return false;
   return true;
 }
 
@@ -182,7 +204,7 @@ export function recapLines(lines: ReportLine[], query: RecapQuery) {
   const product = query.product.trim().toLowerCase();
   return lines.filter((line) => {
     if (line.status !== "success") return false;
-    if (!inScope(line, query.mitraId, query.loketId)) return false;
+    if (!inScope(line, query.mitraId, query.loketId, "semua", query.submitra)) return false;
     if (!inPeriod(line, query)) return false;
     if (product && !`${line.productName} ${line.productCode} ${line.category}`.toLowerCase().includes(product)) return false;
     return true;
@@ -194,7 +216,7 @@ export function detailLines(lines: ReportLine[], query: DetailQuery) {
   const search = query.search.trim().toLowerCase();
   return lines.filter((line) => {
     if (query.status !== "semua" && line.status !== query.status) return false;
-    if (!inScope(line, query.mitraId, query.loketId, query.operatorId)) return false;
+    if (!inScope(line, query.mitraId, query.loketId, query.operatorId, query.submitra)) return false;
     const day = jakartaDay(line.at);
     if (query.from && day < query.from) return false;
     if (query.to && day > query.to) return false;
@@ -261,40 +283,48 @@ export function downloadCsv(filename: string, headers: string[], rows: Array<Arr
   URL.revokeObjectURL(url);
 }
 
-export function useReportLines() {
+export function useReportLines(fetchQuery?: ReportFetch) {
   const [lines, setLines] = useState<ReportLine[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const key = JSON.stringify(fetchQuery ?? {});
 
   useEffect(() => {
     let stop = false;
     const load = async () => {
+      const query = JSON.parse(key) as ReportFetch;
+      const params = new URLSearchParams();
+      if (query.from) params.set("from", query.from);
+      if (query.to) params.set("to", query.to);
+      if (query.status) params.set("status", query.status);
+      if (query.product) params.set("product", query.product);
+      if (query.mitraId && query.mitraId !== "semua") params.set("mitraId", query.mitraId);
+      if (query.submitra && query.submitra !== "semua") params.set("submitra", query.submitra);
+      if (query.loketId && query.loketId !== "semua") params.set("loketId", query.loketId);
+      if (query.operatorId && query.operatorId !== "semua") params.set("operatorId", query.operatorId);
+      if (query.search) params.set("search", query.search);
       const session = await supabase.auth.getSession();
       const headers = { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` };
-      const response = await fetch("/api/reporting", { headers });
-      const body = response.ok ? await response.json().catch(() => null) : null;
+      const response = await fetch(`/api/reporting?${params.toString()}`, { headers });
+      const body = response.ok ? await response.json().catch(() => null) : await response.json().catch(() => null);
       if (stop) return;
       if (response.ok && Array.isArray(body?.lines)) {
         setLines((body.lines as Record<string, unknown>[]).map(normalizeLine));
-        setError("");
+        setError(typeof body?.notice === "string" ? body.notice : "");
         setLoading(false);
         return;
       }
-      const salesResponse = await fetch("/api/loket-sales", { headers });
-      const salesBody = salesResponse.ok ? await salesResponse.json().catch(() => null) : null;
-      if (stop) return;
-      const sales = Array.isArray(salesBody?.sales) ? salesBody.sales as Record<string, unknown>[] : [];
-      setLines(sales.map(normalizeLine));
-      setError(response.ok ? "" : "Angka memakai daftar transaksi yang sama. Layanan rekap akan menyusul setelah migrasi aktif.");
+      setLines([]);
+      setError(typeof body?.error === "string" ? body.error : "Laporan transaksi belum dapat dibaca.");
       setLoading(false);
     };
     load();
-    const timer = window.setInterval(load, 8000);
+    const timer = window.setInterval(load, 20_000);
     return () => {
       stop = true;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [key]);
 
   return { lines, loading, error };
 }

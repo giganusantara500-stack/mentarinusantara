@@ -20,7 +20,7 @@ export { LoketTransaksiPage } from "./TransaksiPane";
 const CATEGORIES = ["PLN", "Telkom", "PDAM", "BPJS", "Finance", "Gas", "Pajak PBB", "Internet & TV", "Topup", "Telco"];
 const KOLEKTIF_CATEGORIES = ["PLN", "PDAM", "GAS", "TELKOM", "BPJS", "TELCO", "FINANCE", "INTERNET & TV", "PAJAK PBB", "CUSTID"] as const;
 const PRODUCTS: Record<string, string[]> = {
-  PLN: ["Postpaid", "Nontaglis", "Prepaid 20", "Prepaid 50", "Prepaid 100", "Prepaid 200", "Prepaid 500", "Prepaid 1000", "Prepaid 2000", "Prepaid 3000", "Prepaid 5000"],
+  PLN: ["Postpaid", "Nontaglis", "Prepaid 20", "Prepaid 50", "Prepaid 100", "Prepaid 200", "Prepaid 500", "Prepaid 1000", "Prepaid 2000", "Prepaid 3000", "Prepaid 5000", "Token 10.000.000", "Token 50.000.000"],
   Telkom: ["Telkom PSTN", "Speedy/Indihome", "IndiHome", "Telepon"],
   PDAM: PDAM_AREAS,
   BPJS: ["BPJS Kesehatan", "BPJS Tenaga Kerja", "BPJS Tenaga Kerja Denda", "Asuransi Kendaraan", "Asuransi IFG"],
@@ -109,23 +109,6 @@ async function readApi(response: Response): Promise<{ ok: boolean; json: boolean
   } catch {
     return { ok: false, json: false, body: { error: HOSTING_KOLEKTIF } };
   }
-}
-
-function prepaidAmount(product: string) {
-  const match = product.match(/Prepaid\s+(\d+)/i);
-  return match ? Number(match[1]) * 1000 : null;
-}
-
-function inquire(category: string, number: string, product: string, adminFee: number): Bill | null {
-  const digits = number.replace(/\D/g, "");
-  if (digits.length < 5) return null;
-  const fixed = prepaidAmount(product);
-  const tail = Number(digits.slice(-5)) || 10000;
-  const amount = fixed ?? (15000 + (tail % 250000));
-  const denda = fixed ? 0 : (tail % 9 === 0 ? 2000 : 0);
-  const collfee = 0;
-  const period = new Date().toLocaleDateString("id-ID", { month: "long", year: "numeric" });
-  return { name: `Pelanggan ${digits.slice(-4)}`, period, amount, denda, admin: adminFee, collfee, total: amount + denda + adminFee + collfee };
 }
 
 function printBill(title: string, lines: string[]) {
@@ -2477,7 +2460,7 @@ export function LoketStatusPage() {
       return;
     }
     const opened = printReceipts(loadPrinterSettings(loketCode), [receiptOf(sale)], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
-    setPrintNote(opened ? "Perintah cetak dikirim ke printer loket." : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
+    setPrintNote(opened ? "" : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
   };
 
   const reprint = () => {
@@ -2487,7 +2470,7 @@ export function LoketStatusPage() {
       return;
     }
     const opened = printReceipts(loadPrinterSettings(loketCode), ready.map(receiptOf), identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
-    setPrintNote(opened ? "Perintah cetak dikirim ke printer loket." : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
+    setPrintNote(opened ? "" : "Browser memblokir jendela cetak. Izinkan pop-up, lalu tekan Cetak Ulang lagi.");
   };
 
   return (

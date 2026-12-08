@@ -203,7 +203,11 @@ export async function rajabillerSkuCall(input: {
   return bill;
 }
 
+const PREPAID_FACES = new Set([20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000, 5_000_000, 10_000_000, 50_000_000]);
+
 export function nominalFor(product: PlnProduct, productLabel: string, amount = 0) {
   if (product !== "prepaid") return 0;
-  return amount >= 10000 ? Math.round(amount) : prepaidNominal(productLabel);
+  const fromLabel = prepaidNominal(productLabel);
+  const face = fromLabel >= 10_000 ? fromLabel : (amount >= 10_000 ? Math.round(amount) : 0);
+  return PREPAID_FACES.has(face) ? face : 0;
 }

@@ -145,7 +145,7 @@ export function lineFromTransaction(row: Record<string, unknown>, people: Map<st
   return {
     id: text(row.id),
     at: text(row.created_at),
-    status: text(row.status) || "pending",
+    status: text(row.status),
     picId: pic?.username || (pic ? pic.id.slice(0, 8) : ""),
     picName: labelOf(pic),
     loketId,
@@ -177,14 +177,60 @@ function visible(caller: Caller, line: { loketId: string; operatorId: string; su
   return false;
 }
 
-async function peopleMap(env: LedgerEnv) {
-  const loaded = await readRows(env, "profiles?select=id,role,full_name,username,loket_code,parent_id,mitra_id,created_by&order=created_at.asc");
+async function peopleByIds(env: LedgerEnv, ids: string[]) {
+  const unique = [...new Set(ids.filter((id) => /^[0-9a-f-]{36}$/i.test(id)))];
   const people = new Map<string, Person>();
-  for (const row of loaded.rows) {
-    const person = personFrom(row);
-    if (person.id) people.set(person.id, person);
+  for (let index = 0; index < unique.length; index += 80) {
+    const chunk = unique.slice(index, index + 80).map((id) => encodeURIComponent(id)).join(",");
+    const loaded = await readRows(env, `profiles?select=id,role,full_name,username,loket_code,parent_id,mitra_id,created_by&id=in.(${chunk})`);
+    for (const row of loaded.rows) {
+      const person = personFrom(row);
+      if (person.id) people.set(person.id, person);
+    }
   }
   return people;
+}
+
+function rowActorIds(row: Record<string, unknown>) {
+  return [text(row.loket_id), text(row.user_id), text(row.operator_id), text(row.submitra_id), text(row.mitra_id), text(row.super_admin_id), text(row.actor_id), text(row.changed_by)];
+}
+
+function quoted(value: string) {
+  return value.replace(/[%*,()]/g, "").trim().slice(0, 80);
+}
+
+function isUuid(value: string) {
+  return /^[0-9a-f-]{36}$/i.test(value);
+}
+
+function currentMonthBounds() {
+  const today = jakartaDay();
+  const month = today.slice(0, 7);
+  const [year, part] = month.split("-").map(Number);
+  const last = new Date(Date.UTC(year, part, 0)).getUTCDate();
+  return { from: `${month}-01`, to: `${month}-${String(last).padStart(2, "0")}` };
+}
+
+function dayWindow(from: string, to: string, maxDays: number) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) return null;
+  const [fromYear, fromMonth, fromDay] = from.split("-").map(Number);
+  const [toYear, toMonth, toDay] = to.split("-").map(Number);
+  const startUtc = Date.UTC(fromYear, fromMonth - 1, fromDay);
+  const endUtc = Date.UTC(toYear, toMonth - 1, toDay);
+  const days = Math.round((endUtc - startUtc) / 86_400_000) + 1;
+  if (days < 1 || days > maxDays) return null;
+  const endText = new Date(endUtc + 86_400_000).toISOString().slice(0, 10);
+  return { start: `${from}T00:00:00.000+07:00`, end: `${endText}T00:00:00.000+07:00` };
+}
+
+async function accountIds(env: LedgerEnv, role: string, raw: string) {
+  const query = quoted(raw);
+  if (!query || query === "semua") return { ids: [] as string[], open: true };
+  if (isUuid(query)) return { ids: [query], open: false };
+  const loaded = await readRows(env, `profiles?select=id&role=eq.${encodeURIComponent(role)}&or=(full_name.ilike.*${encodeURIComponent(query)}*,username.ilike.*${encodeURIComponent(query)}*,loket_code.ilike.*${encodeURIComponent(query)}*)&limit=41`);
+  if (loaded.error && loaded.rows.length === 0) return { ids: [] as string[], open: false, error: loaded.error };
+  const ids = loaded.rows.map((row) => text(row.id)).filter(isUuid);
+  return { ids, open: false, overflow: ids.length > 40 };
 }
 
 export async function stampSaleBook(env: LedgerEnv, id: string, meta: MoneyMeta) {
@@ -278,13 +324,116 @@ export async function saleCurve(env: LedgerEnv, caller: Caller) {
   return { status: 200, body };
 }
 
+function fundDetail(item: Record<string, unknown>) {
+  const direction = text(item.direction) === "credit" ? "Masuk" : "Keluar";
+  const parts = [`${direction} ${num(item.amount)}`];
+  if ("balance_before" in item && item.balance_before != null) parts.push(`saldo sebelum ${num(item.balance_before)}`);
+  if ("balance_after" in item && item.balance_after != null) parts.push(`saldo sesudah ${num(item.balance_after)}`);
+  if ("cost_price" in item && item.cost_price != null) parts.push(`harga dasar ${num(item.cost_price)}`);
+  if ("collfee" in item && item.collfee != null) parts.push(`collfee ${num(item.collfee)}`);
+  if ("profit" in item && item.profit != null) parts.push(`fee ${num(item.profit)}`);
+  const reference = text(item.reference_no);
+  if (reference) parts.push(`ref ${reference}`);
+  const note = text(item.note) || text(item.route);
+  if (note) parts.push(note);
+  return parts.join(" · ");
+}
+
+async function reportLines(env: LedgerEnv, caller: Caller, search: string) {
+  const query = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const bounds = currentMonthBounds();
+  const from = query.get("from") || bounds.from;
+  const to = query.get("to") || bounds.to;
+  const window = dayWindow(from, to, 93);
+  if (!window) return { status: 400, body: { error: "Rentang laporan paling lama 93 hari. Persempit tanggal." } };
+  const status = quoted(query.get("status") || "");
+  const product = quoted(query.get("product") || "");
+  const needle = quoted(query.get("search") || query.get("q") || "");
+  const mitra = await accountIds(env, "mitra", query.get("mitra") || query.get("mitraId") || "");
+  const submitra = await accountIds(env, "submitra", query.get("submitra") || query.get("submitraId") || "");
+  const loket = await accountIds(env, "loket", query.get("loket") || query.get("loketId") || "");
+  if (mitra.error || submitra.error || loket.error) {
+    return { status: 502, body: { error: "Akun pada filter belum dapat dibaca." } };
+  }
+  if (mitra.overflow || submitra.overflow || loket.overflow) {
+    return { status: 400, body: { error: "Terlalu banyak akun cocok. Perjelas kode atau nama." } };
+  }
+  if ((!mitra.open && mitra.ids.length === 0) || (!submitra.open && submitra.ids.length === 0) || (!loket.open && loket.ids.length === 0)) {
+    return { status: 200, body: { lines: [], complete: true, notice: "" } };
+  }
+  const params = new URLSearchParams();
+  params.set("select", "id,created_at,status,channel,loket_id,user_id,operator_id,submitra_id,mitra_id,super_admin_id,product_name_snapshot,category_slug_snapshot,product_code,reference_no,client_ref,idempotency_key,invoice_code,switcher_ref,provider_reference,qris_reference,customer_number,customer_name,period,amount,admin_fee,denda,tagihan,provider_response");
+  params.set("channel", "neq.simulation");
+  params.set("created_at", `gte.${window.start}`);
+  params.append("created_at", `lt.${window.end}`);
+  params.set("order", "created_at.desc");
+  if (caller.role === "mitra") params.set("mitra_id", `eq.${caller.id}`);
+  else if (!mitra.open) params.set("mitra_id", mitra.ids.length === 1 ? `eq.${mitra.ids[0]}` : `in.(${mitra.ids.join(",")})`);
+  if (caller.role === "submitra") params.set("submitra_id", `eq.${caller.id}`);
+  else if (!submitra.open) params.set("submitra_id", submitra.ids.length === 1 ? `eq.${submitra.ids[0]}` : `in.(${submitra.ids.join(",")})`);
+  if (caller.role === "loket") params.set("loket_id", `eq.${caller.id}`);
+  else if (!loket.open) params.set("loket_id", loket.ids.length === 1 ? `eq.${loket.ids[0]}` : `in.(${loket.ids.join(",")})`);
+  const operator = quoted(query.get("operator") || query.get("operatorId") || "");
+  if (operator && operator !== "semua") {
+    const matched = await accountIds(env, "loket", operator);
+    if (matched.error) return { status: 502, body: { error: "Akun pada filter belum dapat dibaca." } };
+    if (matched.overflow) return { status: 400, body: { error: "Terlalu banyak akun cocok. Perjelas kode atau nama." } };
+    if (!matched.open && matched.ids.length === 0) return { status: 200, body: { lines: [], complete: true, notice: "" } };
+    if (matched.ids.length === 1) params.set("operator_id", `eq.${matched.ids[0]}`);
+    else if (matched.ids.length > 1) params.set("operator_id", `in.(${matched.ids.join(",")})`);
+  }
+  if (status && status !== "semua") params.set("status", `eq.${status}`);
+  const groups: string[] = [];
+  if (product) {
+    const term = encodeURIComponent(product);
+    groups.push(`or(product_name_snapshot.ilike.*${term}*,category_slug_snapshot.ilike.*${term}*,product_code.ilike.*${term}*)`);
+  }
+  if (needle) {
+    const term = encodeURIComponent(needle);
+    groups.push(`or(customer_number.ilike.*${term}*,customer_name.ilike.*${term}*,reference_no.ilike.*${term}*,product_name_snapshot.ilike.*${term}*)`);
+  }
+  const filter = groups.length === 1 ? `&${groups[0]}` : groups.length > 1 ? `&and=(${groups.join(",")})` : "";
+  const cap = 2000;
+  const rows: Record<string, unknown>[] = [];
+  let complete = true;
+  for (let offset = 0; offset < cap; offset += 1000) {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?${params.toString()}${filter}`, {
+      headers: { ...headers(env), Range: `${offset}-${Math.min(offset + 999, cap - 1)}`, Prefer: "count=exact" },
+      signal: AbortSignal.timeout(20_000),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !Array.isArray(body)) {
+      const message = body && typeof body === "object" && "message" in body ? String((body as { message?: unknown }).message) : "Data laporan tidak terbaca.";
+      return { status: 502, body: { error: message } };
+    }
+    rows.push(...body);
+    const total = Number(String(response.headers.get("content-range") || "").split("/")[1]);
+    if (body.length < 1000 || offset + body.length >= cap) {
+      complete = !Number.isFinite(total) ? body.length < 1000 && offset + body.length < cap : total <= rows.length;
+      break;
+    }
+  }
+  const people = await peopleByIds(env, rows.flatMap(rowActorIds));
+  const lines = rows
+    .filter((row) => text(row.channel) !== "simulation")
+    .map((row) => lineFromTransaction(row, people))
+    .filter((line) => visible(caller, line));
+  return {
+    status: 200,
+    body: {
+      lines,
+      complete,
+      notice: complete ? "" : "Menampilkan 2.000 transaksi terbaru pada filter ini. Persempit tanggal atau akun untuk melihat seluruhnya.",
+    },
+  };
+}
+
 export async function handleReporting(method: string, pathname: string, search: string, caller: Caller, env: LedgerEnv) {
   if (method !== "GET") return { status: 405, body: { error: "Metode tidak didukung." } };
   if (!["super_admin", "mitra", "submitra", "loket"].includes(caller.role)) {
     return { status: 403, body: { error: "Anda tidak dapat melihat laporan ini." } };
   }
   if (pathname === "/api/reporting/curve") return saleCurve(env, caller);
-  const people = await peopleMap(env);
 
   if (pathname === "/api/reporting/trail") {
     const id = new URLSearchParams(search).get("id") || "";
@@ -292,13 +441,19 @@ export async function handleReporting(method: string, pathname: string, search: 
     const sale = await readRows(env, `transactions?id=eq.${id}&select=*`);
     const row = sale.rows[0];
     if (!row) return { status: 404, body: { error: "Transaksi tidak ditemukan." } };
-    const line = lineFromTransaction(row, people);
-    if (!visible(caller, line)) return { status: 403, body: { error: "Transaksi ini di luar jangkauan akun Anda." } };
     const [history, funds, audits] = await Promise.all([
       readRows(env, `transaction_status_history?transaction_id=eq.${id}&select=*&order=created_at.asc`),
       readRows(env, `fund_entries?ticket_id=eq.${id}&select=*&order=at.asc`),
       readRows(env, `audit_logs?target_id=eq.${id}&select=*&order=created_at.asc`),
     ]);
+    const people = await peopleByIds(env, [
+      ...rowActorIds(row),
+      ...history.rows.map((item) => text(item.changed_by)),
+      ...funds.rows.map((item) => text(item.actor_id)),
+      ...audits.rows.map((item) => text(item.actor_id)),
+    ]);
+    const line = lineFromTransaction(row, people);
+    if (!visible(caller, line)) return { status: 403, body: { error: "Transaksi ini di luar jangkauan akun Anda." } };
     const events: { at: string; actorId: string; actorName: string; kind: string; detail: string; originId: string }[] = [];
     const statusEvents = new Map<string, { at: string; actorId: string; actorName: string; kind: string; detail: string; originId: string }>();
     for (const item of history.rows) {
@@ -324,7 +479,7 @@ export async function handleReporting(method: string, pathname: string, search: 
         actorId,
         actorName: actorName(actorId, people),
         kind: "Mutasi saldo",
-        detail: `${text(item.direction) === "credit" ? "Masuk" : "Keluar"} ${num(item.amount)} · saldo ${num(item.balance_after)} · ${text(item.note) || text(item.route)}`,
+        detail: fundDetail(item),
         originId: text(item.ticket_id) || id,
       });
     }
@@ -347,11 +502,5 @@ export async function handleReporting(method: string, pathname: string, search: 
   }
 
   if (pathname !== "/api/reporting") return null;
-  const loaded = await readRows(env, "transactions?select=*&order=created_at.desc");
-  if (loaded.error && loaded.rows.length === 0) return { status: 502, body: { error: loaded.error } };
-  const lines = loaded.rows
-    .filter((row) => text(row.channel) !== "simulation")
-    .map((row) => lineFromTransaction(row, people))
-    .filter((line) => visible(caller, line));
-  return { status: 200, body: { lines } };
+  return reportLines(env, caller, search);
 }

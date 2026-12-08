@@ -1,4 +1,4 @@
-import { faceValue, foldLabel, resolveCollectiveProduct } from "../src/lib/billerCatalog";
+import { effectiveAdmin, faceValue, foldLabel, resolveCollectiveProduct } from "../src/lib/billerCatalog";
 import { billIsPaid, callbackKeys, digiflazzReady, displayToken, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, providerDepositExplanation, providerDepositShort, quoteFrom, resolveBuyerSku, sameSecret, statusDigiflazz, type DigiKind, type DigiQuote } from "./digiflazz";
 import { balancePayload, listNetworkSales, listSimulations, readNetworkSales, recordLoketSale, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
 import { stampSaleBook } from "./reporting";
@@ -110,34 +110,6 @@ function inquiryCustomer(category: string, product: string, value: string) {
   const kind = productKind(category, product);
   if (kind === "postpaid" || /\bpln\b|pdam|bpjs|telkom|pascabayar|postpaid/i.test(`${category} ${product}`)) return digits || expanded;
   return expanded;
-}
-
-function simulationBill(input: InquiryInput): BillQuote | null {
-  const digits = input.customerNumber.replace(/\D/g, "");
-  if (digits.length < 5) return null;
-  const prepaid = input.product.match(/Prepaid\s+(\d+)/i);
-  const fixed = prepaid ? Number(prepaid[1]) * 1000 : null;
-  const tail = Number(digits.slice(-5)) || 10000;
-  const amount = fixed ?? (15000 + (tail % 250000));
-  const denda = fixed ? 0 : (tail % 9 === 0 ? 2000 : 0);
-  const months = input.category === "BPJS" ? Math.max(1, Number(input.months) || 1) : 1;
-  const billAmount = amount * months;
-  const billFine = denda * months;
-  const period = input.category === "BPJS"
-    ? `${String(months).padStart(2, "0")} Bulan`
-    : input.category === "Pajak PBB" && input.taxYear
-      ? input.taxYear
-      : new Date().toLocaleDateString("id-ID", { month: "long", year: "numeric" });
-  return {
-    customerName: `Pelanggan ${digits.slice(-4)}`,
-    period,
-    amount: billAmount,
-    denda: billFine,
-    adminFee: input.adminFee,
-    collfee: 0,
-    total: billAmount + billFine + input.adminFee,
-    providerCost: billAmount + billFine,
-  };
 }
 
 function plainCustomerName(value: string) {
@@ -524,7 +496,8 @@ export function requestedMode(value: unknown): BillerMode {
 }
 
 export async function inquireBill(_mode: BillerMode, input: InquiryInput) {
-  return h2hProvider.inquire(input);
+  const adminFee = effectiveAdmin(input.category, input.product, input.adminFee);
+  return h2hProvider.inquire({ ...input, adminFee });
 }
 
 function namedBiller(value: string) {
@@ -542,18 +515,21 @@ function plnToken(...parts: string[]) {
 }
 
 export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: BillerMode, input: PayInput) {
+  input = { ...input, adminFee: effectiveAdmin(input.category, input.product, input.adminFee) };
   if (mode === "simulation" && /^transfer\b/i.test(input.category)) {
-    const quote = simulationBill({ ...input, customerNumber: input.customerNumber });
-    const amount = Number(input.amount) || quote?.total || 0;
+    const amount = Math.round(Number(input.amount) || 0);
+    if (amount < 10000) {
+      return { error: "Nominal transfer tidak valid. Saldo tidak berubah.", status: 400, balance: await walletBalance(env, actorId), paymentStatus: "failed" as PaymentStatus, mode };
+    }
     const result = await recordLoketSale(env, actorId, {
       ...input,
       amount,
-      tagihan: Number(input.tagihan) || quote?.amount || 0,
-      denda: Number(input.denda) || quote?.denda || 0,
+      tagihan: Number(input.tagihan) || amount,
+      denda: 0,
       adminFee: input.adminFee,
       collfee: Number(input.collfee) || 0,
-      period: input.period || quote?.period || "",
-      customerName: input.customerName || quote?.customerName || "Pelanggan",
+      period: input.period || "",
+      customerName: input.customerName || "Transfer",
       channel: "simulation",
       outcome: "success",
     });

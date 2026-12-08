@@ -89,7 +89,7 @@ async function routeApi(input: {
   if (pathname === "/api/reset-password" && method === "POST") return resetAccountPassword(authorization, String(body.userId ?? ""), env);
   const explained = await explainCaller(authorization, env);
   const caller = explained.caller;
-    if (caller && (pathname === "/api/fee-audit" || pathname === "/api/fee-audit/sync" || pathname === "/api/fee-report")) {
+    if (caller && (pathname === "/api/fee-audit" || pathname === "/api/fee-audit/sync" || pathname === "/api/fee-report" || pathname === "/api/fee-sheet")) {
     const audit = await handleFeeAudit(method, pathname, input.search || "", caller, env);
     if (audit) return audit;
   }

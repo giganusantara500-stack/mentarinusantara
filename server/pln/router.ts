@@ -186,9 +186,17 @@ function canFallback(bill: PlnBill) {
   return bill.phase === "unavailable" || bill.phase === "pending";
 }
 
+function rejectedPrepaid(product: PlnProduct, input: PlnRequest): PlnBill | null {
+  if (product !== "prepaid") return null;
+  if (nominalFor(product, input.product, input.amount) > 0) return null;
+  return unavailable(product, input.customerNumber, "Nominal token PLN tidak ada di daftar. Saldo tidak berubah.", "rajabiller");
+}
+
 export async function inquirePln(input: PlnRequest): Promise<PlnBill> {
   const product = plnProductOf(input.category, input.product);
   if (!product) return unavailable("postpaid", input.customerNumber, "Produk ini bukan PLN.", "digiflazz");
+  const rejected = rejectedPrepaid(product, input);
+  if (rejected) return rejected;
   const key = cacheKey(input, product);
   const hit = cached(key);
   if (hit) return { ...hit, message: hit.message || "Tagihan dari cache singkat." };
@@ -275,6 +283,8 @@ async function payWith(name: PlnProviderName, input: PlnRequest, product: PlnPro
 
 export function payPln(input: PlnRequest): Promise<PlnBill> {
   const product = plnProductOf(input.category, input.product) || "postpaid";
+  const rejected = rejectedPrepaid(product, input);
+  if (rejected) return Promise.resolve(rejected);
   const ref = (input.ref || "").trim();
   if (!ref) return Promise.resolve(unavailable(product, input.customerNumber, "Pembayaran PLN tidak memiliki kunci unik.", priority()[0] || "digiflazz"));
   const existing = payJobs.get(ref);

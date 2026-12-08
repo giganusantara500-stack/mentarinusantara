@@ -1,4 +1,6 @@
-import { collectiveTab, foldLabel } from "@/lib/billerCatalog";
+import { collectiveTab, effectiveAdmin, foldLabel, lockedPrepaidAdmin } from "@/lib/billerCatalog";
+
+export { effectiveAdmin, lockedPrepaidAdmin };
 
 export const ADMIN_FEES = [4800, 4900, 5000, 5500, 6000, 6500, 7000, 7500, 8000, 8500, 9000, 10000, 11000, 12000, 13000, 14000, 15000];
 
@@ -37,6 +39,8 @@ export function savePlnAdmin(fee: number) {
 }
 
 export function adminForProduct(category: string, product = "", plnChoice = loadPlnAdmin()) {
+  const locked = lockedPrepaidAdmin(`${category} ${product}`);
+  if (locked != null) return locked;
   const tab = collectiveTab(category, product) || collectiveTab(product, category);
   const key = foldLabel(`${tab} ${category} ${product}`);
   if (tab === "PLN" || /\bpln\b/.test(key)) return plnChoice;

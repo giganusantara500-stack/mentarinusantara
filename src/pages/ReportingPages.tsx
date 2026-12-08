@@ -45,7 +45,13 @@ const statusTone: Record<string, "success" | "warning" | "danger" | "info"> = {
 };
 
 function blankRecap(): RecapQuery {
-  return { mitraId: "semua", loketId: "semua", period: "bulan", month: currentMonth(), day: todayLocal(), from: "", to: "", product: "" };
+  return { mitraId: "semua", submitra: "", loketId: "semua", period: "bulan", month: currentMonth(), day: todayLocal(), from: "", to: "", product: "" };
+}
+
+function recapBounds(query: RecapQuery) {
+  if (query.period === "hari" && query.day) return { from: query.day, to: query.day };
+  if (query.period === "rentang") return { from: query.from, to: query.to };
+  return monthBounds(query.month);
 }
 
 function monthBounds(month = currentMonth()) {
@@ -56,7 +62,7 @@ function monthBounds(month = currentMonth()) {
 
 function blankDetail(status = "success"): DetailQuery {
   const { from, to } = monthBounds();
-  return { from, to, mitraId: "semua", loketId: "semua", operatorId: "semua", product: "", status, search: "" };
+  return { from, to, mitraId: "semua", submitra: "", loketId: "semua", operatorId: "semua", product: "", status, search: "" };
 }
 
 function SummaryCards({ lines }: { lines: ReportLine[] }) {
@@ -90,10 +96,21 @@ function loketsFor(directory: Profile[], mitraId: string) {
   });
 }
 
-function useScopedDirectory() {
+function useScopedDirectory(query: RecapQuery | DetailQuery, status = "") {
   const { profile } = useAuth();
   const { profiles } = useProfiles();
-  const { lines, loading, error } = useReportLines();
+  const bounds = "period" in query ? recapBounds(query) : { from: query.from, to: query.to };
+  const { lines, loading, error } = useReportLines({
+    from: bounds.from,
+    to: bounds.to,
+    status: status || ("status" in query ? query.status : "success"),
+    product: query.product,
+    mitraId: query.mitraId,
+    submitra: query.submitra,
+    loketId: query.loketId,
+    operatorId: "operatorId" in query ? query.operatorId : "",
+    search: "search" in query ? query.search : "",
+  });
   const role = profile ? dbRoleToAppRole(profile.role) : "pending";
   const directory = profilesWithSelf(profiles, profile);
   const ready = withDirectory(lines, directory);
@@ -101,9 +118,9 @@ function useScopedDirectory() {
 }
 
 export function TransactionRecap() {
-  const { role, directory, lines, loading, error } = useScopedDirectory();
   const [draft, setDraft] = useState<RecapQuery>(blankRecap);
   const [applied, setApplied] = useState<RecapQuery>(blankRecap);
+  const { role, directory, lines, loading, error } = useScopedDirectory(applied, "success");
   const [mode, setMode] = useState<"tanggal" | "loket" | "layanan">("tanggal");
   const showMitra = role === "superadmin" || role === "mitra";
   const mitras = directory.filter((item) => item.role === "mitra");
@@ -145,11 +162,14 @@ export function TransactionRecap() {
               </Select>
             </Field>
           )}
+          <Field label="Sub Mitra">
+            <Input value={draft.submitra} onChange={(event) => setDraft({ ...draft, submitra: event.target.value })} placeholder="Nama atau kode" />
+          </Field>
           <Field label="Loket">
-            <Select value={draft.loketId} onChange={(event) => setDraft({ ...draft, loketId: event.target.value })}>
-              <option value="semua">Semua loket</option>
-              {lokets.map((item) => <option key={item.id} value={item.id}>{item.loket_code ? `${item.loket_code} - ${profileLabel(item)}` : profileLabel(item)}</option>)}
-            </Select>
+            <Input value={draft.loketId === "semua" ? "" : draft.loketId} onChange={(event) => setDraft({ ...draft, loketId: event.target.value || "semua" })} placeholder="Kode atau nama loket" list="rekap-loket" />
+            <datalist id="rekap-loket">
+              {lokets.slice(0, 30).map((item) => <option key={item.id} value={item.loket_code || profileLabel(item)} />)}
+            </datalist>
           </Field>
           <Field label="Periode">
             <Select value={draft.period} onChange={(event) => setDraft({ ...draft, period: event.target.value as RecapQuery["period"] })}>
@@ -226,10 +246,10 @@ interface TrailEvent {
 }
 
 export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }) {
-  const { role, directory, lines, loading, error } = useScopedDirectory();
   const initial = blankDetail(riwayat ? "semua" : "success");
   const [draft, setDraft] = useState<DetailQuery>(initial);
   const [applied, setApplied] = useState<DetailQuery>(initial);
+  const { role, directory, lines, loading, error } = useScopedDirectory(applied);
   const [pageSize, setPageSize] = useState(25);
   const [page, setPage] = useState(1);
   const [trailId, setTrailId] = useState<string | null>(null);
@@ -239,8 +259,6 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
   const openedTrail = useRef(false);
   const showMitra = role === "superadmin" || role === "mitra";
   const mitras = directory.filter((item) => item.role === "mitra");
-  const lokets = loketsFor(directory, draft.mitraId);
-  const operators = lokets;
   const filtered = useMemo(() => detailLines(lines, applied), [lines, applied]);
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, pageCount);
@@ -315,17 +333,14 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
               </Select>
             </Field>
           )}
+          <Field label="Sub Mitra">
+            <Input value={draft.submitra} onChange={(event) => setDraft({ ...draft, submitra: event.target.value })} placeholder="Nama atau kode" />
+          </Field>
           <Field label="Loket">
-            <Select value={draft.loketId} onChange={(event) => setDraft({ ...draft, loketId: event.target.value })}>
-              <option value="semua">Semua loket</option>
-              {lokets.map((item) => <option key={item.id} value={item.id}>{item.loket_code ? `${item.loket_code} - ${profileLabel(item)}` : profileLabel(item)}</option>)}
-            </Select>
+            <Input value={draft.loketId === "semua" ? "" : draft.loketId} onChange={(event) => setDraft({ ...draft, loketId: event.target.value || "semua" })} placeholder="Kode atau nama loket" />
           </Field>
           <Field label="Operator">
-            <Select value={draft.operatorId} onChange={(event) => setDraft({ ...draft, operatorId: event.target.value })}>
-              <option value="semua">Semua operator</option>
-              {operators.map((item) => <option key={item.id} value={item.id}>{item.username || profileLabel(item)}</option>)}
-            </Select>
+            <Input value={draft.operatorId === "semua" ? "" : draft.operatorId} onChange={(event) => setDraft({ ...draft, operatorId: event.target.value || "semua" })} placeholder="Nama atau kode operator" />
           </Field>
           <Field label="Produk"><Input value={draft.product} onChange={(event) => setDraft({ ...draft, product: event.target.value })} placeholder="Nama atau kode produk" /></Field>
           <Field label="Status">

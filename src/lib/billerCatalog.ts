@@ -26,6 +26,7 @@ export const BILLER_CATALOG: CatalogItem[] = [
   item("PLN", "Token 1.000.000", "pln1000", prepaid, ["prepaid 1000", "token 1000"]),
   item("PLN", "Token 5.000.000", "pln5000", prepaid, ["prepaid 5000", "token 5000"]),
   item("PLN", "Token 10.000.000", "pln10000", prepaid, ["prepaid 10000", "token 10000"]),
+  item("PLN", "Token 50.000.000", "pln50000", prepaid, ["prepaid 50000", "token 50000", "token 50 juta"]),
   item("PLN", "Token 20.000 B", "pln20b", prepaid, ["prepaid 20 b", "token 20 b"]),
   item("PLN", "Token 50.000 B", "pln50b", prepaid, ["prepaid 50 b", "token 50 b"]),
   item("PLN", "Token 100.000 B", "pln100b", prepaid, ["prepaid 100 b", "token 100 b"]),
@@ -195,6 +196,30 @@ export function faceValue(label: string) {
     if (value >= 1000) return value;
   }
   return 0;
+}
+
+export const LOCKED_PREPAID_ADMIN = 15000;
+const LOCKED_PREPAID_FACES = new Set([5_000_000, 10_000_000, 50_000_000]);
+
+export function plnTokenFace(label: string) {
+  const named = faceValue(label);
+  if (named >= 1000) return named;
+  const prepaid = label.match(/prepaid\s+(\d{1,6})\b/i);
+  if (!prepaid) return named;
+  const raw = Number(prepaid[1]);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return raw >= 10000 ? raw : raw * 1000;
+}
+
+export function lockedPrepaidAdmin(label: string) {
+  return LOCKED_PREPAID_FACES.has(plnTokenFace(label)) ? LOCKED_PREPAID_ADMIN : null;
+}
+
+export function effectiveAdmin(category: string, product: string, chosen: number) {
+  const locked = lockedPrepaidAdmin(`${category} ${product}`);
+  if (locked != null) return locked;
+  const fee = Math.round(Number(chosen) || 0);
+  return fee > 0 ? fee : 0;
 }
 
 export function productsFor(category: string) {

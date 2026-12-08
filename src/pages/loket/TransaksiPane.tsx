@@ -6,7 +6,7 @@ import { useLoketRefresh } from "@/components/layout/LoketShell";
 import { Button } from "@/components/ui/Button";
 import { Field, Input, Select } from "@/components/ui/Form";
 import { finiteNumber, formatRupiah, formatWaktu } from "@/lib/format";
-import { ADMIN_BANK_EVENT, ADMIN_FEES, BILLER_ADMIN, loadPlnAdmin, savePlnAdmin } from "@/lib/adminBank";
+import { ADMIN_BANK_EVENT, ADMIN_FEES, BILLER_ADMIN, loadPlnAdmin, lockedPrepaidAdmin, savePlnAdmin } from "@/lib/adminBank";
 import { BILLER_CATEGORIES, faceValue, findCatalogItem, productsFor } from "@/lib/billerCatalog";
 import { applyGroupAdmin, expandBillRows } from "@/lib/billQueue";
 import { loadPrinterSettings, printReceipts, type ReceiptBill } from "@/lib/printer";
@@ -442,7 +442,8 @@ export function LoketTransaksiPage() {
       window.removeEventListener("storage", sync);
     };
   }, []);
-  const appliedAdmin = category === "PLN" ? adminFee : (BILLER_ADMIN[category] ?? 0);
+  const lockedAdmin = category === "PLN" ? lockedPrepaidAdmin(product) : null;
+  const appliedAdmin = lockedAdmin ?? (category === "PLN" ? adminFee : (BILLER_ADMIN[category] ?? 0));
   const columns = ["No", "Produk", "Cust.ID", "Nama", "Periode", "Tot. Tagihan", "Tagihan", "Denda", "Admin Bank", "Collfee"];
 
   const clearDraft = () => {
@@ -1006,9 +1007,15 @@ export function LoketTransaksiPage() {
             </Field>
             {category === "PLN" ? (
               <Field label="Pilihan Admin Bank">
-                <Select value={String(adminFee)} onChange={(event) => { const fee = Number(event.target.value); setAdminFee(fee); savePlnAdmin(fee); }}>
-                  {ADMIN_FEES.map((fee) => <option key={fee} value={fee}>{formatRupiah(fee)}</option>)}
-                </Select>
+                {lockedAdmin != null ? (
+                  <Select value={String(lockedAdmin)} disabled>
+                    <option value={lockedAdmin}>{formatRupiah(lockedAdmin)}</option>
+                  </Select>
+                ) : (
+                  <Select value={String(adminFee)} onChange={(event) => { const fee = Number(event.target.value); setAdminFee(fee); savePlnAdmin(fee); }}>
+                    {ADMIN_FEES.map((fee) => <option key={fee} value={fee}>{formatRupiah(fee)}</option>)}
+                  </Select>
+                )}
               </Field>
             ) : category === "BPJS" ? (
               <Field label="Jumlah Bulan">
