@@ -505,20 +505,22 @@ function draftText(rendered: RenderedReceipts, spec: SheetSpec) {
     for (let index = 0; index < spec.lines; index += 1) {
       const segi = (left[index] || "").padEnd(spec.segi).slice(0, spec.segi);
       const struk = (right[index] || "").padEnd(spec.width).slice(0, spec.width);
-      rows.push(`${segi}${" ".repeat(gap)}${struk}`);
+      rows.push(`${segi}${" ".repeat(gap)}${struk}`.trimEnd());
     }
     return rows.join("\n");
   }).filter(Boolean).join("\f");
 }
 
-function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, silent: boolean, plain = "") {
+const DRAFT_STUB_HTML = "<!doctype html><html><head><meta charset=\"utf-8\"><title> </title></head><body><p>struk</p></body></html>";
+
+function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, silent: boolean, plain = "", lazyMarkup?: () => string) {
   const printSlip = window.loketDesktop?.printSlip;
   if (!printSlip) {
     if (window.loketDesktop && window.loketDesktop.directPrint !== true) notifyPrint("Aplikasi desktop belum memuat jalur cetak langsung. Pasang ulang installer loket, lalu buka lagi.");
     return false;
   }
   const job = {
-    html: receiptDocument(spec, markup),
+    html: plain ? DRAFT_STUB_HTML : receiptDocument(spec, markup),
     text: plain,
     lines: spec.lines,
     deviceName: printerName,
@@ -531,8 +533,14 @@ function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, si
       notifyPrint("");
       return;
     }
+    const full = { ...job, html: receiptDocument(spec, lazyMarkup ? lazyMarkup() : markup), text: "" };
     if (silent) {
-      const dialog = await printSlip({ ...job, silent: false });
+      const graphics = await printSlip({ ...full, silent: true });
+      if (graphics?.ok) {
+        notifyPrint("");
+        return;
+      }
+      const dialog = await printSlip({ ...full, silent: false });
       if (dialog?.ok) {
         notifyPrint("");
         return;
@@ -551,10 +559,11 @@ export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], l
   const rendered = renderReceipts(stored, bills, loket);
   if (rendered.pages.length === 0) return false;
   const spec = sheetSpec(stored.format);
-  const markup = slipMarkup(rendered);
   const silent = printsDirect(stored);
-  const plain = silent && spec.paper === "210mm 74mm" ? draftText(rendered, spec) : "";
-  if (printOnDesktop(spec, markup, stored.printer, silent, plain)) return true;
+  const desktopDraft = Boolean(window.loketDesktop?.printSlip) && silent && spec.paper === "210mm 74mm";
+  const plain = desktopDraft ? draftText(rendered, spec) : "";
+  const markup = desktopDraft ? "" : slipMarkup(rendered);
+  if (printOnDesktop(spec, markup, stored.printer, silent, plain, plain ? () => slipMarkup(rendered) : undefined)) return true;
   if (window.loketDesktop) return true;
   return printInPage(spec, markup);
 }
