@@ -1,7 +1,7 @@
 {
   "name": "mentari-nusantara-loket",
   "productName": "Mentari Nusantara",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Aplikasi desktop Giga Mentari Nusantara",
   "author": "Giga Mentari Nusantara",
   "main": "main.js",

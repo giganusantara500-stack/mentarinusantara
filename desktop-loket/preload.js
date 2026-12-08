@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("loketDesktop", {
+  directPrint: true,
   minimize() {
     ipcRenderer.send("window-minimize");
   },

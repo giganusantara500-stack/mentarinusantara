@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 
 interface LoketDesktopApi {
+  directPrint?: boolean;
   minimize: () => void;
   maximizeToggle: () => void;
   close: () => void;

@@ -7,6 +7,42 @@ if (!supabaseUrl || !supabaseAnonKey) {
   throw new Error("Supabase URL atau anon key belum dikonfigurasi di .env");
 }
 
+const LOGIN_ORIGIN_KEY = "mentari-login-origin";
+
+let blockStoredSession = false;
+
+function dropPersistedLogin() {
+  if (typeof window === "undefined" || typeof sessionStorage === "undefined") return;
+  const origin = String(performance.timeOrigin);
+  if (sessionStorage.getItem(LOGIN_ORIGIN_KEY) === origin) return;
+  sessionStorage.setItem(LOGIN_ORIGIN_KEY, origin);
+  const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  if (nav?.type === "reload") return;
+  const here = `${window.location.hash}${window.location.search}`;
+  if (/type=recovery|access_token=|type=magiclink|type=invite/i.test(here)) return;
+  blockStoredSession = true;
+  const drop: string[] = [];
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (key && /^sb-.+-auth-token/.test(key)) drop.push(key);
+  }
+  drop.forEach((key) => localStorage.removeItem(key));
+}
+
+dropPersistedLogin();
+
+export function storedSessionBlocked() {
+  return blockStoredSession;
+}
+
+export function releaseStoredSessionBlock() {
+  blockStoredSession = false;
+}
+
+export function holdStoredSession() {
+  blockStoredSession = true;
+}
+
 const authTails = new Map<string, Promise<unknown>>();
 
 function authLock<R>(name: string, _acquireTimeout: number, fn: () => Promise<R>): Promise<R> {

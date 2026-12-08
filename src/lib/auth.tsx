@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, useCallback, type ReactNode } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { accountHolderName } from "./brand";
-import { supabase, type Profile } from "./supabase";
+import { holdStoredSession, releaseStoredSessionBlock, storedSessionBlocked, supabase, type Profile } from "./supabase";
 
 type MFAState = "loading" | "none" | "required" | "enrolled";
 
@@ -183,8 +183,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let mounted = true;
 
     const init = async () => {
+      if (storedSessionBlocked()) await supabase.auth.signOut({ scope: "local" });
       const { data } = await supabase.auth.getSession();
       if (!mounted) return;
+      if (storedSessionBlocked()) {
+        setSession(null);
+        setUser(null);
+        setProfile(null);
+        setMfaState("none");
+        setLoading(false);
+        return;
+      }
       const s = data.session;
       setSession(s);
       const u = s?.user ?? null;
@@ -204,9 +213,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
     init();
 
-    const { data: sub } = supabase.auth.onAuthStateChange((event, s) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => {
       (async () => {
         if (!mounted) return;
+        if (storedSessionBlocked()) {
+          setSession(null);
+          setUser(null);
+          setProfile(null);
+          setMfaState("none");
+          setLoading(false);
+          return;
+        }
         setSession(s);
         const u = s?.user ?? null;
         setUser(u);
@@ -232,8 +249,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [fetchProfile, checkMFA]);
 
   const signIn = useCallback(async (email: string, password: string) => {
+    releaseStoredSessionBlock();
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) return { error: error.message };
+    if (error) {
+      holdStoredSession();
+      return { error: error.message };
+    }
     // Setelah login, cek MFA
     if (data.user) {
       const m = accountSkipsMfa(typeof data.user.user_metadata?.role === "string" ? data.user.user_metadata.role : null, data.user.user_metadata) ? "enrolled" : await checkMFA();

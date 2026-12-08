@@ -477,7 +477,7 @@ function explainPrintFailure(result: { reason?: string; printer?: string } | voi
 function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, silent: boolean) {
   const printSlip = window.loketDesktop?.printSlip;
   if (!printSlip) {
-    if (window.loketDesktop) notifyPrint("Aplikasi desktop belum memuat jalur cetak langsung. Pasang ulang installer loket, lalu buka lagi.");
+    if (window.loketDesktop && window.loketDesktop.directPrint !== true) notifyPrint("Aplikasi desktop belum memuat jalur cetak langsung. Pasang ulang installer loket, lalu buka lagi.");
     return false;
   }
   const job = {
