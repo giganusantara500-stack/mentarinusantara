@@ -9,7 +9,10 @@ function textOf(value: unknown) {
 function greeting(role: string, name: string, city: string) {
   const who = name || "Pengguna";
   const located = city ? `${who} (${city})` : who;
-  if (role === "super_admin") return `Halo lagi, ${who}! Semoga harimu berjalan lancar dan penuh energi positif.`;
+  if (role === "super_admin") {
+    const called = /aris/i.test(who) ? "Mas Aris" : who;
+    return `Halo lagi, ${called}! Semoga harimu berjalan lancar dan penuh energi positif.`;
+  }
   if (role === "mitra") return `Selamat datang kembali, Mitra ${located}! Semoga harimu menyenangkan dan selalu dalam kondisi prima.`;
   if (role === "submitra") return `Halo Sub Mitra ${located}! Siap beraktivitas hari ini? Semoga semua urusanmu dilancarkan.`;
   if (role === "loket") return `Halo Kak ${located}! Selamat beraktivitas, semoga transaksi hari ini lancar dan penuh berkah.`;

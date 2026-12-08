@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { accountHolderName } from "./brand";
 import { knownMoney } from "./format";
 import { supabase } from "./supabase";
 import { useAuth } from "./auth";
@@ -130,7 +131,7 @@ function mapProfileRow(row: Record<string, unknown>): Profile {
   return {
     id: String(row.id),
     email: String(row.email ?? ""),
-    full_name: username === "giganusantara" ? "Giga Mentari Nusantara" : String(row.full_name || username || ""),
+    full_name: accountHolderName(username, String(row.full_name || username || "")),
     username,
     phone: (row.phone as string | null) ?? null,
     business_name: (row.business_name as string | null) ?? null,

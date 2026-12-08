@@ -39,6 +39,9 @@ export const BILLER_CATALOG: CatalogItem[] = [
   item("Pulsa", "Telkomsel 30.000", "s30", prepaid),
   item("Pulsa", "Telkomsel 50.000", "s50", prepaid),
   item("Pulsa", "Telkomsel 100.000", "s100", prepaid),
+  ...["Indosat", "XL", "Axis", "Tri", "Smartfren"].flatMap((operator) =>
+    [5000, 10000, 20000, 25000, 50000, 100000].map((value) => item("Pulsa", `${operator} ${value.toLocaleString("id-ID")}`, `${operator.toLowerCase()}${value / 1000}`, prepaid)),
+  ),
 
   item("Paket Data", "Telkomsel Flash 1", "flash1", prepaid),
   item("Paket Data", "Telkomsel Flash 2", "flash2", prepaid),
@@ -66,6 +69,15 @@ export const BILLER_CATALOG: CatalogItem[] = [
   item("E-Money", "DANA 50.000", "dana50", prepaid),
   item("E-Money", "ShopeePay 50.000", "shopee50", prepaid),
   item("E-Money", "ShopeePay 100.000", "shopee100", prepaid),
+  item("E-Money", "OVO 20.000", "ovo20", prepaid),
+  item("E-Money", "OVO 50.000", "ovo50", prepaid),
+  item("E-Money", "OVO 100.000", "ovo100", prepaid),
+  item("E-Money", "GoPay 20.000", "gopay20", prepaid),
+  item("E-Money", "GoPay 50.000", "gopay50", prepaid),
+  item("E-Money", "GoPay 100.000", "gopay100", prepaid),
+  item("E-Money", "LinkAja 20.000", "linkaja20", prepaid),
+  item("E-Money", "LinkAja 50.000", "linkaja50", prepaid),
+  item("E-Money", "LinkAja 100.000", "linkaja100", prepaid),
 
   item("SMS & Telpon", "Telkomsel Telepon Pas 10", "pas10", prepaid),
   item("SMS & Telpon", "Telkomsel Telepon Pas 20", "pas20", prepaid),
@@ -104,6 +116,12 @@ export const BILLER_CATALOG: CatalogItem[] = [
   item("PDAM", "PDAM Solo", "solo", postpaid, ["solo"]),
   item("PDAM", "PDAM Tegal", "tegal", postpaid, ["tegal", "kab tegal"]),
   item("PDAM", "PDAM Yogyakarta", "yoya", postpaid, ["yoya", "yogyakarta", "kota yogyakarta"]),
+  ...["Batang", "Blora", "Boyolali", "Banyumas", "Brebes", "Cilacap", "Grobogan", "Jepara", "Karanganyar", "Kebumen", "Kendal", "Klaten", "Pati", "Pekalongan", "Purbalingga", "Purworejo", "Rembang", "Semarang", "Sukoharjo", "Temanggung", "Wonogiri", "Wonosobo", "Salatiga", "Demak"]
+    .map((name) => item("PDAM", `PDAM ${name}`, name.toLowerCase().replace(/\s+/g, ""), postpaid, [name.toLowerCase(), `kab ${name.toLowerCase()}`])),
+  item("PDAM", "PDAM Kota Semarang", "kotsmg", postpaid, ["kota semarang"]),
+  item("PDAM", "PDAM Kota Tegal", "kottgl", postpaid, ["kota tegal"]),
+  item("PDAM", "PDAM Kota Pekalongan", "kotpkl", postpaid, ["kota pekalongan"]),
+  item("PDAM", "PDAM Surakarta", "surakarta", postpaid, ["surakarta", "kota surakarta"]),
 
   item("HP Postpaid", "Telkomsel Halo", "halo", postpaid, ["halo", "tagihan halo"]),
   item("HP Postpaid", "Indosat Matrix", "matrix", postpaid, ["matrix", "indosat pascabayar", "indosat postpaid"]),
@@ -122,6 +140,12 @@ export const BILLER_CATALOG: CatalogItem[] = [
   item("Internet", "XL Home", "xlhome", postpaid),
 
   item("BPJS", "BPJS Kesehatan", "bpjs", postpaid),
+  item("BPJS", "BPJS Tenaga Kerja", "bpjstk", postpaid, ["bpjs ketenagakerjaan"]),
+  item("BPJS", "BPJS Tenaga Kerja Denda", "bpjstkd", postpaid),
+  item("BPJS", "Asuransi Kendaraan", "asrcar", postpaid, ["asuransi mobil", "asuransi motor"]),
+  item("BPJS", "Asuransi IFG", "asrifg", postpaid),
+
+  item("Pajak PBB", "PBB Jawa Tengah", "pajakjtng", postpaid, ["pajak jateng", "pbb jateng"]),
 
   item("by.U", "by.U", "by", postpaid),
 

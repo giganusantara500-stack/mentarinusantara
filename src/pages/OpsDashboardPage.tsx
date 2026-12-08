@@ -33,6 +33,29 @@ interface CmsTicket {
   decidedAt?: string | null;
 }
 
+interface Circulating {
+  loket: number;
+  submitra: number;
+  mitra: number;
+  network: number;
+}
+
+interface ProviderCard {
+  name: string;
+  role?: string;
+  balance: number | null;
+}
+
+function circulatingOf(body: { loket?: number; submitra?: number; mitra?: number; network?: number } | null): Circulating | null {
+  if (!body || body.network == null) return null;
+  return {
+    loket: Number(body.loket) || 0,
+    submitra: Number(body.submitra) || 0,
+    mitra: Number(body.mitra) || 0,
+    network: Number(body.network) || 0,
+  };
+}
+
 function cmsWhen(ticket: CmsTicket) {
   return new Date(ticket.decidedAt || ticket.transferAt || ticket.createdAt || 0);
 }
@@ -59,7 +82,7 @@ function DepositTasks({ tickets, onChanged }: { tickets: CmsTicket[]; onChanged:
       setProblem(String(result.body.error || "Persetujuan gagal. Saldo tidak berubah."));
       return;
     }
-    setNote(action === "approve" ? `Deposit disetujui. ${formatRupiah(Number(ticket?.amount) || Number(ticket?.transferAmount) || 0)} berpindah dari Saldo Utama ke pemohon.` : "Tiket dibatalkan.");
+    setNote(action === "approve" ? `Deposit disetujui. ${formatRupiah(Number(ticket?.amount) || Number(ticket?.transferAmount) || 0)} masuk ke saldo pemohon. Saldo Utama tidak berkurang.` : "Tiket dibatalkan.");
     onChanged();
   };
   return (
@@ -107,6 +130,8 @@ export function OpsDashboardPage() {
   const [providerBalance, setProviderBalance] = useState<number | null>(null);
   const [feeBalance, setFeeBalance] = useState(0);
   const [reconciledGap, setReconciledGap] = useState<number | null>(null);
+  const [circulating, setCirculating] = useState<Circulating | null>(null);
+  const [providers, setProviders] = useState<ProviderCard[]>([]);
   const [feeChart, setFeeChart] = useState(() => buildThreeMonthSums([]));
   const [rollup, setRollup] = useState<{ days: { day: string; count: number }[]; today: { count: number; amount: number }; month: { count: number; amount: number }; pending: { count: number; amount: number } } | null>(null);
   const role = profile ? dbRoleToAppRole(profile.role) : "pending";
@@ -165,19 +190,24 @@ export function OpsDashboardPage() {
     (async () => {
       const session = await supabase.auth.getSession();
       const headers = { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` };
-      const [depositRes, walletRes] = await Promise.all([
+      const [depositRes, walletRes, reconcileRes] = await Promise.all([
         depositRequest("/api/deposits", "GET", session.data.session?.access_token ?? ""),
         fetch("/api/wallet", { headers }),
+        fetch(apiUrl("/api/wallet/reconcile"), { headers }),
       ]);
       const body = depositRes.ok ? depositRes.body : null;
       const wallet = walletRes.ok ? await walletRes.json() : null;
+      const reconcile = reconcileRes.ok ? await reconcileRes.json() : null;
       if (stop) return;
       if (Array.isArray(body?.tickets)) setTickets(body.tickets as CmsTicket[]);
       const money = !wallet || wallet.balanceUnavailable ? null : knownMoney(wallet.mainBalance ?? wallet.balance);
       if (money != null) setMainBalance(money);
-      setProviderBalance(wallet?.providerBalance == null ? null : Number(wallet.providerBalance));
+      const h2h = reconcile?.h2h ?? wallet?.providerBalance;
+      setProviderBalance(h2h == null ? null : Number(h2h));
       setFeeBalance(Number(wallet?.feeBalance) || 0);
-      setReconciledGap(wallet?.reconciledGap == null ? null : Number(wallet.reconciledGap));
+      setReconciledGap(reconcile?.gap ?? (wallet?.reconciledGap == null ? null : Number(wallet.reconciledGap)));
+      setCirculating(circulatingOf(reconcile));
+      setProviders(Array.isArray(reconcile?.providers) ? reconcile.providers : (Array.isArray(wallet?.providers) ? wallet.providers : []));
       setCmsReady(true);
     })();
     return () => { stop = true; };
@@ -188,17 +218,28 @@ export function OpsDashboardPage() {
       void (async () => {
         const session = await supabase.auth.getSession();
         const headers = { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` };
-        const [walletRes, depositRes] = await Promise.all([
+        const [walletRes, depositRes, reconcileRes] = await Promise.all([
           fetch("/api/wallet", { headers }),
           depositRequest("/api/deposits", "GET", session.data.session?.access_token ?? ""),
+          fetch(apiUrl("/api/wallet/reconcile"), { headers }),
         ]);
         if (walletRes.ok) {
           const wallet = await walletRes.json();
           const money = wallet.balanceUnavailable ? null : knownMoney(wallet.mainBalance ?? wallet.balance);
           if (money != null) setMainBalance(money);
-          setProviderBalance(wallet?.providerBalance == null ? null : Number(wallet.providerBalance));
           setFeeBalance(Number(wallet?.feeBalance) || 0);
-          setReconciledGap(wallet?.reconciledGap == null ? null : Number(wallet.reconciledGap));
+          if (!reconcileRes.ok) {
+            setProviderBalance(wallet?.providerBalance == null ? null : Number(wallet.providerBalance));
+            setReconciledGap(wallet?.reconciledGap == null ? null : Number(wallet.reconciledGap));
+            if (Array.isArray(wallet?.providers)) setProviders(wallet.providers);
+          }
+        }
+        if (reconcileRes.ok) {
+          const reconcile = await reconcileRes.json();
+          setCirculating(circulatingOf(reconcile));
+          setProviderBalance(reconcile?.h2h == null ? null : Number(reconcile.h2h));
+          setReconciledGap(reconcile?.gap ?? null);
+          if (Array.isArray(reconcile?.providers)) setProviders(reconcile.providers);
         }
         if (depositRes.ok) setTickets((depositRes.body.tickets ?? []) as CmsTicket[]);
       })();
@@ -236,10 +277,10 @@ export function OpsDashboardPage() {
         { label: "Total Outstanding", value: txWaiting ? "—" : formatRupiah(pendingAmount), hint: "Transaksi pending jaringan", href: "/outstanding", icon: BadgeAlert, tone: "from-rose-500 to-pink-600" },
       ]
     : [
-        { label: "Transaksi Hari Ini", value: txWaiting ? "—" : formatRupiah(todayAmount), hint: `${todayCount} transaksi`, href: "/transaksi", icon: Activity, tone: "from-sky-500 to-cyan-600" },
-        { label: "Transaksi Bulan Ini", value: txWaiting ? "—" : formatRupiah(monthAmount), hint: `${monthCount} transaksi`, href: "/rekap", icon: CalendarDays, tone: "from-violet-600 to-purple-700" },
-        { label: "CMS", value: cmsWaiting ? "—" : formatRupiah(cmsTotal), hint: "Setoran disetujui", href: "/setoran", icon: Landmark, tone: "from-amber-500 to-orange-600" },
-        { label: "Total Outstanding", value: txWaiting ? "—" : formatRupiah(pendingAmount), hint: "Transaksi pending", href: "/outstanding", icon: BadgeAlert, tone: "from-rose-500 to-pink-600" },
+        { label: "Saldo Penyedia H2H", value: providerBalance == null ? "Belum terbaca" : formatRupiah(providerBalance), hint: providers.length ? providers.map((item) => `${item.name}${item.role ? ` ${item.role}` : ""} ${item.balance == null ? "belum terbaca" : formatRupiah(item.balance)}`).join(" · ") : "RajaBiller jalur utama + DigiFlazz cadangan", href: "/setoran", icon: Landmark, tone: "from-sky-500 to-cyan-600" },
+        { label: "Total Saldo Beredar", value: circulating ? formatRupiah(circulating.network) : "—", hint: circulating ? `Mitra ${formatRupiah(circulating.mitra)} · Sub Mitra ${formatRupiah(circulating.submitra)} · Loket ${formatRupiah(circulating.loket)}` : "Mitra, Sub Mitra, dan Loket", href: "/setoran", icon: Wallet, tone: "from-violet-600 to-purple-700" },
+        { label: "Saldo Utama / Akumulasi Fee", value: mainBalance == null ? "—" : formatRupiah(mainBalance + feeBalance), hint: "Fee transaksi sukses. Tidak berkurang saat deposit disetujui.", href: "/laporan-fee", icon: Activity, tone: "from-amber-500 to-orange-600" },
+        { label: "Transaksi & Pending", value: txWaiting ? "—" : formatRupiah(todayAmount), hint: txWaiting ? "Memuat ringkasan transaksi" : `Hari ini ${todayCount} transaksi · bulan ini ${formatRupiah(monthAmount)} · pending ${formatRupiah(pendingAmount)}`, href: "/transaksi", icon: BadgeAlert, tone: "from-emerald-500 to-teal-600" },
       ];
   return (
     <PageContainer className="flex h-full min-h-0 flex-1 flex-col">
@@ -250,7 +291,7 @@ export function OpsDashboardPage() {
         <div className="min-w-0">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-200">{role === "submitra" ? "Saldo" : "Saldo Utama"}</div>
           <div className="text-lg font-bold leading-none tabular-nums">{mainBalance === null ? "—" : formatRupiah(mainBalance)}</div>
-          {role === "superadmin" && <div className="mt-1 text-[11px] text-amber-100/80">Akumulasi selisih admin {mainBalance == null ? "—" : formatRupiah(mainBalance + feeBalance)} · {providerBalance == null ? "Saldo H2H belum terbaca" : `Saldo H2H ${formatRupiah(providerBalance)}`}{reconciledGap == null ? "" : reconciledGap < -1000 ? ` · H2H kurang ${formatRupiah(-reconciledGap)} dari saldo beredar` : reconciledGap > 1000 ? ` · H2H lebih ${formatRupiah(reconciledGap)} dari saldo beredar` : " · H2H menutup saldo beredar"}</div>}
+          {role === "superadmin" && <div className="mt-1 text-[11px] text-amber-100/80">Akumulasi fee dari transaksi sukses. Tidak berkurang saat deposit disetujui.{reconciledGap == null ? "" : reconciledGap < 0 ? ` Posisi H2H: Perlu Top-Up ${formatRupiah(-reconciledGap)}.` : " Posisi H2H: Aman."}</div>}
         </div>
         {role === "mitra" && tickets.some((ticket) => ticket.loketId === profile.id) && (
           <button type="button" onClick={() => { window.location.hash = "/deposit"; }} className="hidden rounded-lg bg-white/10 px-3 py-1 text-left text-[11px] leading-snug sm:block">
@@ -277,7 +318,7 @@ export function OpsDashboardPage() {
                 <Icon size={16} />
               </div>
               <div className="mt-1 text-xl font-bold leading-tight">{card.value}</div>
-              <div className="mt-0.5 truncate text-[11px] text-white/80">{card.hint}</div>
+              <div className={`mt-0.5 text-[11px] text-white/80 ${role === "superadmin" ? "line-clamp-2" : "truncate"}`}>{card.hint}</div>
               <button type="button" onClick={() => { window.location.hash = card.href; }} className="mt-1.5 self-start text-[11px] font-bold underline decoration-white/50 underline-offset-2">Selengkapnya</button>
             </article>
           );
@@ -287,18 +328,23 @@ export function OpsDashboardPage() {
         void (async () => {
           const session = await supabase.auth.getSession();
           const headers = { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` };
-          const [depositRes, walletRes] = await Promise.all([
+          const [depositRes, walletRes, reconcileRes] = await Promise.all([
             depositRequest("/api/deposits", "GET", session.data.session?.access_token ?? ""),
             fetch("/api/wallet", { headers }),
+            fetch(apiUrl("/api/wallet/reconcile"), { headers }),
           ]);
           const body = depositRes.ok ? depositRes.body : null;
           const wallet = walletRes.ok ? await walletRes.json() : null;
+          const reconcile = reconcileRes.ok ? await reconcileRes.json() : null;
           if (Array.isArray(body?.tickets)) setTickets(body.tickets as CmsTicket[]);
           const money = !wallet || wallet.balanceUnavailable ? null : knownMoney(wallet.mainBalance ?? wallet.balance);
           if (money != null) setMainBalance(money);
-          setProviderBalance(wallet?.providerBalance == null ? null : Number(wallet.providerBalance));
+          const h2h = reconcile?.h2h ?? wallet?.providerBalance;
+          setProviderBalance(h2h == null ? null : Number(h2h));
           setFeeBalance(Number(wallet?.feeBalance) || 0);
-          setReconciledGap(wallet?.reconciledGap == null ? null : Number(wallet.reconciledGap));
+          setReconciledGap(reconcile?.gap ?? (wallet?.reconciledGap == null ? null : Number(wallet.reconciledGap)));
+          setCirculating(circulatingOf(reconcile));
+          setProviders(Array.isArray(reconcile?.providers) ? reconcile.providers : (Array.isArray(wallet?.providers) ? wallet.providers : []));
         })();
       }} />}
       {role === "superadmin" ? (

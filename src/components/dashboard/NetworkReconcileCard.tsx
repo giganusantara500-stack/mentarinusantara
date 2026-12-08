@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 
 interface ProviderBalance {
   name: string;
+  role?: string;
   balance: number | null;
   error?: string;
 }
@@ -68,7 +69,8 @@ export function NetworkReconcileCard() {
     : safety === "topup"
       ? "bg-amber-100 text-amber-900"
       : "bg-slate-100 text-slate-600";
-  const safetyLabel = safety === "aman" ? "Aman" : safety === "topup" ? "Perlu Top-up H2H" : "Belum terbaca";
+  const safetyLabel = safety === "aman" ? "Aman" : safety === "topup" ? "Perlu Top-Up H2H" : "Belum terbaca";
+  const shortfall = data?.safety === "topup" && data.gap != null ? Math.abs(data.gap) : null;
 
   return (
     <Card className="mb-4">
@@ -93,7 +95,7 @@ export function NetworkReconcileCard() {
           <div className="rounded-xl border border-slate-200 px-3 py-3">
             <div className="text-xs text-slate-500">Total Saldo Penyedia H2H</div>
             <div className="text-2xl font-black text-slate-950">{money(data?.h2h ?? null)}</div>
-            <p className="mt-1 text-xs text-slate-500">{data?.h2hError || "Siap ditambah bila ada penyedia lain."}</p>
+            <p className="mt-1 text-xs text-slate-500">{data?.h2hError || "RajaBiller (Jalur Utama) + DigiFlazz (Cadangan)."}</p>
           </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -109,7 +111,7 @@ export function NetworkReconcileCard() {
         {data?.providers && data.providers.length > 0 && (
           <div className="grid gap-3 sm:grid-cols-2">
             {data.providers.map((provider) => (
-              <Metric key={provider.name} label={`Penyedia ${provider.name}`} value={money(provider.balance)} hint={provider.error || "Saldo yang siap dipakai untuk pembayaran."} />
+              <Metric key={provider.name} label={`${provider.name}${provider.role ? ` · ${provider.role}` : ""}`} value={money(provider.balance)} hint={provider.error || "Saldo nyata penyedia. Bukan angka simulasi."} />
             ))}
           </div>
         )}
@@ -121,8 +123,11 @@ export function NetworkReconcileCard() {
           <p className="mt-2 text-sm leading-6 text-slate-700">
             Saldo penyedia H2H {money(data?.h2h ?? null)}. Saldo beredar {data ? formatRupiah(data.users) : "—"}. Selisih {money(data?.gap ?? null)}.
           </p>
+          {shortfall != null && (
+            <p className="mt-1 text-sm font-semibold text-amber-900">Perlu Top-Up H2H sebesar {formatRupiah(shortfall)}.</p>
+          )}
           <p className="mt-1 text-xs leading-5 text-slate-500">
-            Selisih positif berarti saldo penyedia menutup saldo beredar. Angka negatif berarti perlu top-up penyedia sebesar selisih itu. Saldo Utama tidak dijumlahkan ke saldo beredar.
+            Status Aman bila saldo RajaBiller ditambah DigiFlazz menutup saldo beredar. Saldo Utama tidak dijumlahkan ke saldo beredar dan tidak berkurang saat deposit disetujui.
           </p>
         </div>
       </div>

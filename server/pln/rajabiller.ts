@@ -34,6 +34,34 @@ export function rajabillerReady() {
   return Boolean(config.baseUrl && config.uid && config.pin);
 }
 
+const balanceCache: { at: number; balance: number | null; error: string } = { at: 0, balance: null, error: "" };
+
+export async function rajabillerBalance(fresh = false) {
+  if (!rajabillerReady()) return { balance: null as number | null, error: "RajaBiller belum dikonfigurasi." };
+  if (!fresh && balanceCache.at > 0 && Date.now() - balanceCache.at < 60_000) {
+    return { balance: balanceCache.balance, error: balanceCache.error };
+  }
+  try {
+    const response = await postRajabiller("balance", {}, 8_000);
+    const raw = pick(response.json, ["saldo", "balance", "deposit"]);
+    const rc = text(pick(response.json, ["rc"]));
+    const statusText = text(pick(response.json, ["status", "message"]));
+    const balance = rupiah(raw);
+    if (raw == null || raw === "" || (rc && rc !== "00" && rc !== "0") || (balance <= 0 && /gagal|invalid|salah/i.test(statusText))) {
+      balanceCache.at = Date.now();
+      balanceCache.balance = null;
+      balanceCache.error = statusText || "Saldo RajaBiller tidak terbaca.";
+      return { balance: null, error: balanceCache.error };
+    }
+    balanceCache.at = Date.now();
+    balanceCache.balance = balance;
+    balanceCache.error = "";
+    return { balance, error: "" };
+  } catch {
+    return { balance: balanceCache.balance, error: "Saldo RajaBiller tidak dapat dihubungi." };
+  }
+}
+
 function recordsOf(payload: unknown) {
   const root = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
   const nested = [root.data, root.result, root.detail].filter((item) => item && typeof item === "object" && !Array.isArray(item)) as Record<string, unknown>[];
@@ -104,7 +132,7 @@ export function billFromRajabiller(payload: unknown, product: PlnProduct, custom
     tariff,
     power,
     period: text(pick(payload, ["blth", "periode", "period"])) || [tariff, power].filter(Boolean).join(" "),
-    token: text(pick(payload, ["token", "token_pln", "sn", "stroom"])),
+    token: text(pick(payload, ["token", "token_pln", "tokenpln", "kode_token", "notoken", "voucher", "stroom", "sn"])),
     kwh: text(pick(payload, ["kwh", "jumlah_kwh", "jmlkwh"])),
     ...money,
     ref: text(pick(payload, ["ref1", "ref", "refid", "trxid"])) || "",
@@ -144,19 +172,34 @@ export async function rajabillerCall(input: {
   sellAdmin: number;
   paying: boolean;
 }) {
-  const config = rajabillerConfig();
+  return rajabillerSkuCall({ ...input, produk: rajabillerConfig().codes[input.product] });
+}
+
+export async function rajabillerSkuCall(input: {
+  action: "cek" | "bayar" | "beli" | "cek_status";
+  produk: string;
+  product: PlnProduct;
+  customerNumber: string;
+  ref: string;
+  nominal?: number;
+  tahun?: string;
+  sellAdmin: number;
+  paying: boolean;
+}) {
   const nominal = input.nominal && input.nominal > 0 ? String(input.nominal) : "";
   const body: Record<string, string> = {
-    produk: config.codes[input.product],
+    produk: input.produk,
     idpel: input.customerNumber,
     ref1: input.ref.slice(0, 100),
   };
   if (nominal) body.nominal = nominal;
-  const timeout = input.paying ? config.payTimeoutMs : config.inquiryTimeoutMs;
+  if (input.tahun && /^\d{4}$/.test(input.tahun)) body.tahun = input.tahun;
+  const timeout = input.paying ? rajabillerConfig().payTimeoutMs : rajabillerConfig().inquiryTimeoutMs;
   const response = await postRajabiller(input.action, body, timeout);
   const bill = billFromRajabiller(response.json, input.product, input.customerNumber, input.sellAdmin, response.httpStatus, input.paying);
+  bill.sku = input.produk;
   if (!bill.ref) bill.ref = input.ref;
-  console.log(`[pln] rajabiller ${input.action} ${input.product} id···${input.customerNumber.slice(-4)} rc=${bill.rc || "-"} ${bill.phase}`);
+  console.log(`[h2h] rajabiller ${input.action} ${input.produk} id···${input.customerNumber.slice(-4)} rc=${bill.rc || "-"} ${bill.phase}`);
   return bill;
 }
 

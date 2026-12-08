@@ -12,4 +12,7 @@ export const PDAM_AREAS = [
   "Kota Batam", "Kota Batu", "Kota Bogor", "Kota Cilegon", "Kota Cirebon", "Kota Denpasar",
   "Kota Depok", "Kota Madiun", "Kota Magelang", "Kota Malang", "Kota Pekalongan",
   "Kota Yogyakarta", "Mataram", "Palembang",
+  "Kab. Banjarnegara", "Kab. Blora", "Kab. Boyolali", "Kab. Banyumas", "Kab. Brebes", "Kab. Cilacap",
+  "Kab. Grobogan", "Kab. Jepara", "Kab. Kebumen", "Kab. Kendal", "Kab. Klaten", "Kota Salatiga",
+  "Kota Semarang", "Kota Solo", "Kota Surakarta", "Kota Tegal",
 ];

@@ -5,6 +5,7 @@ import { LIVE_PENDING_MS } from "../src/lib/saleWindow";
 import { networkLoketIds, touchActivity } from "./accountAdmin";
 import { attachSaleReceipts, omitFeeBreakdown, requestedMode, runBillerPayment, syncPendingSales } from "./biller";
 import { digiflazzDeposit } from "./digiflazz";
+import { rajabillerBalance } from "./pln/rajabiller";
 import { balancePayload, cancelOwnTicket, claimTicket, createTicket, decideTicket, distributeBalance, listMutations, listSimulations, moneySnapshot, PUSAT_ACCOUNT, readNetworkSales, readTickets, readWalletBalance, syncProviderDeposit, walletBalance, type DepositTicket, type LoketSale } from "./ledger";
 import { loketCodeFor } from "./loketCode";
 import { releaseJwtCollectives } from "./ops";
@@ -239,12 +240,13 @@ async function readPages(env: Env, path: string) {
 }
 
 export async function networkReconcile(env: Env, fresh = false) {
-  const [profiles, wallets, accounts, pending, provider] = await Promise.all([
+  const [profiles, wallets, accounts, pending, digi, raja] = await Promise.all([
     readPages(env, "profiles?select=id,role,is_active,status").then((rows) => rows ?? readPages(env, "profiles?select=id,role,status")),
     readPages(env, "wallets?select=user_id,balance,status"),
     readPages(env, "platform_accounts?select=id,balance&id=in.(__pusat__,__fee__)"),
     readPages(env, `transactions?select=amount&status=eq.pending&created_at=gte.${encodeURIComponent(new Date(Date.now() - LIVE_PENDING_MS).toISOString())}`),
     digiflazzDeposit(fresh).catch(() => ({ balance: null as number | null, error: "Saldo DigiFlazz tidak dapat dihubungi." })),
+    rajabillerBalance(fresh).catch(() => ({ balance: null as number | null, error: "Saldo RajaBiller tidak dapat dihubungi." })),
   ]);
   if (!profiles || !wallets || !accounts) return { error: "Saldo jaringan belum terbaca. Muat ulang." };
   const active = new Set<string>();
@@ -276,12 +278,17 @@ export async function networkReconcile(env: Env, fresh = false) {
   let outstanding = 0;
   for (const row of pending ?? []) outstanding += Math.round(Number(row.amount) || 0);
   const users = tiers.loket + tiers.submitra + tiers.mitra;
-  const h2h = provider.balance == null ? null : Math.round(provider.balance);
-  const providers = [{ name: "DigiFlazz", balance: h2h, error: provider.error || "" }];
-  const h2hTotal = h2h;
+  const providers = [
+    { name: "RajaBiller", role: "Jalur Utama", balance: raja.balance == null ? null : Math.round(raja.balance), error: raja.error || "" },
+    { name: "DigiFlazz", role: "Cadangan", balance: digi.balance == null ? null : Math.round(digi.balance), error: digi.error || "" },
+  ];
+  const h2hTotal = providers.every((item) => item.balance != null)
+    ? providers.reduce((sum, item) => sum + (item.balance || 0), 0)
+    : null;
   const feePool = utama + fee;
   const gap = h2hTotal == null ? null : h2hTotal - users;
-  const safety = h2hTotal == null ? "unknown" : h2hTotal + 1000 < users ? "topup" : "aman";
+  const safety = h2hTotal == null ? "unknown" : h2hTotal >= users ? "aman" : "topup";
+  const h2hError = providers.map((item) => item.error).filter(Boolean).join(" ");
   return {
     loket: tiers.loket,
     submitra: tiers.submitra,
@@ -294,8 +301,8 @@ export async function networkReconcile(env: Env, fresh = false) {
     outstandingCount: pending?.length ?? 0,
     outstandingReady: pending != null,
     h2h: h2hTotal,
-    h2hName: providers.map((item) => item.name).join(", "),
-    h2hError: provider.error || "",
+    h2hName: "RajaBiller + DigiFlazz",
+    h2hError,
     providers,
     cover: h2hTotal,
     gap,
@@ -537,23 +544,32 @@ export async function handleDepositRequest(method: string, pathname: string, bod
     const own = ownRead.balance;
     const mainBalance = mainRead.balance;
     const shown = caller.role === "super_admin" ? mainBalance : own;
-    const provider = caller.role === "super_admin" ? await digiflazzDeposit().catch(() => ({ balance: null as number | null, error: "Saldo DigiFlazz tidak dapat dihubungi." })) : { balance: null as number | null, error: "" };
+    const [provider, rajaProvider] = caller.role === "super_admin"
+      ? await Promise.all([
+        digiflazzDeposit().catch(() => ({ balance: null as number | null, error: "Saldo DigiFlazz tidak dapat dihubungi." })),
+        rajabillerBalance().catch(() => ({ balance: null as number | null, error: "Saldo RajaBiller tidak dapat dihubungi." })),
+      ])
+      : [{ balance: null as number | null, error: "" }, { balance: null as number | null, error: "" }];
     const feeRead = caller.role === "super_admin" ? await readWalletBalance(env, caller.id, "__fee__") : { balance: 0, unavailable: false, status: 200 };
     const feeBalance = feeRead.balance;
     const snapshot = caller.role === "super_admin" ? await moneySnapshot(env, caller.id) : null;
     const networkBalance = snapshot?.wallets ?? 0;
     const providerUsed = snapshot?.providerUsed ?? 0;
-    const liveProvider = provider.balance;
+    const liveProvider = provider.balance != null && rajaProvider.balance != null ? Math.round(provider.balance) + Math.round(rajaProvider.balance) : null;
     const circulating = snapshot?.wallets ?? 0;
-    const reconciledGap = liveProvider == null ? null : Math.round(liveProvider) - circulating;
+    const reconciledGap = liveProvider == null ? null : liveProvider - circulating;
     return {
       status: 200,
       body: {
         ...balancePayload(shown),
         ...(mainBalance == null ? { mainBalanceUnavailable: true } : { mainBalance }),
         loketCode,
-        providerBalance: provider.balance,
-        providerError: provider.error,
+        providerBalance: liveProvider,
+        providerError: [rajaProvider.error, provider.error].filter(Boolean).join(" "),
+        providers: caller.role === "super_admin" ? [
+          { name: "RajaBiller", role: "Jalur Utama", balance: rajaProvider.balance, error: rajaProvider.error },
+          { name: "DigiFlazz", role: "Cadangan", balance: provider.balance, error: provider.error },
+        ] : [],
         ...(feeBalance == null ? {} : { feeBalance }),
         ...(feeBalance != null && mainBalance != null ? { feePool: mainBalance + feeBalance } : {}),
         networkBalance: circulating,

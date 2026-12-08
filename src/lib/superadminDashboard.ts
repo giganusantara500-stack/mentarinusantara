@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { accountHolderName } from "./brand";
 import { useAuth } from "./auth";
 import { supabase } from "./supabase";
 import type { TransactionRow } from "./hooks";
@@ -81,7 +82,7 @@ export function useSuperAdminDashboard(start: string, end: string, root: string 
         .map((row) => ({
           ...row,
           role: row.role === "sub_mitra" ? "submitra" : row.role,
-          name: row.username === "giganusantara" ? "Giga Mentari Nusantara" : (row.username || "Tanpa nama"),
+          name: accountHolderName(row.username, row.username || "Tanpa nama"),
           active: row.is_active !== false && row.status !== "suspended",
         }));
       const accounts = profiles.filter((row) => row.role === "mitra" || row.role === "submitra" || row.role === "loket");

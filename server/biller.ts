@@ -1,10 +1,12 @@
-import { foldLabel, resolveCollectiveProduct } from "../src/lib/billerCatalog";
+import { faceValue, foldLabel, resolveCollectiveProduct } from "../src/lib/billerCatalog";
 import { billIsPaid, callbackKeys, digiflazzReady, displayToken, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, providerDepositExplanation, providerDepositShort, quoteFrom, resolveBuyerSku, sameSecret, statusDigiflazz, type DigiKind, type DigiQuote } from "./digiflazz";
 import { balancePayload, listNetworkSales, listSimulations, readNetworkSales, recordLoketSale, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
 import { stampSaleBook } from "./reporting";
 import { ownerCollectives } from "./ops";
 import { inquirePln, payPln, plnPublicConfig, statusPln } from "./pln/router";
+import { rajabillerReady, rajabillerSkuCall } from "./pln/rajabiller";
 import { plnProductOf, type PlnBill } from "./pln/schema";
+import { rajaRoute, type RajaRoute } from "./rajabillerProducts";
 
 export type BillerMode = "simulation" | "h2h";
 export type PaymentStatus = "simulated" | "pending" | "success" | "failed" | "refunded";
@@ -137,17 +139,6 @@ function simulationBill(input: InquiryInput): BillQuote | null {
     providerCost: billAmount + billFine,
   };
 }
-
-const simulationProvider: BillerProvider = {
-  async inquire(input) {
-    const bill = simulationBill(input);
-    if (!bill) return { status: "not_found", message: "Nomor minimal 5 digit." };
-    return { status: "found", bill, providerRef: `sim-${input.customerNumber}` };
-  },
-  async submit() {
-    return { outcome: "success", message: "Simulasi tidak memanggil penyedia biller." };
-  },
-};
 
 function plainCustomerName(value: string) {
   const name = value.trim();
@@ -282,6 +273,12 @@ export function saleEconomics(input: {
   return { amount, tagihan, denda, adminFee, collfee, providerCost };
 }
 
+function bookOf(price: { amount: number; providerCost: number }) {
+  const sellPrice = Math.max(0, Math.round(price.amount) || 0);
+  const costPrice = Math.max(0, Math.min(sellPrice, Math.round(price.providerCost) || 0));
+  return { costPrice, sellPrice, profit: Math.max(0, sellPrice - costPrice) };
+}
+
 function billFromQuote(quote: DigiQuote, adminFee: number): BillQuote {
   const lineAmount = (quote.lines ?? []).reduce((sum, line) => sum + Math.max(0, Math.round(line.amount || 0)), 0);
   const lineFine = (quote.lines ?? []).reduce((sum, line) => sum + Math.max(0, Math.round(line.denda || 0)), 0);
@@ -341,6 +338,83 @@ async function paceInquiry() {
   if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
 }
 
+async function inquireOpened(input: InquiryInput) {
+  const route = rajaRoute(input.category, input.product, clean(input.taxYear));
+  if (!route || !rajabillerReady()) return null;
+  const customerNumber = inquiryCustomer(input.category, input.product, input.customerNumber);
+  const refId = clean(input.refId) || newRefId();
+  if (route.quoteOnly) {
+    const amount = route.nominal || faceValue(input.product);
+    if (amount < 1000) return null;
+    return {
+      status: "found" as const,
+      message: "Produk RajaBiller siap dibayar.",
+      providerRef: refId,
+      buyerSkuCode: route.code,
+      provider: "rajabiller",
+      bill: {
+        customerName: "",
+        period: "",
+        amount,
+        denda: 0,
+        adminFee: input.adminFee,
+        collfee: 0,
+        total: amount + input.adminFee,
+        providerCost: amount,
+        provider: "rajabiller",
+        billerUsed: "rajabiller",
+      },
+    };
+  }
+  try {
+    const row = await askRaja(route, customerNumber, refId, input.adminFee, false);
+    const closed = row.phase === "unavailable" || row.phase === "pending" || (row.phase === "failed" && /produk|gangguan|tidak tersedia|tidak aktif|belum/i.test(row.message));
+    if (closed) {
+      console.log(`[h2h] fallback digiflazz ${route.code} ${row.phase}`);
+      return null;
+    }
+    const status = row.phase === "found" || row.phase === "paid" || row.phase === "not_found" ? row.phase : "unavailable";
+    if (status === "unavailable") return null;
+    return { status, message: row.message, bill: billFromPln(row), providerRef: row.ref || refId, buyerSkuCode: route.code, provider: "rajabiller" as const };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "gangguan";
+    console.log(`[h2h] rajabiller putus ${detail.replace(/\s+/g, " ").slice(0, 140)}`);
+    return null;
+  }
+}
+
+function askRaja(route: RajaRoute, customerNumber: string, ref: string, sellAdmin: number, paying: boolean) {
+  return rajabillerSkuCall({
+    action: paying ? "bayar" : "cek",
+    produk: route.code,
+    product: route.kind === "prepaid" ? "prepaid" : "postpaid",
+    customerNumber,
+    ref,
+    nominal: route.quoteOnly ? 0 : route.nominal,
+    tahun: route.tahun,
+    sellAdmin,
+    paying,
+  });
+}
+
+async function payOpened(input: InquiryInput & { clientRef: string; bill: BillQuote; providerRef?: string; provider?: string }) {
+  const chosen = namedBiller(clean(input.provider)) || namedBiller(clean(input.bill.billerUsed)) || namedBiller(clean(input.bill.provider));
+  if (chosen === "digiflazz") return null;
+  const route = rajaRoute(input.category, input.product, clean(input.taxYear));
+  if (!route || !rajabillerReady()) {
+    return chosen === "rajabiller" ? { outcome: "failed" as const, message: "RajaBiller belum dikonfigurasi. Saldo tidak dipotong." } : null;
+  }
+  if (chosen && chosen !== "rajabiller") return null;
+  try {
+    const row = await askRaja(route, input.customerNumber, clean(input.providerRef) || input.clientRef, input.adminFee, true);
+    const outcome = row.phase === "success" ? "success" as const : row.phase === "pending" ? "pending" as const : "failed" as const;
+    console.log(`[h2h] bayar rajabiller ${route.code} ${outcome}`);
+    return { outcome, providerRef: row.ref, message: row.message, bill: billFromPln(row), sn: row.token || "" };
+  } catch {
+    return { outcome: "pending" as const, message: "Jawaban RajaBiller tertunda. Saldo belum dipotong sampai status berhasil." };
+  }
+}
+
 const h2hProvider: BillerProvider = {
   async inquire(input) {
     if (plnProductOf(input.category, input.product)) {
@@ -356,6 +430,8 @@ const h2hProvider: BillerProvider = {
       console.log(`[pln] inquiry ${row.billerUsed} ${row.product} ${status}`);
       return { status, message: row.message, bill: billFromPln(row), providerRef: row.ref, buyerSkuCode: row.sku, provider: row.billerUsed };
     }
+    const opened = await inquireOpened(input);
+    if (opened) return opened;
     if (!digiflazzReady()) return { status: "unavailable", message: "Username atau API key DigiFlazz belum diisi di server VPS. Saldo tidak berubah." };
     const kind = productKind(input.category, input.product, clean(input.kind));
     const sku = await resolveBuyerSku(kind, input.category, input.product, clean(input.buyerSkuCode));
@@ -421,8 +497,10 @@ const h2hProvider: BillerProvider = {
       });
       const outcome = row.phase === "success" ? "success" : row.phase === "pending" ? "pending" : "failed";
       console.log(`[pln] bayar ${row.billerUsed} ${row.product} ${outcome} ref···${(row.ref || input.clientRef).slice(-6)}`);
-      return { outcome, providerRef: row.ref, message: row.message, bill: billFromPln(row), sn: row.token || row.serial };
+      return { outcome, providerRef: row.ref, message: row.message, bill: billFromPln(row), sn: row.token || "" };
     }
+    const opened = await payOpened(input);
+    if (opened) return opened;
     if (!digiflazzReady()) return { outcome: "failed", message: "Username atau API key DigiFlazz belum diisi di server VPS." };
     try {
       const quote = await payDigiflazz({
@@ -441,20 +519,30 @@ const h2hProvider: BillerProvider = {
   },
 };
 
-function providerFor(mode: BillerMode) {
-  return mode === "h2h" ? h2hProvider : simulationProvider;
-}
-
 export function requestedMode(value: unknown): BillerMode {
   return value === "production" || value === "h2h" || value === "digiflazz" ? "h2h" : "simulation";
 }
 
-export async function inquireBill(mode: BillerMode, input: InquiryInput) {
-  return providerFor(mode).inquire(input);
+export async function inquireBill(_mode: BillerMode, input: InquiryInput) {
+  return h2hProvider.inquire(input);
+}
+
+function namedBiller(value: string) {
+  const name = value.trim().toLowerCase();
+  return name === "rajabiller" || name === "digiflazz" ? name : "";
+}
+
+function plnToken(...parts: string[]) {
+  const shown = displayToken(...parts);
+  const piece = shown.split(" / ").map((item) => item.trim()).find((item) => {
+    const digits = item.replace(/\D/g, "");
+    return digits.length >= 16 && digits.length <= 24;
+  });
+  return piece || "";
 }
 
 export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: BillerMode, input: PayInput) {
-  if (mode === "simulation") {
+  if (mode === "simulation" && /^transfer\b/i.test(input.category)) {
     const quote = simulationBill({ ...input, customerNumber: input.customerNumber });
     const amount = Number(input.amount) || quote?.total || 0;
     const result = await recordLoketSale(env, actorId, {
@@ -499,7 +587,7 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
     collfee: inquiry.bill.collfee,
     providerCost: inquiry.bill.providerCost,
   });
-  const billerUsed = clean(input.provider) || clean(inquiry.bill.billerUsed) || clean(inquiry.bill.provider) || (plnProductOf(input.category, input.product) ? "digiflazz" : "");
+  const billerUsed = namedBiller(clean(input.provider)) || namedBiller(clean(inquiry.bill.billerUsed)) || namedBiller(clean(inquiry.bill.provider));
   const receipt: DigiMeta = {
     buyerSkuCode: sku,
     kind,
@@ -566,9 +654,13 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
   const charged = submitted.bill && submitted.bill.total >= 1000 ? submitted.bill : inquiry.bill;
   const providerCost = settledProviderCost(charged.providerCost, priced.providerCost, priced.amount);
   let outcome: "pending" | "success" | "failed" = submitted.outcome === "pending" ? "pending" : submitted.outcome;
-  let providerSn = displayToken(submitted.sn || "");
-  if (providerSn && outcome !== "failed") outcome = "success";
-  if (outcome === "failed" && billerUsed === "rajabiller") {
+  const plnPrepaid = kind === "prepaid" && Boolean(plnProductOf(input.category, input.product));
+  let providerSn = plnPrepaid
+    ? plnToken(submitted.sn || "", charged.token || "", charged.receipt || "", submitted.message || "")
+    : displayToken(submitted.sn || "", charged.token || "", charged.receipt || "");
+  if (plnPrepaid && providerSn && outcome !== "failed") outcome = "success";
+  if (plnPrepaid && !providerSn && outcome === "success") outcome = "pending";
+  if (outcome === "failed" && billerUsed === "rajabiller" && plnProductOf(input.category, input.product)) {
     try {
       const checked = await statusPln({
         category: input.category,
@@ -580,10 +672,10 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
         provider: "rajabiller",
         sku,
       });
-      const checkedSn = displayToken(checked?.token || "");
-      if (checked && (checked.phase === "success" || checked.phase === "paid" || checkedSn)) {
+      const checkedSn = plnToken(checked?.token || "", checked?.receipt || "", checked?.message || "");
+      if (checked && checkedSn && (checked.phase === "success" || checked.phase === "paid")) {
         outcome = "success";
-        providerSn = checkedSn || providerSn;
+        providerSn = checkedSn;
       } else if (checked?.phase === "failed" && outcome === "failed") {
         outcome = "failed";
       } else {
@@ -595,8 +687,8 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
   } else if (outcome === "failed") {
     try {
       const checked = quoteWithToken(await statusDigiflazz({ kind, sku, customerNumber: input.customerNumber, refId }));
-      const checkedSn = displayToken(checked.sn || "");
-      if (checked.outcome === "success" || checkedSn) {
+      const checkedSn = plnPrepaid ? plnToken(checked.sn || "", checked.message || "") : displayToken(checked.sn || "");
+      if ((!plnPrepaid && (checked.outcome === "success" || checkedSn)) || (plnPrepaid && checkedSn && checked.outcome !== "failed")) {
         outcome = "success";
         providerSn = checkedSn || providerSn;
       } else if (checked.outcome === "failed" && outcome === "failed") {
@@ -609,7 +701,7 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
     }
   }
   const depositShort = providerDepositShort(submitted.message || "");
-  if ((depositShort || kind === "prepaid") && !providerSn && outcome === "success") outcome = "pending";
+  if ((depositShort || plnPrepaid) && !providerSn && outcome === "success") outcome = "pending";
   const settledName = resolvedCustomerName(charged.customerName, customerName);
   if (pending.sale?.id && providerSn) {
     await rememberDigiflazz(env, pending.sale.id, { ...receipt, providerCost, customerName: settledName, sn: providerSn }).catch(() => undefined);
@@ -635,8 +727,13 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
     channel: "production",
     clientRef: refId,
   }, outcome);
-  const sn = providerSn || displayToken(receipt.sn || "");
-  if (settled.sale) await rememberDigiflazz(env, settled.sale.id, { ...receipt, providerCost, customerName: settledName, sn }).catch(() => undefined);
+  const sn = plnPrepaid ? providerSn : (providerSn || displayToken(receipt.sn || ""));
+  const book = outcome === "success" && recorded === "success"
+    ? bookOf(settledPrice)
+    : outcome === "failed"
+      ? { costPrice: 0, sellPrice: settledPrice.amount, profit: 0 }
+      : {};
+  if (settled.sale) await rememberDigiflazz(env, settled.sale.id, { ...receipt, providerCost, customerName: settledName, sn, ...book }).catch(() => undefined);
   if (outcome === "success" && recorded !== "success") {
     const balanceBlocked = /saldo/i.test(settled.error || "");
     return {
@@ -833,6 +930,9 @@ interface DigiMeta {
   billerUsed?: string;
   rc?: string;
   token?: string;
+  costPrice?: number;
+  sellPrice?: number;
+  profit?: number;
 }
 
 interface StoredDigiSale {
@@ -1153,8 +1253,9 @@ async function settleDigiflazzQuote(env: LedgerEnv, row: StoredDigiSale, quote: 
     console.log(`[bayar] sinkron pending ref···${tail}`);
     return { status: 200, body: { statusText: "pending", message: ready.message || "Pembayaran masih diproses. Saldo belum dipotong.", balance: balanceNow, sale: saleFromRow(row) } };
   }
-  const token = displayToken(ready.sn || "", meta.sn || "");
-  if (kind === "prepaid" && ready.outcome === "success" && !token) {
+  const plnPrepaid = kind === "prepaid" && Boolean(plnProductOf(row.category_slug_snapshot, row.product_name_snapshot));
+  const token = plnPrepaid ? plnToken(ready.sn || "", meta.sn || "", meta.token || "") : displayToken(ready.sn || "", meta.sn || "");
+  if (plnPrepaid && ready.outcome === "success" && !token) {
     console.log(`[bayar] sinkron token belum ada ref···${tail}`);
     return { status: 200, body: { statusText: "pending", message: "Token PLN belum terbaca. Saldo loket belum dipotong. Tekan Sinkronkan.", balance: balanceNow, sale: saleFromRow(row) } };
   }
@@ -1163,7 +1264,7 @@ async function settleDigiflazzQuote(env: LedgerEnv, row: StoredDigiSale, quote: 
   const amount = Number(row.amount) >= 1000 ? Number(row.amount) : (ready.total >= 1000 ? ready.total : Number(row.amount));
   const providerCost = settledProviderCost(ready.providerCost, storedCost, amount);
   const settledName = resolvedCustomerName(ready.customerName, meta.customerName || row.customer_name || "");
-  const sn = displayToken(ready.sn || "", meta.sn || "") || ready.sn || meta.sn || "";
+  const sn = plnPrepaid ? token : (displayToken(ready.sn || "", meta.sn || "") || ready.sn || meta.sn || "");
   if (outcome === "success" && sn) {
     await rememberDigiflazz(env, row.id, { ...meta, buyerSkuCode: sku, kind, customerNumber, refId, sn, providerCost, customerName: settledName }).catch(() => undefined);
   }
@@ -1182,6 +1283,19 @@ async function settleDigiflazzQuote(env: LedgerEnv, row: StoredDigiSale, quote: 
     channel: "production",
     clientRef: refId,
   }, outcome);
+  const pricedSync = saleEconomics({
+    amount,
+    tagihan: Number(meta.tagihan) || ready.amount || 0,
+    denda: Number(meta.denda) || ready.denda || 0,
+    adminFee: Number(meta.adminFee) || ready.adminFee || 0,
+    collfee: Number(meta.collfee) || 0,
+    providerCost,
+  });
+  const book = outcome === "success" && recorded === "success"
+    ? bookOf(pricedSync)
+    : outcome === "failed"
+      ? { costPrice: 0, sellPrice: pricedSync.amount, profit: 0 }
+      : {};
   await rememberDigiflazz(env, row.id, {
     ...meta,
     buyerSkuCode: sku,
@@ -1189,9 +1303,10 @@ async function settleDigiflazzQuote(env: LedgerEnv, row: StoredDigiSale, quote: 
     customerNumber,
     refId,
     sn,
-    providerCost,
+    providerCost: pricedSync.providerCost,
     customerName: settledName,
     providerAdmin: ready.adminFee > 0 ? ready.adminFee : meta.providerAdmin,
+    ...book,
   }).catch(() => undefined);
   const sale = settled.sale ? { ...settled.sale, sn, status: recorded || settled.sale.status, clientRef: settled.sale.clientRef || refId } : undefined;
   const balance = Number.isFinite(Number(settled.balance)) ? Number(settled.balance) : balanceNow;

@@ -1,0 +1,14 @@
+{
+  "appId": "id.giganusantara.mentari.loket",
+  "appName": "Mentari Nusantara",
+  "webDir": "dist",
+  "backgroundColor": "#0f172a",
+  "android": {
+    "backgroundColor": "#0f172a",
+    "allowMixedContent": false
+  },
+  "server": {
+    "androidScheme": "https",
+    "hostname": "loket.mentari.local"
+  }
+}

@@ -26,6 +26,9 @@ interface MoneyMeta {
   refId?: string;
   sn?: string;
   kind?: string;
+  costPrice?: number;
+  sellPrice?: number;
+  profit?: number;
 }
 
 function canonRole(value: unknown) {
@@ -191,6 +194,9 @@ export async function stampSaleBook(env: LedgerEnv, id: string, meta: MoneyMeta)
   if (meta.denda != null) facts.denda = num(meta.denda);
   if (meta.adminFee != null) facts.admin_fee = num(meta.adminFee);
   if (meta.collfee != null) facts.collfee = num(meta.collfee);
+  if (meta.costPrice != null) facts.cost_price = num(meta.costPrice);
+  if (meta.sellPrice != null) facts.sell_price = num(meta.sellPrice);
+  if (meta.profit != null) facts.profit = num(meta.profit);
   if (meta.period) facts.period = meta.period;
   if (meta.buyerSkuCode) facts.product_code = meta.buyerSkuCode;
   if (meta.refId) facts.reference_no = meta.refId;

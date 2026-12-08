@@ -27,9 +27,7 @@ function intEnv(name: string, fallback: number, min: number, max: number) {
 }
 
 function priority(): PlnProviderName[] {
-  const raw = (process.env.PLN_BILLER_PRIORITY || "digiflazz,rajabiller").split(",");
-  const names = raw.map((item) => item.trim().toLowerCase()).filter((item): item is PlnProviderName => item === "digiflazz" || item === "rajabiller");
-  return names.length > 0 ? [...new Set(names)] : ["digiflazz", "rajabiller"];
+  return ["rajabiller", "digiflazz"];
 }
 
 function cacheKey(input: PlnRequest, product: PlnProduct) {

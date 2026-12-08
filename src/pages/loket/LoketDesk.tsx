@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { freshAccessToken, sessionHeaders, supabase } from "@/lib/supabase";
 import { saveOwnAccount, useAuth } from "@/lib/auth";
@@ -23,10 +23,10 @@ const PRODUCTS: Record<string, string[]> = {
   PLN: ["Postpaid", "Nontaglis", "Prepaid 20", "Prepaid 50", "Prepaid 100", "Prepaid 200", "Prepaid 500", "Prepaid 1000", "Prepaid 2000", "Prepaid 3000", "Prepaid 5000"],
   Telkom: ["Telkom PSTN", "Speedy/Indihome", "IndiHome", "Telepon"],
   PDAM: PDAM_AREAS,
-  BPJS: ["BPJS Kesehatan", "BPJS Tenaga Kerja"],
+  BPJS: ["BPJS Kesehatan", "BPJS Tenaga Kerja", "BPJS Tenaga Kerja Denda", "Asuransi Kendaraan", "Asuransi IFG"],
   Finance: ["BAF Finance", "WOM Finance", "BCA Multifinance Mobil", "BCA Multifinance Motor", "Adira", "Mandiri Utama Finance", "Mega Finance", "Clipan Finance"],
   Gas: ["PGN", "Pertagas", "PGN 3000"],
-  "Pajak PBB": ["Pajak Daerah DKI Jakarta", "PBB Depok", "PBB Aceh Utara", "PBB Banyuwangi", "PBB Bandung", "PBB Surabaya"],
+  "Pajak PBB": ["PBB Jawa Tengah", "Pajak Daerah DKI Jakarta", "PBB Depok", "PBB Aceh Utara", "PBB Banyuwangi", "PBB Bandung", "PBB Surabaya"],
   "Internet & TV": ["Indihome", "Firstmedia", "Indovision", "MyRepublic", "CBN", "Transvision", "Biznet Home", "Iconnet"],
   Topup: ["Pulsa HP", "Data/Internet", "E-Money", "E-Wallet"],
   Telco: ["Tagihan Halo", "XL Postpaid", "Indosat Postpaid", "Three Postpaid", "Smartfren Postpaid"],
@@ -315,7 +315,10 @@ function billStatusDetail(row: GroupBill) {
 function presentCollectiveBill(row: GroupBill): GroupBill {
   const kind = billKind(row);
   if (kind === "paid" && row.status !== "LUNAS") return { ...row, status: "LUNAS", tagihan: 0, denda: 0, adminFee: 0, total: 0 };
-  if (kind === "unavailable") return { ...row, status: "LAINNYA", note: "BELUM TERSEDIA", tagihan: 0, denda: 0, adminFee: 0, total: 0 };
+  if (kind === "unavailable") {
+    if (row.status === "LAINNYA" && row.note === "BELUM TERSEDIA" && !row.tagihan && !row.denda && !row.adminFee && !row.total) return row;
+    return { ...row, status: "LAINNYA", note: "BELUM TERSEDIA", tagihan: 0, denda: 0, adminFee: 0, total: 0 };
+  }
   return row;
 }
 
@@ -325,8 +328,109 @@ function applyDeskAdmin(row: GroupBill, plnChoice: number): GroupBill {
   const denda = row.denda || 0;
   const tagihan = row.tagihan && row.tagihan > 0 ? row.tagihan : Math.max(0, (row.total || 0) - (row.adminFee || 0) - denda);
   if (tagihan < 1000 && row.total < 1000) return row;
-  return { ...row, tagihan, adminFee: admin, total: tagihan + denda + admin };
+  const total = tagihan + denda + admin;
+  if (row.tagihan === tagihan && row.denda === denda && row.adminFee === admin && row.total === total) return row;
+  return { ...row, tagihan, adminFee: admin, total };
 }
+
+function priceBill(row: GroupBill, plnChoice: number) {
+  return applyDeskAdmin(presentCollectiveBill(row), plnChoice);
+}
+
+function billFresh(bill: GroupBill | undefined, now = Date.now()) {
+  if (!bill?.checkedAt) return false;
+  if (bill.period === "Belum dicek" || bill.period === "Memuat") return false;
+  const ttl = bill.status === "LUNAS" ? PAID_TTL_MS : CHECK_TTL_MS;
+  return now - bill.checkedAt < ttl;
+}
+
+function displayBill(member: Member, bill: GroupBill | undefined, cache: Map<string, GroupBill>): GroupBill {
+  const name = storedName(member.name) || storedName(bill?.name || "");
+  const product = member.product || bill?.product || "";
+  const key = memberKey({ number: member.number, product });
+  if (bill && bill.period !== "Memuat" && quoteSettled(bill)) {
+    if (bill.name === name && (bill.product || "") === product) return bill;
+    const aligned = { ...bill, name, product };
+    const cached = cache.get(key);
+    if (
+      cached
+      && cached.name === aligned.name
+      && (cached.product || "") === (aligned.product || "")
+      && cached.total === aligned.total
+      && cached.status === aligned.status
+      && cached.note === aligned.note
+      && cached.period === aligned.period
+      && cached.checkedAt === aligned.checkedAt
+      && cached.adminFee === aligned.adminFee
+      && cached.tagihan === aligned.tagihan
+    ) return cached;
+    cache.set(key, aligned);
+    return aligned;
+  }
+  const note = bill?.period === "Memuat" ? "" : (bill?.note || "");
+  const cached = cache.get(key);
+  if (cached && cached.period === "Belum dicek" && cached.name === name && (cached.product || "") === product && cached.note === note && cached.number === member.number && !cached.total) return cached;
+  const created: GroupBill = { number: member.number, name, product, period: "Belum dicek", total: 0, status: "LAINNYA", providerRef: "", note };
+  cache.set(key, created);
+  return created;
+}
+
+const KOLEKTIF_ROW_HEIGHT = 40;
+const KOLEKTIF_OVERSCAN = 8;
+const KOLEKTIF_BATCH_SIZE = 4;
+
+const CollectiveBillRow = memo(function CollectiveBillRow({
+  row,
+  index,
+  selected,
+  paying,
+  busy,
+  pending,
+  plnAdmin,
+  onToggle,
+  onRecheck,
+  onRelease,
+}: {
+  row: GroupBill;
+  index: number;
+  selected: boolean;
+  paying: boolean;
+  busy: boolean;
+  pending: boolean;
+  plnAdmin: number;
+  onToggle: (key: string, checked: boolean) => void;
+  onRecheck: (key: string) => void;
+  onRelease: (key: string) => void;
+}) {
+  const priced = priceBill(row, plnAdmin);
+  const key = memberKey(row);
+  const kind = billKind(priced);
+  const ready = !pending;
+  const detail = !ready ? (busy ? "Memeriksa tagihan..." : "Menunggu giliran cek") : billStatusDetail(priced);
+  const label = !ready ? (busy ? "Memeriksa" : "Menunggu") : billStatusLabel(priced);
+  const loading = ready && priced.period === "Memuat";
+  return (
+    <tr style={{ height: KOLEKTIF_ROW_HEIGHT }} className="border-t border-slate-100 text-slate-700">
+      <td className="h-10 max-h-10 overflow-hidden px-1 py-0.5"><input type="checkbox" checked={ready && selected} disabled={!ready || paying} onChange={(event) => { if (ready) onToggle(key, event.target.checked); }} /></td>
+      <td className="h-10 max-h-10 overflow-hidden px-1 py-0.5 tabular-nums">{index + 1}</td>
+      <td className="h-10 max-h-10 truncate px-1 py-0.5 font-mono" title={row.number}>{row.number}</td>
+      <td className="h-10 max-h-10 truncate px-1 py-0.5" title={ready ? shownCustomer(priced.name) : ""}>{ready ? shownCustomer(priced.name) : "—"}</td>
+      <td className="h-10 max-h-10 min-w-[7.5rem] truncate px-1 py-0.5" title={ready ? (priced.menuProduct || priced.product || "") : ""}>{ready ? (priced.menuProduct || priced.product || canonicalCategory(priced.product)) : "—"}</td>
+      <td className="h-10 max-h-10 truncate px-1 py-0.5" title={ready ? monthOf(priced.period) : ""}>{ready ? compactPeriod(priced.period) : "—"}</td>
+      <td className="h-10 max-h-10 whitespace-nowrap px-1 py-0.5 text-right tabular-nums">{!ready || loading ? "—" : formatRupiah(priced.tagihan || 0)}</td>
+      <td className="h-10 max-h-10 whitespace-nowrap px-1 py-0.5 text-right tabular-nums">{!ready || loading ? "—" : formatRupiah(priced.adminFee || 0)}</td>
+      <td className="h-10 max-h-10 min-w-[11rem] whitespace-nowrap px-1 py-0.5 text-right font-semibold tabular-nums">{!ready || loading ? "—" : formatRupiah(priced.total)}</td>
+      <td className="h-10 max-h-10 overflow-hidden px-1 py-0.5 align-middle" title={detail}>
+        <div className="truncate text-[11px] font-semibold leading-4">{label}</div>
+        {detail !== label && <div className="truncate text-[10px] leading-4 text-slate-500">{detail}</div>}
+      </td>
+      <td className="h-10 max-h-10 whitespace-nowrap px-1 py-0.5 text-right">
+        {ready && (kind === "failed" || kind === "unavailable") && <button type="button" onClick={() => onRecheck(key)} disabled={paying} className="mr-1 text-[11px] font-semibold leading-4 text-sky-700 disabled:opacity-40">Cek</button>}
+        <button type="button" onClick={() => onRelease(key)} className="text-[11px] font-semibold leading-4 text-rose-600">Keluarkan</button>
+      </td>
+    </tr>
+  );
+});
 
 const SHEET_CSS = `
 .sheet{font-family:"Segoe UI",Arial,sans-serif;font-size:10pt;line-height:1.3;color:#0f172a}
@@ -726,7 +830,7 @@ function findBill(bills: GroupBill[], member: Member, peers: Member[]) {
   return bills.find((bill) => bill.number === member.number && !(bill.product || "").trim());
 }
 
-const CHECK_TTL_MS = 3 * 60 * 1000;
+const CHECK_TTL_MS = 2 * 60 * 1000;
 const PAID_TTL_MS = 10 * 60 * 1000;
 
 function releaseLoading(bill: GroupBill): GroupBill {
@@ -873,11 +977,26 @@ export function LoketKolektifPage() {
   const [notice, setNotice] = useState("");
   const [noticeTone, setNoticeTone] = useState<"error" | "ok">("error");
   const [paying, setPaying] = useState(false);
-  const [inquiryTick, setInquiryTick] = useState(0);
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [probe, setProbe] = useState({ id: "", total: 0, done: 0 });
+  const [windowStart, setWindowStart] = useState(0);
+  const [viewport, setViewport] = useState(640);
   const payingLock = useRef(false);
   const inquiryFlight = useRef(new Set<string>());
   const inquiryPauseUntil = useRef(0);
-  const inquiryBusy = useRef(false);
+  const workerOn = useRef(false);
+  const alive = useRef(true);
+  const cacheDirty = useRef(false);
+  const probeDirty = useRef(false);
+  const cacheTimer = useRef(0);
+  const jobRef = useRef<{ groupId: string; keys: string[]; force: boolean; gen: number } | null>(null);
+  const runGen = useRef(0);
+  const probeRef = useRef(probe);
+  probeRef.current = probe;
+  const placeholderBills = useRef(new Map<string, GroupBill>());
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const windowStartRef = useRef(0);
   const loketName = profile?.full_name || profile?.username || "Loket";
   const userId = profile?.id ?? "";
   const fileRef = useRef<HTMLInputElement>(null);
@@ -932,6 +1051,7 @@ export function LoketKolektifPage() {
       parsed = { ok: false, json: false, body: { error: HOSTING_KOLEKTIF } };
     }
     if (revision.current !== revAtStart) return;
+    if (workerOn.current || jobRef.current || cacheDirty.current) return;
     const cached = readCollectiveCache(userId);
     if (cached?.dirty) {
       if (groupsRef.current.some((group) => group.bills.some((bill) => bill.period === "Memuat"))) return;
@@ -991,198 +1111,58 @@ export function LoketKolektifPage() {
   const sidebarGroups = groups.filter((group) => productFilter === "semua" || sameCollectorCategory(group, productFilter));
   const modalGroups = groups.filter((group) => sameCollectorCategory(group, biller));
   const modalMembers = modalActive?.members ?? [];
-  const omitted = new Set(sessionOmit);
-  const scopedMembers = (active?.members ?? []).filter((member) => productFilter === "semua" || sameCategory(member.product, productFilter));
-  const tableRows: GroupBill[] = scopedMembers.filter((member) => !omitted.has(memberKey(member))).map((member) => {
-    const bill = active ? findBill(active.bills, member, active.members) : undefined;
-    const shown = bill
-      ? { ...bill, name: storedName(member.name) || storedName(bill.name), product: member.product || bill.product }
-      : { number: member.number, name: storedName(member.name), product: member.product || "", period: "Belum dicek", total: 0, status: "LAINNYA" as const, note: "" };
-    if (shown.period === "Memuat") return shown;
-    if (!quoteSettled(shown)) return { ...shown, period: "Belum dicek", total: 0, status: "LAINNYA" as const, providerRef: "", note: shown.note || "" };
-    return shown;
-  });
-  const bills = tableRows.map((row) => presentCollectiveBill(applyDeskAdmin(row, plnAdmin)));
-  const counts = {
-    semua: bills.length,
-    "BL LNS": bills.filter((row) => billKind(row) === "due").length,
-    LUNAS: bills.filter((row) => billKind(row) === "paid").length,
-    BELUM: bills.filter((row) => billKind(row) === "unavailable").length,
-    LAINNYA: bills.filter((row) => billKind(row) === "failed").length,
-  };
-  const visible = bills.filter((row) => {
-    const kind = billKind(row);
-    if (filter === "BL LNS" && kind !== "due") return false;
-    if (filter === "LUNAS" && kind !== "paid") return false;
-    if (filter === "BELUM" && kind !== "unavailable") return false;
-    if (filter === "LAINNYA" && kind !== "failed") return false;
+  const omitted = useMemo(() => new Set(sessionOmit), [sessionOmit]);
+  const tableRows = useMemo(() => {
+    const members = (active?.members ?? []).filter((member) => productFilter === "semua" || sameCategory(member.product, productFilter));
+    return members.filter((member) => !omitted.has(memberKey(member))).map((member) => displayBill(member, active ? findBill(active.bills, member, active.members) : undefined, placeholderBills.current));
+  }, [active, omitted, productFilter]);
+  const summary = useMemo(() => {
+    let due = 0;
+    let paid = 0;
+    let unavailable = 0;
+    let failed = 0;
+    let listTotal = 0;
+    const visible: GroupBill[] = [];
     const q = query.trim().toLowerCase();
-    if (!q) return true;
-    return row.number.toLowerCase().includes(q) || row.name.toLowerCase().includes(q);
-  });
-  const payable = (picked.length ? bills.filter((row) => picked.includes(memberKey(row))) : bills)
-    .filter((row) => row.status !== "LUNAS" && row.total >= 1000);
-  const listTotal = bills.filter((row) => row.status !== "LUNAS").reduce((sum, row) => sum + row.total, 0);
-  const pendingKey = bills.filter(waitingBill).map((row) => memberKey(row)).join("|");
-  useEffect(() => {
-    if (!active || !pendingKey || inquiryBusy.current) return;
-    if (Date.now() < inquiryPauseUntil.current) {
-      const timer = window.setTimeout(() => setInquiryTick((value) => value + 1), inquiryPauseUntil.current - Date.now());
-      return () => window.clearTimeout(timer);
-    }
-    const groupId = active.id;
-    const groupCategory = active.category;
-    const slice = bills.filter((row) => waitingBill(row) && !inquiryFlight.current.has(`${groupId}:${memberKey(row)}`)).slice(0, 2);
-    if (slice.length === 0) {
-      const timer = window.setTimeout(() => setInquiryTick((value) => value + 1), 1500);
-      return () => window.clearTimeout(timer);
-    }
-    inquiryBusy.current = true;
-    slice.forEach((row) => inquiryFlight.current.add(`${groupId}:${memberKey(row)}`));
-    const waiting = pendingKey.split("|").filter(Boolean).length;
-    tell(waiting > slice.length ? `Mengecek ${slice.length} ID. ${waiting - slice.length} ID lain menunggu antrean.` : `Mengecek ${slice.length} ID pelanggan ke server...`, "ok");
-    void (async () => {
-      const answers = new Map<string, GroupBill>();
-      try {
-        await Promise.all(slice.map(async (row) => {
-          const key = memberKey(row);
-          const flightKey = `${groupId}:${key}`;
-          const menu = menuForMember(row.product || "", groupCategory);
-          const catalog = menu ? findCatalogItem(menu.category, menu.product) : undefined;
-          const category = catalog?.category || menu?.category || canonicalCategory(row.product || groupCategory);
-          const product = catalog?.label || menu?.product || row.product || "";
-          let bill: GroupBill = {
-            number: row.number,
-            name: storedName(row.name),
-            product: row.product || "",
-            period: "-",
-            total: 0,
-            status: "LAINNYA",
-            note: menu ? "Gagal menghubungi biller." : "Produk kolektif belum terpetakan ke DigiFlazz.",
-            checkedAt: Date.now(),
-          };
-          if (menu) {
-            const ask = async () => {
-              const chosenAdmin = adminForProduct(category, product, plnAdmin);
-              const payload = JSON.stringify({
-                mode: "digiflazz",
-                category,
-                product,
-                customerNumber: customerDigits(category, row.number),
-                adminFee: chosenAdmin,
-                buyerSkuCode: catalog?.sku || "",
-                kind: catalog?.kind || "",
-              });
-              let response = await apiFetch("/api/biller/inquiry", {
-                method: "POST",
-                headers: await authHeader(),
-                body: payload,
-              }, 40_000);
-              if (response.status === 401) {
-                const preview = await response.clone().json().catch(() => null) as { error?: string; sessionExpired?: boolean } | null;
-                const expired = preview?.sessionExpired === true && !/tidak terkirim/i.test(String(preview?.error || ""));
-                if (expired) {
-                  const refreshed = await supabase.auth.refreshSession();
-                  if (refreshed.data.session?.access_token) {
-                    response = await apiFetch("/api/biller/inquiry", {
-                      method: "POST",
-                      headers: await authHeader(),
-                      body: payload,
-                    }, 40_000);
-                  }
-                }
-              }
-              const body = await readInquiryBody(response);
-              return { response, body, chosenAdmin };
-            };
-            try {
-              const { response, body, chosenAdmin } = await ask();
-              const quote = body.bill && typeof body.bill === "object" ? body.bill as Record<string, unknown> : {};
-              const detail = String(body.detail || "").trim();
-              const reported = String(body.message || body.error || "");
-              const message = detail && !reported.includes(detail) ? `${reported} (${detail})`.trim() : reported;
-              const httpStatus = Number(body.httpStatus) || response.status;
-              const ok = httpStatus < 300 && !body.error;
-              const statusText = String(body.statusText || (ok ? "found" : "failed"));
-              const money = quotedBill(quote, chosenAdmin);
-              const tagihan = money.tagihan;
-              const denda = money.denda;
-              const admin = money.admin || (money.total >= 1000 ? chosenAdmin : 0);
-              const principal = tagihan >= 1000 ? tagihan : 0;
-              const paid = alreadyPaid(message, statusText);
-              const limited = /limitasi transaksi|membatasi cek transaksi|coba\s+\d+\s*menit/i.test(message);
-              if (limited && inquiryPauseUntil.current < Date.now() + 20_000) inquiryPauseUntil.current = Date.now() + 60_000;
-              const transport = transportInquiry(message) || (!ok && principal < 1000 && !message);
-              const retry = limited || transport;
-              const unavailable = !transport && !paid && (billUnavailable(message) || (principal < 1000 && ok && !hardInquiryFailure(message)));
-              const due = !paid && !unavailable && principal >= 1000;
-              const dueAdmin = due ? (admin || chosenAdmin) : 0;
-              const dueTotal = due ? principal + denda + dueAdmin : 0;
-              bill = {
-                number: row.number,
-                name: preferShownName(storedName(String(quote.customerName || "")), row.name),
-                product: row.product || "",
-                period: retry ? "Memuat" : String(quote.period || (due ? "Tagihan" : paid ? "Lunas" : "-")),
-                stand: String(quote.stand || ""),
-                total: dueTotal,
-                status: paid ? "LUNAS" : due ? "BL LNS" : "LAINNYA",
-                note: retry ? message : paid ? "LUNAS" : due ? "" : unavailable ? "BELUM TERSEDIA" : inquiryFailure(message),
-                sku: String(body.buyerSkuCode || catalog?.sku || ""),
-                providerRef: String(body.providerRef || ""),
-                provider: String(body.provider || body.billerUsed || ""),
-                menuCategory: category,
-                menuProduct: product,
-                tagihan: due ? principal : 0,
-                denda: due ? denda : 0,
-                adminFee: dueAdmin,
-                providerCost: due ? rupiahValue(quote.providerCost) : 0,
-                checkedAt: Date.now(),
-              };
-            } catch {
-              bill = { ...bill, note: "Waktu cek tagihan habis. ID ini belum berubah menjadi Rp0.", checkedAt: Date.now() };
-            }
-          }
-          answers.set(key, bill);
-          inquiryFlight.current.delete(flightKey);
-        }));
-        const current = groupsRef.current.find((group) => group.id === groupId);
-        if (!current) return;
-        const billsNext = current.members.map((member) => {
-          const hit = answers.get(memberKey(member));
-          if (hit) return hit;
-          const previous = findBill(current.bills, member, current.members);
-          return previous && (previous.period === "Memuat" || quoteSettled(previous)) ? previous : { number: member.number, name: storedName(member.name), product: member.product || "", period: "Belum dicek", total: 0, status: "LAINNYA" as const, note: "" };
-        });
-        const members = current.members.map((member) => {
-          const bill = billsNext.find((item) => memberKey(item) === memberKey(member));
-          return bill?.name ? { ...member, name: bill.name } : member;
-        });
-        const answered = [...answers.values()];
-        const readable = answered.filter((item) => billKind(item) === "due").length;
-        const settledCount = answered.filter((item) => billKind(item) === "paid").length;
-        const missing = answered.filter((item) => billKind(item) === "unavailable").length;
-        const review = answered.filter((item) => billKind(item) === "failed").length;
-        if (inquiryPauseUntil.current > Date.now()) tell("DigiFlazz membatasi cek transaksi. Antrean kolektif menunggu sekitar 1 menit, lalu dilanjutkan.", "error");
-        else tell(`${readable} tagihan terbaca, ${settledCount} sudah lunas, ${missing} belum tersedia, ${review} perlu diperiksa.`, review > 0 && readable === 0 && settledCount === 0 ? "error" : "ok");
-        const nextRows = groupsRef.current.map((group) => group.id === groupId ? { ...group, members, bills: billsNext } : group);
-        const pendingLeft = billsNext.some((bill) => bill.period === "Memuat");
-        commitLocal(nextRows, undefined, undefined, pendingLeft);
-      } finally {
-        slice.forEach((row) => inquiryFlight.current.delete(`${groupId}:${memberKey(row)}`));
-        inquiryBusy.current = false;
-        setInquiryTick((value) => value + 1);
+    for (const row of tableRows) {
+      const waiting = pendingKeys.has(memberKey(row));
+      if (q && !row.number.toLowerCase().includes(q) && !row.name.toLowerCase().includes(q)) continue;
+      if (waiting) {
+        if (filter === "semua") visible.push(row);
+        continue;
       }
-    })();
-  }, [active?.id, pendingKey, inquiryTick]);
-  const queueLeft = useRef("");
-  queueLeft.current = pendingKey;
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (Date.now() < inquiryPauseUntil.current || inquiryBusy.current || !queueLeft.current) return;
-      setInquiryTick((value) => value + 1);
-    }, 4000);
-    return () => window.clearInterval(timer);
-  }, [active?.id]);
+      const priced = priceBill(row, plnAdmin);
+      const kind = billKind(priced);
+      if (kind === "due") due += 1;
+      else if (kind === "paid") paid += 1;
+      else if (kind === "unavailable") unavailable += 1;
+      else if (kind === "failed") failed += 1;
+      if (priced.status !== "LUNAS") listTotal += priced.total;
+      if (filter === "BL LNS" && kind !== "due") continue;
+      if (filter === "LUNAS" && kind !== "paid") continue;
+      if (filter === "BELUM" && kind !== "unavailable") continue;
+      if (filter === "LAINNYA" && kind !== "failed") continue;
+      visible.push(row);
+    }
+    return {
+      counts: { semua: tableRows.length, "BL LNS": due, LUNAS: paid, BELUM: unavailable, LAINNYA: failed },
+      visible,
+      listTotal,
+    };
+  }, [tableRows, plnAdmin, filter, query, pendingKeys]);
+  const counts = summary.counts;
+  const visible = summary.visible;
+  const listTotal = summary.listTotal;
+  const pickedLookup = useMemo(() => new Set(picked), [picked]);
+  const payable = useMemo(() => {
+    const source = pickedLookup.size ? tableRows.filter((row) => pickedLookup.has(memberKey(row))) : tableRows;
+    return source.map((row) => priceBill(row, plnAdmin)).filter((row) => !pendingKeys.has(memberKey(row)) && row.status !== "LUNAS" && row.total >= 1000);
+  }, [tableRows, pickedLookup, plnAdmin, pendingKeys]);
+  const windowCount = Math.ceil(viewport / KOLEKTIF_ROW_HEIGHT) + KOLEKTIF_OVERSCAN * 2;
+  const rowStart = Math.min(windowStart, Math.max(0, visible.length - 1));
+  const visibleSlice = visible.slice(rowStart, rowStart + windowCount);
+  const topPad = rowStart * KOLEKTIF_ROW_HEIGHT;
+  const bottomPad = Math.max(0, (visible.length - rowStart - visibleSlice.length) * KOLEKTIF_ROW_HEIGHT);
   const nextBatch = payable.slice(0, 10);
   const nextBatchTotal = nextBatch.reduce((sum, row) => sum + row.total, 0);
   const remainder = payable.slice(10);
@@ -1425,11 +1405,41 @@ export function LoketKolektifPage() {
         paidTotal += total;
       }
       if (paidCount > 0) {
-        const updated = groupsRef.current.map((group) => group.id === active.id ? { ...group, bills: next.map((bill) => ({ ...bill })) } : group);
+        const paidRows = next.filter((bill) => bill.status === "LUNAS");
+        const updated = groupsRef.current.map((group) => {
+          if (group.id !== active.id) return group;
+          const bills = group.bills.map((bill) => {
+            const numbered = paidRows.filter((item) => item.number === bill.number);
+            const target = numbered.find((item) => sameCategory(item.product, bill.product || ""))
+              ?? (numbered.length === 1 && !(bill.product || "").trim() ? numbered[0] : undefined);
+            if (!target) return bill;
+            return {
+              ...bill,
+              status: "LUNAS" as const,
+              total: target.total,
+              adminFee: target.adminFee,
+              tagihan: target.tagihan,
+              denda: target.denda,
+              note: "",
+              product: bill.product || target.product,
+              period: bill.period === "Memuat" ? "Lunas" : bill.period,
+              checkedAt: Date.now(),
+            };
+          });
+          return { ...group, bills };
+        });
+        revision.current += 1;
         groupsRef.current = updated;
         setGroups(updated);
+        cacheDirty.current = false;
         writeCollectiveCache(userId, updated, true);
-        await apiFetch("/api/kolektif/bills", { method: "POST", headers: await authHeader(), body: JSON.stringify({ id: active.id, bills: next, paid: true, paidCount, paidTotal }) }).catch(() => undefined);
+        const job = jobRef.current;
+        if (job?.groupId === active.id) {
+          const paidKeys = new Set(paidRows.map((bill) => memberKey(bill)));
+          job.keys = job.keys.filter((key) => !paidKeys.has(key));
+        }
+        const savedBills = updated.find((group) => group.id === active.id)?.bills ?? next;
+        await apiFetch("/api/kolektif/bills", { method: "POST", headers: await authHeader(), body: JSON.stringify({ id: active.id, bills: savedBills, paid: true, paidCount, paidTotal }) }).catch(() => undefined);
       }
       if (stopped) break;
     }
@@ -1499,57 +1509,345 @@ export function LoketKolektifPage() {
     commitLocal(groupsRef.current.map((item) => item.id === group.id ? { ...item, members, bills } : item), `${changed} pelanggan memakai ${product}. Tekan Cek untuk membaca tagihan.`, group.id);
   };
 
-  const queueRecheck = (keys: Set<string> | null, message: string) => {
-    if (!active || paying) return;
-    let changed = 0;
-    const next = groupsRef.current.map((group) => group.id !== active.id ? group : {
-      ...group,
-      bills: group.bills.map((bill) => {
-        if (bill.status === "LUNAS" || bill.period === "Memuat") return bill;
-        const key = memberKey(bill);
-        if (keys && !keys.has(key)) return bill;
-        const kind = billKind(bill);
-        if (kind === "due") return bill;
-        changed += 1;
-        return { ...bill, period: "Memuat", total: 0, tagihan: 0, denda: 0, adminFee: 0, status: "BL LNS" as const, providerRef: "", sku: "", note: "", checkedAt: 0 };
-      }),
+  const userIdRef = useRef(userId);
+  const plnAdminRef = useRef(plnAdmin);
+  userIdRef.current = userId;
+  plnAdminRef.current = plnAdmin;
+
+  const scheduleCache = () => {
+    cacheDirty.current = true;
+    window.clearTimeout(cacheTimer.current);
+    cacheTimer.current = window.setTimeout(() => {
+      cacheTimer.current = 0;
+      writeCollectiveCache(userIdRef.current, groupsRef.current, true);
+    }, 1500);
+  };
+
+  const patchBills = (groupId: string, updates: GroupBill[]) => {
+    if (updates.length === 0) return;
+    probeDirty.current = true;
+    revision.current += 1;
+    setGroups((current) => {
+      const next = current.map((group) => {
+        if (group.id !== groupId) return group;
+        const bills = group.bills.slice();
+        let members = group.members;
+        const nextMembers = group.members.slice();
+        let renamed = false;
+        for (const hit of updates) {
+          const exact = bills.findIndex((bill) => bill.number === hit.number && sameCategory(bill.product, hit.product || "") && Boolean((bill.product || "").trim() || (hit.product || "").trim()));
+          let index = exact;
+          if (index < 0) {
+            const loose = bills.filter((bill) => bill.number === hit.number && !(bill.product || "").trim());
+            if (loose.length === 1) index = bills.indexOf(loose[0]);
+          }
+          if (index >= 0) bills[index] = hit;
+          else bills.push(hit);
+          const name = storedName(hit.name);
+          const memberIndex = nextMembers.findIndex((member) => member.number === hit.number && sameCategory(member.product, hit.product || ""));
+          if (name && memberIndex >= 0 && nextMembers[memberIndex].name !== name) {
+            nextMembers[memberIndex] = { ...nextMembers[memberIndex], name };
+            renamed = true;
+          }
+        }
+        if (renamed) members = nextMembers;
+        return { ...group, members, bills };
+      });
+      groupsRef.current = next;
+      return next;
     });
-    if (changed === 0) {
-      tell("Tidak ada tagihan gagal untuk dicek ulang. Tagihan yang sudah terbaca tidak diubah.");
-      return;
+    scheduleCache();
+  };
+
+  const acceptAnswer = (previous: GroupBill | undefined, next: GroupBill, startedAt: number, force: boolean) => {
+    if (previous?.status === "LUNAS" && next.status !== "LUNAS" && (previous.checkedAt || 0) >= startedAt) return { bill: null as GroupBill | null, retry: false };
+    if (next.period === "Memuat") return { bill: null as GroupBill | null, retry: true };
+    const soft = next.status !== "LUNAS" && (next.total || 0) < 1000 && transportInquiry(next.note || "");
+    if (!force && soft && previous && previous.period !== "Memuat" && previous.period !== "Belum dicek" && ((previous.total || 0) >= 1000 || previous.status === "LUNAS" || (previous.tagihan || 0) >= 1000)) {
+      return { bill: { ...previous, note: next.note, checkedAt: Date.now() }, retry: false };
     }
-    commitLocal(next, message, active.id, true);
+    return { bill: next, retry: false };
+  };
+
+  const inquireOne = async (row: GroupBill, groupCategory: string): Promise<GroupBill> => {
+    const menu = menuForMember(row.product || "", groupCategory);
+    const catalog = menu ? findCatalogItem(menu.category, menu.product) : undefined;
+    const category = catalog?.category || menu?.category || canonicalCategory(row.product || groupCategory);
+    const product = catalog?.label || menu?.product || row.product || "";
+    let bill: GroupBill = {
+      number: row.number,
+      name: storedName(row.name),
+      product: row.product || "",
+      period: "-",
+      total: 0,
+      status: "LAINNYA",
+      note: menu ? "Gagal menghubungi biller." : "Produk kolektif belum terpetakan ke DigiFlazz.",
+      checkedAt: Date.now(),
+    };
+    if (!menu) return bill;
+    const ask = async () => {
+      const chosenAdmin = adminForProduct(category, product, plnAdminRef.current);
+      const payload = JSON.stringify({
+        mode: "digiflazz",
+        category,
+        product,
+        customerNumber: customerDigits(category, row.number),
+        adminFee: chosenAdmin,
+        buyerSkuCode: catalog?.sku || "",
+        kind: catalog?.kind || "",
+      });
+      let response = await apiFetch("/api/biller/inquiry", {
+        method: "POST",
+        headers: await authHeader(),
+        body: payload,
+      }, 40_000);
+      if (response.status === 401) {
+        const preview = await response.clone().json().catch(() => null) as { error?: string; sessionExpired?: boolean } | null;
+        const expired = preview?.sessionExpired === true && !/tidak terkirim/i.test(String(preview?.error || ""));
+        if (expired) {
+          const refreshed = await supabase.auth.refreshSession();
+          if (refreshed.data.session?.access_token) {
+            response = await apiFetch("/api/biller/inquiry", {
+              method: "POST",
+              headers: await authHeader(),
+              body: payload,
+            }, 40_000);
+          }
+        }
+      }
+      const body = await readInquiryBody(response);
+      return { response, body, chosenAdmin };
+    };
+    try {
+      const { response, body, chosenAdmin } = await ask();
+      const quote = body.bill && typeof body.bill === "object" ? body.bill as Record<string, unknown> : {};
+      const detail = String(body.detail || "").trim();
+      const reported = String(body.message || body.error || "");
+      const message = detail && !reported.includes(detail) ? `${reported} (${detail})`.trim() : reported;
+      const httpStatus = Number(body.httpStatus) || response.status;
+      const ok = httpStatus < 300 && !body.error;
+      const statusText = String(body.statusText || (ok ? "found" : "failed"));
+      const money = quotedBill(quote, chosenAdmin);
+      const tagihan = money.tagihan;
+      const denda = money.denda;
+      const admin = money.admin || (money.total >= 1000 ? chosenAdmin : 0);
+      const principal = tagihan >= 1000 ? tagihan : 0;
+      const paid = alreadyPaid(message, statusText);
+      const limited = /limitasi transaksi|membatasi cek transaksi|coba\s+\d+\s*menit/i.test(message);
+      if (limited && inquiryPauseUntil.current < Date.now() + 20_000) inquiryPauseUntil.current = Date.now() + 60_000;
+      const transport = transportInquiry(message) || (!ok && principal < 1000 && !message);
+      const retry = limited || transport;
+      const unavailable = !transport && !paid && (billUnavailable(message) || (principal < 1000 && ok && !hardInquiryFailure(message)));
+      const due = !paid && !unavailable && principal >= 1000;
+      const dueAdmin = due ? (admin || chosenAdmin) : 0;
+      const dueTotal = due ? principal + denda + dueAdmin : 0;
+      bill = {
+        number: row.number,
+        name: preferShownName(storedName(String(quote.customerName || "")), row.name),
+        product: row.product || "",
+        period: retry ? "Memuat" : String(quote.period || (due ? "Tagihan" : paid ? "Lunas" : "-")),
+        stand: String(quote.stand || ""),
+        total: dueTotal,
+        status: paid ? "LUNAS" : due ? "BL LNS" : "LAINNYA",
+        note: retry ? message : paid ? "LUNAS" : due ? "" : unavailable ? "BELUM TERSEDIA" : inquiryFailure(message),
+        sku: String(body.buyerSkuCode || catalog?.sku || ""),
+        providerRef: String(body.providerRef || ""),
+        provider: String(body.provider || body.billerUsed || ""),
+        menuCategory: category,
+        menuProduct: product,
+        tagihan: due ? principal : 0,
+        denda: due ? denda : 0,
+        adminFee: dueAdmin,
+        providerCost: due ? rupiahValue(quote.providerCost) : 0,
+        checkedAt: Date.now(),
+      };
+    } catch {
+      bill = { ...bill, note: "Waktu cek tagihan habis. ID ini belum berubah menjadi Rp0.", checkedAt: Date.now() };
+    }
+    return bill;
+  };
+
+  const pump = async () => {
+    if (workerOn.current) return;
+    workerOn.current = true;
+    try {
+      while (alive.current) {
+        const now = Date.now();
+        if (now < inquiryPauseUntil.current) {
+          await new Promise((resolve) => window.setTimeout(resolve, inquiryPauseUntil.current - now));
+          continue;
+        }
+        const job = jobRef.current;
+        if (!job || job.keys.length === 0) {
+          if (jobRef.current === job) jobRef.current = null;
+          break;
+        }
+        const group = groupsRef.current.find((item) => item.id === job.groupId);
+        if (!group) {
+          jobRef.current = null;
+          break;
+        }
+        const slice: GroupBill[] = [];
+        while (job.keys.length > 0 && slice.length < KOLEKTIF_BATCH_SIZE) {
+          const key = job.keys.shift();
+          if (!key || inquiryFlight.current.has(`${job.groupId}:${key}`)) continue;
+          const member = group.members.find((item) => memberKey(item) === key);
+          if (!member) continue;
+          const bill = findBill(group.bills, member, group.members);
+          if (!job.force && billFresh(bill)) continue;
+          slice.push({ number: member.number, name: storedName(member.name), product: member.product || bill?.product || "", period: "Belum dicek", total: 0, status: "LAINNYA", note: "" });
+        }
+        if (slice.length === 0) {
+          if (job.keys.length === 0) {
+            if (jobRef.current === job) jobRef.current = null;
+            break;
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, 300));
+          continue;
+        }
+        const groupId = job.groupId;
+        const sliceGen = job.gen;
+        const sliceForce = job.force;
+        const startedAt = Date.now();
+        slice.forEach((row) => inquiryFlight.current.add(`${groupId}:${memberKey(row)}`));
+        setBusyKeys((current) => {
+          const next = new Set(current);
+          slice.forEach((row) => next.add(memberKey(row)));
+          return next;
+        });
+        const answers = await Promise.all(slice.map((row) => inquireOne(row, group.category)));
+        slice.forEach((row) => inquiryFlight.current.delete(`${groupId}:${memberKey(row)}`));
+        if (!alive.current) break;
+        if (runGen.current !== sliceGen) continue;
+        setBusyKeys((current) => {
+          const next = new Set(current);
+          slice.forEach((row) => next.delete(memberKey(row)));
+          return next;
+        });
+        const currentGroup = groupsRef.current.find((item) => item.id === groupId);
+        const settled: GroupBill[] = [];
+        const retry: string[] = [];
+        answers.forEach((nextBill, index) => {
+          const key = memberKey(slice[index]);
+          const member = currentGroup?.members.find((item) => memberKey(item) === key);
+          const previous = currentGroup && member ? findBill(currentGroup.bills, member, currentGroup.members) : undefined;
+          const accepted = acceptAnswer(previous, nextBill, startedAt, sliceForce);
+          if (accepted.retry) retry.push(key);
+          if (accepted.bill) settled.push(accepted.bill);
+        });
+        if (settled.length) patchBills(groupId, settled);
+        const liveJob = jobRef.current;
+        if (retry.length && liveJob?.groupId === groupId) {
+          const seen = new Set(liveJob.keys);
+          retry.forEach((key) => {
+            if (!seen.has(key)) liveJob.keys.push(key);
+          });
+        }
+        if (probeRef.current.id === groupId && settled.length) {
+          const finished = new Set(settled.map((bill) => memberKey(bill)));
+          setPendingKeys((current) => {
+            const next = new Set(current);
+            finished.forEach((key) => next.delete(key));
+            return next;
+          });
+          setProbe((current) => current.id !== groupId ? current : {
+            ...current,
+            done: Math.min(current.total, current.done + settled.length),
+          });
+        }
+        if (activeIdRef.current === groupId && inquiryPauseUntil.current > Date.now()) {
+          tell("DigiFlazz membatasi cek transaksi. Antrean kolektif menunggu sekitar 1 menit, lalu dilanjutkan.", "error");
+        }
+        if (retry.length && settled.length === 0 && inquiryPauseUntil.current <= Date.now()) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1200));
+        }
+      }
+    } finally {
+      workerOn.current = false;
+      if (alive.current && jobRef.current && jobRef.current.keys.length > 0) {
+        void pump();
+        return;
+      }
+      if (!alive.current) return;
+      setBusyKeys(new Set());
+      if (!jobRef.current) {
+        setPendingKeys(new Set());
+        setProbe((current) => current.total > 0 && current.done !== current.total ? { ...current, done: current.total } : current);
+        if (activeIdRef.current && probeRef.current.id === activeIdRef.current && probeRef.current.done < probeRef.current.total) {
+          tell("Pengecekan selesai. Data kolektor siap.", "ok");
+        }
+      }
+      window.clearTimeout(cacheTimer.current);
+      cacheTimer.current = 0;
+      if (cacheDirty.current || probeDirty.current) writeCollectiveCache(userIdRef.current, groupsRef.current, true);
+      if (probeDirty.current) {
+        probeDirty.current = false;
+        const rev = revision.current;
+        void publish(groupsRef.current, rev);
+      }
+    }
+  };
+
+  const enqueueInquiry = (groupId: string, keys: string[], force: boolean, replace = false) => {
+    const unique = [...new Set(keys)];
+    const current = jobRef.current;
+    if (!replace && current && current.groupId === groupId && current.gen === runGen.current) {
+      const seen = new Set(current.keys);
+      unique.forEach((key) => {
+        if (!seen.has(key)) current.keys.push(key);
+      });
+      if (force) current.force = true;
+    } else {
+      runGen.current += 1;
+      jobRef.current = { groupId, keys: unique, force, gen: runGen.current };
+    }
+    void pump();
   };
 
   const openCollector = (id: string) => {
-    const now = Date.now();
-    let marked = 0;
-    const next = groupsRef.current.map((group) => {
-      if (group.id !== id) return { ...group, bills: group.bills.map(releaseLoading) };
-      return {
-        ...group,
-        bills: group.bills.map((bill) => {
-          const at = bill.checkedAt || 0;
-          const paid = bill.status === "LUNAS";
-          const fresh = at > 0 && now - at < (paid ? PAID_TTL_MS : CHECK_TTL_MS) && bill.period !== "Belum dicek";
-          if (fresh) return bill;
-          marked += 1;
-          return { ...bill, period: "Memuat" };
-        }),
-      };
-    });
+    const same = activeIdRef.current === id;
+    const group = groupsRef.current.find((item) => item.id === id);
+    setActiveId(id);
     setPicked([]);
-    setSessionOmit([]);
-    if (marked === 0 && activeIdRef.current === id) {
-      tell("Tagihan kolektor ini masih baru. Tekan Cek Ulang bila perlu dibaca lagi.", "ok");
+    if (!same) {
+      setSessionOmit([]);
+      setFilter("semua");
+    }
+    if (!group) {
+      setPendingKeys(new Set());
+      setProbe({ id, total: 0, done: 0 });
       return;
     }
-    const label = groupsRef.current.find((group) => group.id === id)?.collector || "kolektor";
-    commitLocal(next, marked > 0 ? `Mengecek ${marked} ID pada ${label}, dua sekaligus, sampai selesai.` : `${label} dipilih.`, id, marked > 0);
+    const keys = group.members.map((member) => memberKey(member));
+    setPendingKeys(new Set(keys));
+    setProbe({ id, total: keys.length, done: 0 });
+    window.setTimeout(() => enqueueInquiry(id, keys, true, true), 0);
+  };
+
+  const queueRecheck = (keys: Set<string> | null, message: string) => {
+    if (!active || paying) return;
+    const targets: string[] = [];
+    for (const member of active.members) {
+      const key = memberKey(member);
+      if (keys && !keys.has(key)) continue;
+      const bill = findBill(active.bills, member, active.members);
+      if (bill?.status === "LUNAS" || alreadyPaid(bill?.note || "")) continue;
+      if (bill && billKind(priceBill(bill, plnAdmin)) === "due") continue;
+      targets.push(key);
+    }
+    if (targets.length === 0) {
+      tell("Tidak ada tagihan gagal untuk dicek ulang. Tagihan yang sudah terbaca tidak diubah.");
+      return;
+    }
+    const total = active.members.length;
+    setPendingKeys(new Set(targets));
+    setProbe({ id: active.id, total, done: Math.max(0, total - targets.length) });
+    tell(message, "ok");
+    enqueueInquiry(active.id, targets, true);
   };
 
   const recheckBills = () => {
-    queueRecheck(null, "Tagihan yang belum dicek atau gagal akan dibaca dua ID sekaligus. Tagihan yang sudah terbaca tidak diubah.");
+    queueRecheck(null, "Tagihan yang belum dicek atau gagal dibaca ulang. Tagihan yang sudah terbaca tidak diubah.");
   };
 
   const recheckOne = (key: string) => {
@@ -1697,6 +1995,54 @@ export function LoketKolektifPage() {
     })), identityLine(loketCode, loketName));
   };
 
+  const toggleRow = useCallback((key: string, checked: boolean) => {
+    setPicked((rows) => checked ? (rows.includes(key) ? rows : [...rows, key]) : rows.filter((item) => item !== key));
+  }, []);
+  const recheckRef = useRef<(key: string) => void>(() => {});
+  const releaseRef = useRef<(key: string) => void>(() => {});
+  recheckRef.current = recheckOne;
+  releaseRef.current = releaseCustomer;
+  const recheckRow = useCallback((key: string) => recheckRef.current(key), []);
+  const releaseRow = useCallback((key: string) => releaseRef.current(key), []);
+  const onTableScroll = () => {
+    const node = scrollerRef.current;
+    if (!node) return;
+    const next = Math.max(0, Math.floor(node.scrollTop / KOLEKTIF_ROW_HEIGHT) - KOLEKTIF_OVERSCAN);
+    if (next === windowStartRef.current) return;
+    windowStartRef.current = next;
+    setWindowStart(next);
+  };
+  useEffect(() => {
+    const node = scrollerRef.current;
+    if (!node) return;
+    const measure = () => setViewport(node.clientHeight || 640);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [activeId]);
+  useEffect(() => {
+    const node = scrollerRef.current;
+    if (node) node.scrollTop = 0;
+    windowStartRef.current = 0;
+    setWindowStart(0);
+  }, [activeId, filter, query, productFilter]);
+  useEffect(() => {
+    alive.current = true;
+    const flush = () => {
+      if (!cacheDirty.current && !cacheTimer.current) return;
+      window.clearTimeout(cacheTimer.current);
+      cacheTimer.current = 0;
+      writeCollectiveCache(userIdRef.current, groupsRef.current, true);
+    };
+    window.addEventListener("pagehide", flush);
+    return () => {
+      alive.current = false;
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, []);
+
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
     <div className="grid min-h-0 w-full flex-1 grid-cols-1 gap-1 lg:grid-cols-[200px_minmax(0,1fr)]">
@@ -1727,21 +2073,36 @@ export function LoketKolektifPage() {
         <div className="flex shrink-0 flex-wrap gap-1 border-b border-slate-100 px-2 py-1">
           <input ref={fileRef} type="file" accept=".csv,.txt,.xlsx,.xls" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) importFile(file); event.target.value = ""; }} />
           <button onClick={() => fileRef.current?.click()} className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold leading-4 text-slate-700">Impor Excel/CSV</button>
-          <button onClick={() => setSheetOpen(true)} disabled={!active || bills.length === 0 || bills.some((row) => row.period === "Memuat")} className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold leading-4 text-slate-700 disabled:opacity-40">Preview List</button>
+          <button onClick={() => setSheetOpen(true)} disabled={!active || tableRows.length === 0} className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold leading-4 text-slate-700 disabled:opacity-40">Preview List</button>
           <button onClick={() => setHistoryOpen(true)} className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold leading-4 text-slate-700">Riwayat Pembayaran</button>
-          <button type="button" onClick={recheckBills} disabled={!active || paying || bills.some((row) => row.period === "Memuat")} className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold leading-4 text-slate-700 disabled:opacity-40">Cek Ulang</button>
+          <button type="button" onClick={recheckBills} disabled={!active || paying} className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold leading-4 text-slate-700 disabled:opacity-40">Cek Ulang</button>
         </div>
         <div className="shrink-0 space-y-1 px-2 py-1">
-          <div className="flex flex-wrap gap-1">
-            {([
-              ["semua", `Semua (${counts.semua})`],
-              ["BL LNS", `BL LUNAS (${counts["BL LNS"]})`],
-              ["LUNAS", `LUNAS (${counts.LUNAS})`],
-              ["BELUM", `BELUM TERSEDIA (${counts.BELUM})`],
-              ["LAINNYA", `Perlu Diperiksa (${counts.LAINNYA})`],
-            ] as const).map(([key, label]) => (
-              <button key={key} onClick={() => setFilter(key)} className={`rounded-full px-2 py-0.5 text-[11px] font-semibold leading-4 ${filter === key ? "bg-amber-500 text-white" : "bg-slate-100 text-slate-600"}`}>{label}</button>
-            ))}
+          <div className="flex min-h-6 items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-1 flex-wrap gap-1">
+              {([
+                ["semua", `Semua (${counts.semua})`],
+                ["BL LNS", `BL LUNAS (${counts["BL LNS"]})`],
+                ["LUNAS", `LUNAS (${counts.LUNAS})`],
+                ["BELUM", `BELUM TERSEDIA (${counts.BELUM})`],
+                ["LAINNYA", `Perlu Diperiksa (${counts.LAINNYA})`],
+              ] as const).map(([key, label]) => (
+                <button key={key} onClick={() => setFilter(key)} className={`rounded-full px-2 py-0.5 text-[11px] font-semibold leading-4 ${filter === key ? "bg-amber-500 text-white" : "bg-slate-100 text-slate-600"}`}>{label}</button>
+              ))}
+            </div>
+            <div className="w-60 shrink-0">
+              {probe.id === active?.id && probe.total > 0 && (
+                <>
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-semibold leading-3 text-slate-700">
+                    <span className="truncate">{probe.done} / {probe.total} pelanggan</span>
+                    <span className="tabular-nums">{Math.min(100, Math.round((probe.done / probe.total) * 100))}%</span>
+                  </div>
+                  <div className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-slate-200" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((probe.done / probe.total) * 100))}>
+                    <div className="h-full rounded-full bg-amber-500" style={{ width: `${Math.min(100, Math.round((probe.done / probe.total) * 100))}%` }} />
+                  </div>
+                </>
+              )}
+            </div>
           </div>
           <div className="grid grid-cols-[auto_12rem_minmax(8rem,10rem)] items-center justify-end gap-2">
             <span className="whitespace-nowrap text-[11px] font-semibold leading-4 text-slate-600">Admin Bank</span>
@@ -1757,7 +2118,7 @@ export function LoketKolektifPage() {
           </div>
         </div>
         <div className={`h-4 shrink-0 truncate px-2 text-[11px] leading-4 ${noticeTone === "ok" ? "text-emerald-700" : "text-rose-600"}`}>{notice}</div>
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div ref={scrollerRef} onScroll={onTableScroll} className="min-h-0 flex-1 overflow-auto">
           <table className="w-full min-w-[70rem] table-fixed text-left text-xs leading-4">
             <colgroup>
               <col className="w-8" />
@@ -1774,44 +2135,40 @@ export function LoketKolektifPage() {
             </colgroup>
             <thead className="sticky top-0 z-10 bg-slate-100 text-slate-500">
               <tr>
-                <th className="px-1 py-1"><input type="checkbox" checked={visible.length > 0 && visible.every((row) => picked.includes(memberKey(row)))} onChange={(event) => setPicked(event.target.checked ? visible.map((row) => memberKey(row)) : [])} /></th>
+                <th className="px-1 py-1"><input type="checkbox" checked={visible.some((row) => !pendingKeys.has(memberKey(row))) && visible.every((row) => pendingKeys.has(memberKey(row)) || pickedLookup.has(memberKey(row)))} onChange={(event) => setPicked(event.target.checked ? visible.filter((row) => !pendingKeys.has(memberKey(row))).map((row) => memberKey(row)) : [])} /></th>
                 {["No", "ID Pelanggan", "Nama Pelanggan", "Produk", "Periode", "Tagihan", "Admin Bank", "Total Bayar", "Status", ""].map((head) => <th key={head || "aksi"} className={`whitespace-nowrap px-1 py-1 font-semibold ${head === "Tagihan" || head === "Admin Bank" || head === "Total Bayar" ? "text-right" : ""}`}>{head}</th>)}
               </tr>
             </thead>
             <tbody>
-              {visible.length === 0 && active && <tr><td colSpan={11} className="px-2 py-4 text-center text-slate-500">{bills.length === 0 ? (productFilter === "semua" ? "Belum ada pelanggan pada kolektor ini." : `Belum ada data pelanggan ${productFilter} untuk kolektor ini.`) : "Tidak ada pelanggan pada filter ini."}</td></tr>}
-              {visible.map((row, index) => (
-                <tr key={memberKey(row)} className="border-t border-slate-100 text-slate-700">
-                  <td className="px-1 py-0.5"><input type="checkbox" checked={picked.includes(memberKey(row))} onChange={(event) => setPicked((rows) => event.target.checked ? [...rows, memberKey(row)] : rows.filter((item) => item !== memberKey(row)))} /></td>
-                  <td className="px-1 py-0.5 tabular-nums">{index + 1}</td>
-                  <td className="truncate px-1 py-0.5 font-mono" title={row.number}>{row.number}</td>
-                  <td className="truncate px-1 py-0.5" title={shownCustomer(row.name)}>{shownCustomer(row.name)}</td>
-                  <td className="min-w-[7.5rem] whitespace-nowrap px-1 py-0.5" title={row.menuProduct || row.product || ""}>{row.menuProduct || row.product || canonicalCategory(row.product)}</td>
-                  <td className="whitespace-nowrap px-1 py-0.5" title={monthOf(row.period)}>{compactPeriod(row.period)}</td>
-                  <td className="whitespace-nowrap px-1 py-0.5 text-right tabular-nums">{row.period === "Memuat" ? "—" : formatRupiah(row.tagihan || 0)}</td>
-                  <td className="whitespace-nowrap px-1 py-0.5 text-right tabular-nums">{row.period === "Memuat" ? "—" : formatRupiah(row.adminFee || 0)}</td>
-                  <td className="min-w-[11rem] whitespace-nowrap px-1 py-0.5 text-right font-semibold tabular-nums">{formatRupiah(row.total)}</td>
-                  <td className="overflow-hidden px-1 py-0.5 align-middle" title={billStatusDetail(row)}>
-                    <div className="truncate text-[11px] font-semibold leading-4">{billStatusLabel(row)}</div>
-                    {billStatusDetail(row) !== billStatusLabel(row) && <div className="truncate text-[10px] leading-4 text-slate-500">{billStatusDetail(row)}</div>}
-                  </td>
-                  <td className="px-1 py-0.5 text-right whitespace-nowrap">
-                    {(billKind(row) === "failed" || billKind(row) === "unavailable") && <button type="button" onClick={() => recheckOne(memberKey(row))} disabled={paying} className="mr-1 text-[11px] font-semibold leading-4 text-sky-700 disabled:opacity-40">Cek</button>}
-                    <button type="button" onClick={() => releaseCustomer(memberKey(row))} className="text-[11px] font-semibold leading-4 text-rose-600">Keluarkan</button>
-                  </td>
-                </tr>
+              {visible.length === 0 && active && <tr><td colSpan={11} className="px-2 py-4 text-center text-slate-500">{tableRows.length === 0 ? (productFilter === "semua" ? "Belum ada pelanggan pada kolektor ini." : `Belum ada data pelanggan ${productFilter} untuk kolektor ini.`) : "Tidak ada pelanggan pada filter ini."}</td></tr>}
+              {topPad > 0 && <tr aria-hidden="true"><td colSpan={11} style={{ height: topPad, padding: 0, border: 0 }} /></tr>}
+              {visibleSlice.map((row, index) => (
+                <CollectiveBillRow
+                  key={memberKey(row)}
+                  row={row}
+                  index={rowStart + index}
+                  selected={pickedLookup.has(memberKey(row))}
+                  paying={paying}
+                  busy={busyKeys.has(memberKey(row))}
+                  pending={pendingKeys.has(memberKey(row))}
+                  plnAdmin={plnAdmin}
+                  onToggle={toggleRow}
+                  onRecheck={recheckRow}
+                  onRelease={releaseRow}
+                />
               ))}
+              {bottomPad > 0 && <tr aria-hidden="true"><td colSpan={11} style={{ height: bottomPad, padding: 0, border: 0 }} /></tr>}
             </tbody>
           </table>
         </div>
         <div className="flex shrink-0 items-center justify-between gap-2 bg-slate-800 px-2 py-1 text-white">
-          <div className="min-w-0 truncate text-xs text-slate-200">Total: {bills.length} pelanggan · Total bayar: {formatRupiah(listTotal)}</div>
+          <div className="min-w-0 truncate text-xs text-slate-200">Total: {tableRows.length} pelanggan · Total bayar: {formatRupiah(listTotal)}</div>
           <button type="button" onClick={() => nextBatch.length && setConfirmOpen(true)} disabled={nextBatch.length === 0 || paying} className="h-8 shrink-0 whitespace-nowrap rounded-md bg-amber-500 px-3 text-xs font-black text-slate-950 disabled:opacity-40">{paying ? "Memproses" : `Bayar ${nextBatch.length} Lembar`}</button>
         </div>
       </section>
     </div>
       {sheetOpen && active && (
-        <CollectiveSheetPreview group={{ ...active, bills }} code={loketCode} loketName={loketName} onClose={() => setSheetOpen(false)} />
+        <CollectiveSheetPreview group={{ ...active, bills: tableRows.map((row) => priceBill(row, plnAdmin)) }} code={loketCode} loketName={loketName} onClose={() => setSheetOpen(false)} />
       )}
       {historyOpen && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4" onClick={() => setHistoryOpen(false)}>

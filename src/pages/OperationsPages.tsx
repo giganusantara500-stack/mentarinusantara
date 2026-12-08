@@ -100,13 +100,14 @@ function cmsId(ticket: Ticket) {
   return ticket.id.replace(/-/g, "").slice(0, 8).toUpperCase();
 }
 
-function statusTrail(ticket: Ticket) {
+function statusTrail(ticket: Ticket, actor = "") {
   const opened = ticket.createdAt || ticket.transferAt;
   const decided = ticket.decidedAt || ticket.transferAt;
+  const by = actor ? ` · ${actor}` : "";
   const trail = [{ at: opened, label: "Pending" }];
-  if (ticket.status === "approved") trail.push({ at: decided, label: "Approved" });
-  if (ticket.status === "cancelled") trail.push({ at: decided, label: "Ditolak" });
-  if (ticket.status === "reversed") trail.push({ at: decided, label: "Approved" }, { at: decided, label: "Dibatalkan" });
+  if (ticket.status === "approved") trail.push({ at: decided, label: `Approved${by}` });
+  if (ticket.status === "cancelled") trail.push({ at: decided, label: `Ditolak${by}` });
+  if (ticket.status === "reversed") trail.push({ at: decided, label: `Approved${by}` }, { at: decided, label: `Dibatalkan${by}` });
   return trail;
 }
 
@@ -208,57 +209,18 @@ export function ManageSetoranPage() {
   const [error, setError] = useState("");
   const [decideError, setDecideError] = useState("");
   const [busyId, setBusyId] = useState("");
-  const [pool, setPool] = useState(0);
-  const [poolReady, setPoolReady] = useState(false);
-  const [provider, setProvider] = useState<number | null>(null);
-  const [providerError, setProviderError] = useState("");
-  const [feeBalance, setFeeBalance] = useState(0);
-  const [syncing, setSyncing] = useState(false);
   const [note, setNote] = useState("");
   const [detail, setDetail] = useState<Ticket | null>(null);
   const globalQueue = isSuperAdmin;
   const networkIds = new Set(profiles.map((item) => item.id));
 
   const load = async () => {
-    const headers = await authHeader();
     const session = await supabase.auth.getSession();
     const result = await depositRequest("/api/deposits", "GET", session.data.session?.access_token ?? "");
     if (!result.ok) { setError(depositErrorText(result.status, result.body, "Daftar setoran gagal dimuat.")); return; }
     setError("");
     if (Array.isArray(result.body.tickets)) setTickets(result.body.tickets as Ticket[]);
     if (Array.isArray(result.body.mutations)) setMutations(result.body.mutations as FundMutation[]);
-    const wallet = await fetch("/api/wallet", { headers });
-    if (wallet.ok) {
-      const body = await wallet.json();
-      const poolMoney = body?.balanceUnavailable ? null : knownMoney(body?.balance);
-      if (poolMoney != null) {
-        setPool(poolMoney);
-        setPoolReady(true);
-      }
-      setProvider(body.providerBalance == null ? null : Number(body.providerBalance));
-      setProviderError(String(body.providerError || ""));
-      setFeeBalance(Number(body.feeBalance) || 0);
-    }
-  };
-  const sync = async () => {
-    if (syncing) return;
-    setSyncing(true);
-    setError("");
-    setNote("");
-    const response = await fetch("/api/wallet/sync", { method: "POST", headers: await authHeader() });
-    const body = await response.json().catch(() => null);
-    setSyncing(false);
-    if (!response.ok) { setError(body?.error || "Saldo DigiFlazz gagal ditarik."); return; }
-    const poolMoney = body?.balanceUnavailable ? null : knownMoney(body?.balance);
-    if (poolMoney != null) {
-      setPool(poolMoney);
-      setPoolReady(true);
-    }
-    setProvider(body.providerBalance == null ? null : Number(body.providerBalance));
-    setProviderError("");
-    setFeeBalance(Number(body.feeBalance) || 0);
-    setNote(String(body.message || "Saldo Utama diperbarui dari DigiFlazz."));
-    await load();
   };
   useEffect(() => {
     load();
@@ -278,7 +240,7 @@ export function ManageSetoranPage() {
       setDecideError(depositErrorText(result.status, result.body, "Persetujuan gagal. Saldo tidak berubah."));
       return;
     }
-    if (action === "approve") setNote(`Deposit disetujui. ${formatRupiah(Number(ticket?.amount) || Number(ticket?.transferAmount) || 0)} berpindah dari Saldo Utama ke pemohon.`);
+    if (action === "approve") setNote(`Deposit disetujui. ${formatRupiah(Number(ticket?.amount) || Number(ticket?.transferAmount) || 0)} masuk ke saldo pemohon. Saldo Utama tidak berkurang.`);
     await load();
   };
 
@@ -307,6 +269,13 @@ export function ManageSetoranPage() {
     return true;
   });
 
+  const actorName = (id?: string | null) => {
+    if (!id) return "";
+    if (id === profile?.id) return profile.full_name || profile.username || "Admin";
+    const match = profiles.find((item) => item.id === id);
+    return match?.full_name || match?.username || "Admin";
+  };
+
   const accountName = (id: string) => {
     if (id === "__pusat__") return "Saldo Utama";
     if (id === "__fee__") return "Selisih admin (riwayat lama)";
@@ -328,25 +297,9 @@ export function ManageSetoranPage() {
   return (
     <Shell
       title="Persetujuan Deposit"
-      description="Menyetujui tiket memindahkan Saldo Utama ke Loket, Sub Mitra, atau Mitra tepat satu kali. Tarik saldo DigiFlazz dulu bila Saldo Utama belum cukup."
+      description="Menyetujui tiket menambah saldo Loket, Sub Mitra, atau Mitra. Saldo Utama tidak berkurang. Tiket yang sudah disetujui tidak dikredit dua kali."
     >
       <NetworkReconcileCard />
-      <Card className="mb-4">
-        <CardHeader title="Saldo untuk menyetujui deposit" subtitle="Tarik saldo hanya memasukkan setoran baru. Selisih admin transaksi tercatat sebagai mutasi Saldo Utama." />
-        <div className="flex flex-wrap items-end gap-4 p-4">
-          <div>
-            <div className="text-xs text-slate-500">Saldo Utama</div>
-            <div className="text-lg font-bold text-slate-900">{formatRupiah(pool)}</div>
-            <div className="text-xs text-slate-500">{feeBalance > 0 ? `Akumulasi fee / selisih admin. Sisa lama ${formatRupiah(feeBalance)} ikut pindah setelah migrasi database.` : "Akumulasi fee / selisih admin"}</div>
-          </div>
-          <div>
-            <div className="text-xs text-slate-500">Saldo DigiFlazz</div>
-            <div className="text-lg font-bold text-slate-900">{provider == null ? "Belum terbaca" : formatRupiah(provider)}</div>
-            {providerError && <div className="text-xs text-rose-600">{providerError}</div>}
-          </div>
-          <Button onClick={() => void sync()} disabled={syncing}>{syncing ? "Menarik..." : "Tarik saldo DigiFlazz"}</Button>
-        </div>
-      </Card>
       {decideError && <div className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{decideError}</div>}
       {error && <div className="mb-3 text-sm text-rose-600">{error}</div>}
       {note && <div className="mb-3 text-sm text-emerald-700">{note}</div>}
@@ -381,15 +334,15 @@ export function ManageSetoranPage() {
           <table className="w-full table-fixed text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
               <tr>
-                {["Pemohon", "Peran", "Jaringan", "Bank", "Transfer", "Status", "Aksi"].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}
+                {["Pemohon", "Peran", "Jaringan", "Bank", "Transfer", "Status", "Diproses oleh", "Aksi"].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}
               </tr>
             </thead>
             <tbody>
-              {rows.length === 0 && <tr><td colSpan={7} className="px-3 py-8 text-center text-slate-500">Belum ada setoran pada filter ini.</td></tr>}
+              {rows.length === 0 && <tr><td colSpan={8} className="px-3 py-8 text-center text-slate-500">Belum ada setoran pada filter ini.</td></tr>}
               {rows.map((ticket) => {
                 const loket = loketOf(ticket);
                 const allowed = canDecide(ticket);
-                const short = poolReady && depositCredit(ticket) > pool;
+                const processed = ticket.decidedBy ? actorName(ticket.decidedBy) : "—";
                 return (
                   <tr key={ticket.id} className="border-t border-slate-100">
                     <td className="px-3 py-2"><div className="font-semibold text-slate-900">{loket.name}</div><div className="text-xs text-slate-500">{loket.code ? `Kode ${loket.code}` : formatWaktu(ticket.transferAt)}</div></td>
@@ -398,11 +351,11 @@ export function ManageSetoranPage() {
                     <td className="px-3 py-2">{ticket.bank}<div className="text-xs text-slate-500">{ticket.accountNumber}</div></td>
                     <td className="px-3 py-2 font-semibold">{formatRupiah(depositCredit(ticket))}<div className="font-mono text-xs text-slate-500">Kode {ticket.uniqueCode || "—"}</div></td>
                     <td className="px-3 py-2"><Badge tone={ticketPhase(ticket, Date.now(), "admin").tone}>{ticketPhase(ticket, Date.now(), "admin").label}</Badge></td>
+                    <td className="px-3 py-2">{processed}{ticket.decidedAt ? <div className="text-xs text-slate-500">{formatWaktu(ticket.decidedAt)}</div> : null}</td>
                     <td className="px-3 py-2">
                       {allowed ? (
                         <div className="flex flex-wrap gap-2">
                           {ticket.status === "pending" && <Button size="sm" disabled={busyId === ticket.id} onClick={() => decide(ticket.id, "approve")}>Approve</Button>}
-                          {ticket.status === "pending" && short && <span className="text-xs text-rose-600">Saldo Utama kurang. Tarik DigiFlazz dulu.</span>}
                           {ticket.status === "pending" && <Button size="sm" variant="outline" disabled={busyId === ticket.id} onClick={() => decide(ticket.id, "cancel")}>Tolak</Button>}
                           {ticket.status === "approved" && <Button size="sm" variant="outline" disabled={busyId === ticket.id} onClick={() => decide(ticket.id, "pending")}>Kembalikan</Button>}
                           {ticket.status === "approved" && <Button size="sm" variant="danger" disabled={busyId === ticket.id} onClick={() => decide(ticket.id, "void")}>Tarik Kembali</Button>}
@@ -420,7 +373,7 @@ export function ManageSetoranPage() {
         </div>
       </Card>
       <Card className="mt-4">
-        <CardHeader title="Riwayat mutasi dana" subtitle="Saldo Utama, pemohon, dan fee internal tercatat terpisah." />
+        <CardHeader title="Riwayat mutasi dana" subtitle="Mutasi saldo pemohon tercatat di sini. Saldo Utama tidak berkurang saat deposit disetujui." />
         <div className="divide-y divide-slate-100">
           {mutations.length === 0 && <div className="px-4 py-6 text-center text-sm text-slate-500">Belum ada mutasi deposit.</div>}
           {mutations.slice(0, 30).map((row) => (
@@ -448,7 +401,7 @@ export function ManageSetoranPage() {
             <div>
               <div className="mb-2 text-xs font-semibold uppercase text-slate-500">Riwayat status</div>
               <ol className="space-y-2">
-                {statusTrail(detail).map((item, index) => (
+                {statusTrail(detail, actorName(detail.decidedBy)).map((item, index) => (
                   <li key={`${item.label}-${index}`} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2">
                     <span className="font-medium text-slate-800">{item.label}</span>
                     <span className="text-xs text-slate-500">{formatWaktu(item.at)}</span>
