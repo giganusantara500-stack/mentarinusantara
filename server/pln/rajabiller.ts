@@ -83,6 +83,16 @@ function text(value: unknown) {
   return typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
 }
 
+function plnTokenText(...parts: string[]) {
+  const blob = parts.map((part) => part.trim()).filter(Boolean).join("\n");
+  if (!blob) return "";
+  const grouped = blob.match(/\d{4}(?:[-\s/]\d{4}){3,5}/);
+  const plain = blob.match(/(?<!\d)\d{16,24}(?!\d)/);
+  const digits = (grouped?.[0] || plain?.[0] || "").replace(/\D/g, "");
+  if (digits.length < 16 || digits.length > 24) return "";
+  return digits.replace(/(\d{4})(?=\d)/g, "$1-").replace(/-$/, "");
+}
+
 function emptyBill(product: PlnProduct, customerNumber: string, phase: PlnBill["phase"], message: string, rc = ""): PlnBill {
   return {
     provider: "rajabiller",
@@ -125,6 +135,8 @@ export function billFromRajabiller(payload: unknown, product: PlnProduct, custom
   const money = applyPlnFees(product, { sellAdmin, pokok, denda, providerAdmin, providerFee, harga });
   const tariff = text(pick(payload, ["tarif"]));
   const power = text(pick(payload, ["daya"]));
+  const receipt = text(pick(payload, ["template_struk", "struk", "receipt"]));
+  const directToken = text(pick(payload, ["token", "token_pln", "tokenpln", "kode_token", "notoken", "no_token", "nomor_token", "token_number", "stroom", "stroom_token", "voucher", "sn"]));
   return {
     ...emptyBill(product, customerNumber, phase, statusText || "Rajabiller tidak mengirim keterangan.", rc),
     meterNumber: text(pick(payload, ["stand", "st_meter", "standmeter", "nomor_meter", "subnumber", "sub_number"])),
@@ -132,12 +144,12 @@ export function billFromRajabiller(payload: unknown, product: PlnProduct, custom
     tariff,
     power,
     period: text(pick(payload, ["blth", "periode", "period"])) || [tariff, power].filter(Boolean).join(" "),
-    token: text(pick(payload, ["token", "token_pln", "tokenpln", "kode_token", "notoken", "voucher", "stroom", "sn"])),
+    token: plnTokenText(directToken, receipt, statusText),
     kwh: text(pick(payload, ["kwh", "jumlah_kwh", "jmlkwh"])),
     ...money,
     ref: text(pick(payload, ["ref1", "ref", "refid", "trxid"])) || "",
-    serial: text(pick(payload, ["refid", "trxid", "ref"])),
-    receipt: text(pick(payload, ["template_struk", "struk", "receipt"])),
+    serial: text(pick(payload, ["trxid", "refid", "ref"])),
+    receipt,
     sku: text(pick(payload, ["produk"])) || rajabillerConfig().codes[product],
   };
 }
@@ -199,7 +211,8 @@ export async function rajabillerSkuCall(input: {
   const bill = billFromRajabiller(response.json, input.product, input.customerNumber, input.sellAdmin, response.httpStatus, input.paying);
   bill.sku = input.produk;
   if (!bill.ref) bill.ref = input.ref;
-  console.log(`[h2h] rajabiller ${input.action} ${input.produk} id···${input.customerNumber.slice(-4)} rc=${bill.rc || "-"} ${bill.phase}`);
+  const tail = input.ref.replace(/[^a-z0-9]/gi, "").slice(-6) || "------";
+  console.log(`[h2h] rajabiller ${input.action} ${input.produk} id···${input.customerNumber.slice(-4)} ref···${tail} trxid=${bill.serial || "-"} rc=${bill.rc || "-"} ${bill.phase} token=${bill.token ? "ada" : "kosong"}`);
   return bill;
 }
 

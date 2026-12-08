@@ -653,10 +653,17 @@ export function LoketTransaksiPage() {
     setSales(salesRef.current);
   };
 
+  const tokenReady = (sale: Sale) => {
+    const prepaid = /\bpln\b/i.test(`${sale.category} ${sale.product}`) && /token|prabayar|prepaid/i.test(`${sale.category} ${sale.product}`);
+    if (!prepaid) return true;
+    const digits = (sale.sn || "").replace(/\D/g, "");
+    return digits.length >= 16 && digits.length <= 24;
+  };
+
   const printPaid = (items: Sale[]) => {
     const fresh = items.filter((sale) => {
       const key = sale.clientRef || sale.id;
-      if (!key || printedRefs.current.has(key)) return false;
+      if (!key || printedRefs.current.has(key) || !tokenReady(sale)) return false;
       printedRefs.current.add(key);
       return true;
     });
