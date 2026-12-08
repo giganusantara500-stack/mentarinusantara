@@ -692,12 +692,16 @@ export function LoketTransaksiPage() {
         salesRef.current = next;
         setSales(next);
         const fresh = next.filter((sale) => sale.status === "success" && (before.get(sale.id) === "pending" || before.get(sale.id) === "failed"));
+        const settledNow = next.some((sale) => {
+          const previous = before.get(sale.id);
+          return previous && previous !== sale.status && (sale.status === "success" || sale.status === "failed" || sale.status === "refunded");
+        });
         if (fresh.length > 0) printPaid(fresh);
         else if (!response.ok) setError(body.error || "Sinkron gagal. Saldo loket tidak berubah.");
-        else if (announce && fresh.length === 0) setError("Tidak ada status yang berubah. Saldo loket tidak dipotong.");
+        else if (announce && !settledNow) setError("Tidak ada status yang berubah. Saldo loket tidak dipotong.");
         else if (announce) setError("");
         setPendingRef(next.find((sale) => sale.status === "pending" && sale.clientRef)?.clientRef || "");
-        if (announce || fresh.length > 0) requestRefresh();
+        if (announce || fresh.length > 0 || settledNow) requestRefresh();
         return;
       }
       if (!response.ok || announce) setError(body.error || "Status belum tersinkron. Saldo loket tidak berubah.");
@@ -820,6 +824,7 @@ export function LoketTransaksiPage() {
             if (checked.body.sale) body.sale = { ...body.sale, ...checked.body.sale, sn: checked.body.sale.sn || body.sale?.sn || "" };
             statusText = String(checked.body.statusText || checked.body.sale?.status || statusText);
             if (checked.body.sale?.status === "success") statusText = "success";
+            if (statusText === "failed" || statusText === "refunded") break;
             if (statusText !== "success" && checked.body.error && loketWalletBlocked(checked.body.error)) {
               stopped = checked.body.error;
               break;
@@ -850,7 +855,8 @@ export function LoketTransaksiPage() {
       if (statusText === "failed" || statusText === "refunded") {
         doneKeys.add(payKey);
         if (sale) rememberSale({ ...sale, status: statusText });
-        stopped = depositNotice || body.error || "Pembayaran gagal. Saldo tidak dipotong.";
+        stopped = depositNotice || body.error || (statusText === "refunded" ? "Pembayaran dikembalikan. Saldo dikembalikan bila sempat terpotong." : "Pembayaran gagal. Saldo tidak dipotong.");
+        setPendingRef("");
         break;
       }
       if (depositNotice) stopped = depositNotice;

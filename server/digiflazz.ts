@@ -125,10 +125,10 @@ export function mapDigiOutcome(status: string, rc: string, message: string): Dig
   const state = status.toLowerCase();
   const note = message.toLowerCase();
   const code = rc.replace(/\D/g, "").replace(/^0+/, "");
-  if (state.includes("gagal") || state === "failed") return "failed";
+  if (state.includes("refund") || note.includes("refund") || note.includes("pengembalian")) return "failed";
+  if (state.includes("gagal") || state === "failed" || note.includes("gagal") || note.includes("ditolak")) return "failed";
   if (state.includes("sukses") || state === "success" || state.includes("berhasil")) return "success";
   if (billIsPaid(message, rc)) return "not_found";
-  if (note.includes("gagal") || note.includes("ditolak")) return "failed";
   if (note.includes("tidak ditemukan") || note.includes("tidak ada tagihan") || note.includes("tidak ada tunggakan") || rc === "54") return "not_found";
   if (code === "0" && !state.includes("pending") && !state.includes("proses") && !state.includes("process")) return "success";
   if (note.includes("sukses") || note.includes("berhasil")) return "success";
@@ -381,19 +381,21 @@ export function quoteFrom(data: Record<string, unknown>, fallback: { refId: stri
   const paidNote = paidBillMessage(rawMessage, rc);
   const message = paidNote || rawMessage;
   const sn = displayToken(serialBlob(data));
+  const refundNote = /refund|pengembalian/.test(state) || /refund|pengembalian/.test(rawMessage.toLowerCase());
   let outcome = mapDigiOutcome(text(data.status), rc, message);
-  const statusFail = state.includes("gagal") || state === "failed";
+  const statusFail = state.includes("gagal") || state === "failed" || refundNote;
   const stillPending = /pending|proses|process/.test(state);
-  const rcOk = rc.replace(/\D/g, "").replace(/^0+/, "") === "0" && !stillPending;
-  const statusOk = state.includes("sukses") || state === "success" || state.includes("berhasil") || rcOk;
-  if (statusFail && !sn) outcome = "failed";
+  const rcOk = rc.replace(/\D/g, "").replace(/^0+/, "") === "0" && !stillPending && !refundNote;
+  const statusOk = !refundNote && (state.includes("sukses") || state === "success" || state.includes("berhasil") || rcOk);
+  if (refundNote) outcome = "failed";
+  else if (statusFail && !sn) outcome = "failed";
   else if (sn || (statusOk && outcome !== "not_found")) outcome = "success";
-  else if (outcome === "failed" && total >= 1000 && !statusFail && !/gagal|tidak ditemukan|tidak ada tagihan|invalid|salah|cutoff|gangguan|pending|proses|diproses|saldo\s+tidak\s+cukup|deposit\s+tidak\s+cukup/.test(message.toLowerCase())) {
+  else if (outcome === "failed" && total >= 1000 && !statusFail && !/gagal|tidak ditemukan|tidak ada tagihan|invalid|salah|cutoff|gangguan|pending|proses|diproses|saldo\s+tidak\s+cukup|deposit\s+tidak\s+cukup|refund|pengembalian/.test(message.toLowerCase())) {
     outcome = "success";
   }
   return {
     outcome,
-    message: message || (outcome === "success" ? "Tagihan ditemukan." : "DigiFlazz tidak mengirim keterangan."),
+    message: refundNote ? (message || "Refund dari penyedia.") : (message || (outcome === "success" ? "Tagihan ditemukan." : "DigiFlazz tidak mengirim keterangan.")),
     refId: scalar(data.ref_id) || scalar(data.buyer_tx_id) || fallback.refId,
     sku: text(data.buyer_sku_code) || fallback.sku,
     customerName: customerNameFrom(data),

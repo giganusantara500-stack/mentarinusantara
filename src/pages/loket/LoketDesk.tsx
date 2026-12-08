@@ -1345,6 +1345,7 @@ export function LoketKolektifPage() {
               const body = await checked.json().catch(() => ({})) as { statusText?: string; error?: string; sale?: Sale };
               if (body.sale) sale = { ...sale, ...body.sale, sn: body.sale.sn || sale?.sn || "" };
               statusText = String(body.sale?.status === "success" ? body.sale.status : (body.statusText || body.sale?.status || statusText));
+              if (statusText === "failed" || statusText === "refunded") break;
               if (body.error && loketWalletBlocked(body.error) && statusText !== "success") {
                 stopped = body.error;
                 break;
