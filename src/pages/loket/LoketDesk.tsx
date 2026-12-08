@@ -2818,14 +2818,14 @@ export function LoketSettingPage() {
               </Select>
             </Field>
             {previewSlip && previewPage.pair ? (
-              <div className="max-h-72 overflow-auto rounded-md border border-slate-300 bg-white p-3 text-black">
-                <div className="flex font-mono text-[11px] leading-4">
-                  <pre className="m-0 shrink-0">{previewSlip.loket}</pre>
-                  <pre className="m-0 ml-[2ch] shrink-0">{previewSlip.customer}</pre>
+              <div className="overflow-x-auto rounded-md border border-slate-300 bg-white p-3 text-black">
+                <div className="flex items-start font-mono text-[11px] leading-[1.15]">
+                  <pre className="m-0 shrink-0 whitespace-pre">{previewSlip.loket}</pre>
+                  <pre className="m-0 ml-[2ch] shrink-0 whitespace-pre">{previewSlip.customer}</pre>
                 </div>
               </div>
             ) : (
-              <pre className="max-h-72 overflow-auto rounded-md border border-slate-300 bg-white p-3 font-mono text-[12px] leading-5 text-black">{previewSlip?.customer}</pre>
+              <pre className="overflow-x-auto rounded-md border border-slate-300 bg-white p-3 font-mono text-[12px] leading-5 whitespace-pre text-black">{previewSlip?.customer}</pre>
             )}
             <div className="flex flex-wrap gap-2">
               <Button onClick={savePrinter}>Simpan</Button>
