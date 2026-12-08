@@ -2827,7 +2827,7 @@ export function LoketSettingPage() {
               </div>
             </Field>
             <p className="max-w-2xl rounded-md bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-950">Mode Dotmatrix / Termal mencetak langsung, tanpa pesan konfirmasi dari aplikasi. Agar dialog Print browser juga tidak muncul, jalankan browser loket dengan <span className="font-mono">--kiosk-printing</span> dan jadikan printer dotmatrix sebagai printer default Windows.</p>
-            <Field label="Format struk" className="max-w-xl" hint="STRUK/4 adalah bawaan dotmatrix: 1/4 halaman A4 (lebar 210mm, tinggi 297mm / 4).">
+            <Field label="Format struk" className="max-w-xl" hint="STRUK/4 = 210mm × 74mm (1/4 tinggi A4). Empat struk mengisi satu lembar A4. Seluruh batch dicetak sekali.">
               <Select value={printerForm.format} onChange={(event) => setPrinterForm((form) => ({ ...form, format: event.target.value as PrinterSettings["format"] }))}>
                 {PRINT_FORMATS.map((item) => <option key={item}>{item}</option>)}
               </Select>

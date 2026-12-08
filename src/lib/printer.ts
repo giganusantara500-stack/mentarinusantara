@@ -92,9 +92,6 @@ export function settingsForPrint(settings: PrinterSettings): PrinterSettings {
   return settings;
 }
 
-const FORM_W = 241;
-const FORM_H = 279.4;
-
 interface SheetSpec {
   rows: number;
   lines: number;
@@ -106,21 +103,16 @@ interface SheetSpec {
   paper: string;
 }
 
-function portion(parts: number, half = false) {
-  const form = half ? FORM_H / 2 : FORM_H;
-  return Math.round((form / parts) * 100) / 100;
-}
-
 function sheetSpec(format: PrintFormat): SheetSpec {
-  if (format === "STRUK/4") return { rows: 4, lines: 16, bandMm: 74.25, formW: 210, pair: true, width: STRUK_W, summary: false, paper: "210mm 74.25mm" };
-  if (format === "STRUK/3") return { rows: 3, lines: 20, bandMm: portion(3), formW: FORM_W, pair: true, width: STRUK_W, summary: false, paper: `${FORM_W}mm ${portion(3)}mm` };
-  if (format === "STRUK/3T-HALF") return { rows: 3, lines: 14, bandMm: portion(3, true), formW: FORM_W, pair: true, width: STRUK_W, summary: false, paper: `${FORM_W}mm ${portion(3, true)}mm` };
-  if (format === "STRUK/2") return { rows: 2, lines: 28, bandMm: portion(2), formW: FORM_W, pair: true, width: STRUK_W, summary: false, paper: `${FORM_W}mm ${portion(2)}mm` };
-  if (format === "STRUK/2T") return { rows: 2, lines: 24, bandMm: portion(2), formW: FORM_W, pair: true, width: STRUK_W, summary: false, paper: `${FORM_W}mm ${portion(2)}mm` };
-  if (format === "STRUK/2T-HALF") return { rows: 2, lines: 16, bandMm: portion(2, true), formW: FORM_W, pair: true, width: STRUK_W, summary: false, paper: `${FORM_W}mm ${portion(2, true)}mm` };
+  if (format === "STRUK/4") return { rows: 4, lines: 16, bandMm: 74, formW: 210, pair: true, width: STRUK_W, summary: false, paper: "210mm 74mm" };
+  if (format === "STRUK/3") return { rows: 3, lines: 18, bandMm: 99, formW: 210, pair: true, width: STRUK_W, summary: false, paper: "210mm 99mm" };
+  if (format === "STRUK/3T-HALF") return { rows: 3, lines: 12, bandMm: 49.5, formW: 210, pair: true, width: STRUK_W, summary: false, paper: "210mm 49.5mm" };
+  if (format === "STRUK/2") return { rows: 2, lines: 28, bandMm: 148.5, formW: 210, pair: true, width: STRUK_W, summary: false, paper: "210mm 148.5mm" };
+  if (format === "STRUK/2T") return { rows: 2, lines: 24, bandMm: 148.5, formW: 210, pair: true, width: STRUK_W, summary: false, paper: "210mm 148.5mm" };
+  if (format === "STRUK/2T-HALF") return { rows: 2, lines: 16, bandMm: 74, formW: 210, pair: true, width: STRUK_W, summary: false, paper: "210mm 74mm" };
   if (format === "TERMAL") return { rows: 1, lines: 24, bandMm: 96, formW: 80, pair: false, width: 32, summary: false, paper: "80mm 96mm" };
   if (format === "INKJET-SUMMARY") return { rows: 1, lines: 48, bandMm: 270, formW: 210, pair: false, width: 72, summary: true, paper: "A4 portrait" };
-  return { rows: 1, lines: 40, bandMm: 270, formW: 210, pair: false, width: 72, summary: false, paper: "A4 portrait" };
+  return { rows: 1, lines: 36, bandMm: 270, formW: 210, pair: false, width: 72, summary: false, paper: "A4 portrait" };
 }
 
 function plain(value: string) {
@@ -398,75 +390,62 @@ function escapeHtml(value: string) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 }
 
-function receiptHtml(settings: PrinterSettings, rendered: RenderedReceipts) {
-  const spec = sheetSpec(settings.format);
-  const direct = printsDirect(settings);
-  const quarter = settings.format === "STRUK/4";
-  const font = quarter ? 7.5 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
-  const pageSize = quarter ? "210mm 74.25mm" : spec.paper;
-  const boxW = quarter ? "210mm" : `${spec.formW}mm`;
-  const boxH = quarter ? "74mm" : `${spec.bandMm}mm`;
-  const slips = rendered.pages.map((page) => {
+const PRINT_STYLE_ID = "mentari-slip-style";
+const PRINT_ROOT_ID = "mentari-slip-root";
+
+function slipMarkup(rendered: RenderedReceipts) {
+  return rendered.pages.map((page) => {
     const slip = page[0];
     if (!slip) return "";
     return rendered.pair
       ? `<section class="slip"><pre class="segi">${escapeHtml(slip.loket)}</pre><pre class="struk">${escapeHtml(slip.customer)}</pre></section>`
       : `<section class="slip"><pre class="single">${escapeHtml(slip.customer)}</pre></section>`;
   }).join("");
-  const title = direct ? "" : escapeHtml(`${settings.printer} ${settings.format}`);
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>
-    @page{size:${pageSize};margin:0}
-    @page :first{margin:0}
-    @media print{
-      @page{size:${pageSize};margin:0}
-      html,body{margin:0;padding:0;background:#fff}
-    }
-    html,body{margin:0;padding:0;background:#fff;color:#000}
-    .slip{width:${boxW};height:${boxH};max-height:${boxH};overflow:hidden;box-sizing:border-box;display:flex;align-items:flex-start;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
-    .slip:last-child{break-after:avoid;page-break-after:avoid;break-before:auto;page-break-before:auto}
-    .segi,.struk,.single{margin:0;padding:0;border:0;overflow:hidden;white-space:pre;font-family:"Courier New",Courier,monospace;font-size:${font}pt;line-height:calc(${boxH} / ${spec.lines});height:${boxH}}
-    .segi{width:${SEGI_W}ch;flex:0 0 ${SEGI_W}ch}
-    .struk{width:${spec.width}ch;flex:0 0 ${spec.width}ch;margin-left:2ch}
-    .single{width:${spec.width}ch}
-  </style></head><body>${slips}</body></html>`;
 }
 
-function printDirect(html: string) {
-  const frame = document.createElement("iframe");
-  frame.setAttribute("aria-hidden", "true");
-  frame.style.cssText = "position:fixed;left:-2400px;top:0;width:210mm;height:74.25mm;border:0;pointer-events:none;";
-  document.body.appendChild(frame);
-  const doc = frame.contentDocument;
-  const win = frame.contentWindow;
-  if (!doc || !win) {
-    frame.remove();
-    return false;
-  }
+function printStyle(spec: SheetSpec) {
+  const boxW = `${spec.formW}mm`;
+  const boxH = `${spec.bandMm}mm`;
+  const font = spec.paper === "210mm 74mm" ? 7.5 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
+  return `@page{size:${spec.paper};margin:0}
+@page :first{margin:0}
+#${PRINT_ROOT_ID}{position:fixed;left:-3200px;top:0;margin:0;padding:0}
+@media print{
+  @page{size:${spec.paper};margin:0}
+  html,body{margin:0;padding:0;background:#fff}
+  body.mentari-slip-print > *:not(#${PRINT_ROOT_ID}){display:none !important}
+  #${PRINT_ROOT_ID}{display:block !important;position:static !important;left:auto !important;margin:0 !important;padding:0 !important;width:${boxW}}
+  #${PRINT_ROOT_ID} .slip{box-sizing:border-box;width:${boxW};height:${boxH};max-height:${boxH};margin:0;padding:0;overflow:hidden;display:flex !important;align-items:flex-start;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}
+  #${PRINT_ROOT_ID} .slip:last-child{break-after:auto;page-break-after:auto;break-before:auto;page-break-before:auto}
+  #${PRINT_ROOT_ID} .segi,#${PRINT_ROOT_ID} .struk,#${PRINT_ROOT_ID} .single{display:block !important;margin:0;padding:0;border:0;overflow:hidden;white-space:pre;font-family:"Courier New",Courier,monospace;font-size:${font}pt;line-height:calc(${boxH} / ${spec.lines});height:${boxH}}
+  #${PRINT_ROOT_ID} .segi{width:${SEGI_W}ch;flex:0 0 ${SEGI_W}ch}
+  #${PRINT_ROOT_ID} .struk{width:${spec.width}ch;flex:0 0 ${spec.width}ch;margin-left:2ch}
+  #${PRINT_ROOT_ID} .single{width:${spec.width}ch}
+}`;
+}
+
+function printOnce(spec: SheetSpec, markup: string) {
+  document.getElementById(PRINT_STYLE_ID)?.remove();
+  document.getElementById(PRINT_ROOT_ID)?.remove();
+  const style = document.createElement("style");
+  style.id = PRINT_STYLE_ID;
+  style.textContent = printStyle(spec);
+  const root = document.createElement("div");
+  root.id = PRINT_ROOT_ID;
+  root.innerHTML = markup;
+  document.body.classList.add("mentari-slip-print");
+  document.body.append(style, root);
+  let closed = false;
   const cleanup = () => {
-    frame.remove();
+    if (closed) return;
+    closed = true;
+    style.remove();
+    root.remove();
+    document.body.classList.remove("mentari-slip-print");
   };
-  win.onafterprint = () => window.setTimeout(cleanup, 200);
-  doc.open();
-  doc.write(html);
-  doc.close();
-  const send = () => {
-    win.focus();
-    win.print();
-  };
-  if (doc.readyState === "complete") win.requestAnimationFrame(send);
-  else win.addEventListener("load", () => win.requestAnimationFrame(send), { once: true });
+  window.addEventListener("afterprint", cleanup, { once: true });
+  window.print();
   window.setTimeout(cleanup, 60_000);
-  return true;
-}
-
-function printDialog(html: string, title: string) {
-  const popup = window.open("", "struk-printer", "width=980,height=760");
-  if (!popup) return false;
-  popup.document.write(html);
-  popup.document.close();
-  popup.document.title = title;
-  popup.focus();
-  popup.print();
   return true;
 }
 
@@ -475,7 +454,5 @@ export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], l
   const stored = settingsForPrint(settings);
   const rendered = renderReceipts(stored, bills, loket);
   if (rendered.pages.length === 0) return false;
-  const html = receiptHtml(stored, rendered);
-  if (printsDirect(stored)) return printDirect(html);
-  return printDialog(html, `${stored.printer} · ${stored.format}`);
+  return printOnce(sheetSpec(stored.format), slipMarkup(rendered));
 }
