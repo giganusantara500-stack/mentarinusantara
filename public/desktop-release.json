@@ -1,5 +1,5 @@
 {
   "version": "1.0.2",
   "url": "",
-  "notes": "Jalankan MentariNusantara-Loket-Setup.exe. Installer menutup aplikasi lama, mengganti berkas, lalu membuka versi terbaru."
+  "notes": "Jika ada versi baru, aplikasi mengunduh dan memasang sendiri. Tidak perlu menghapus aplikasi lama."
 }

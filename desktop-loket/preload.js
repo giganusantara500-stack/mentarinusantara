@@ -31,8 +31,16 @@ contextBridge.exposeInMainWorld("loketDesktop", {
   version() {
     return ipcRenderer.invoke("app-version");
   },
-  updateApp() {
-    return ipcRenderer.invoke("app-update");
+  updateApp(interactive) {
+    return ipcRenderer.invoke("app-update", interactive === true);
+  },
+  onUpdateStatus(callback) {
+    const listener = (_event, status) => callback(status);
+    ipcRenderer.on("app-update-status", listener);
+    ipcRenderer.invoke("app-update-status").then((status) => {
+      if (status && status.message) callback(status);
+    }).catch(() => undefined);
+    return () => ipcRenderer.removeListener("app-update-status", listener);
   },
 });
 

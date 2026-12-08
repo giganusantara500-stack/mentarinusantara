@@ -49,6 +49,10 @@
       "shortcutName": "Mentari Nusantara",
       "uninstallDisplayName": "Mentari Nusantara",
       "include": "build/installer.nsh"
+    },
+    "publish": {
+      "provider": "generic",
+      "url": "https://mentarinusantara.giganusantara500.workers.dev/desktop/"
     }
   },
   "devDependencies": {

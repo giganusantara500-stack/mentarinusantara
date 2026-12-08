@@ -11,7 +11,8 @@ interface LoketDesktopApi {
   printSlip?: (job: { html: string; deviceName: string; widthMm: number; heightMm: number; silent?: boolean }) => Promise<{ ok?: boolean; reason?: string; printer?: string } | void>;
   printPage?: () => Promise<{ ok?: boolean } | void>;
   version?: () => Promise<string>;
-  updateApp?: () => Promise<{ ok?: boolean; message?: string; updating?: boolean; reload?: boolean } | void>;
+  updateApp?: (interactive?: boolean) => Promise<{ ok?: boolean; message?: string; updating?: boolean; reload?: boolean } | void>;
+  onUpdateStatus?: (callback: (status: { phase?: string; message?: string; percent?: number }) => void) => (() => void) | void;
 }
 
 declare global {

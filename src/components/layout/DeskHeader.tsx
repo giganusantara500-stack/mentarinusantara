@@ -1,5 +1,6 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { BadgeAlert, Landmark, LogOut, Receipt, RefreshCw, RotateCw, Store, SunMedium, Wallet } from "lucide-react";
+import { DesktopUpdateBanner, useDesktopUpdate } from "@/components/layout/DesktopUpdateNotice";
 import { WindowCaptionButtons } from "@/components/layout/WindowCaption";
 import { useAuth } from "@/lib/auth";
 import { freshAccessToken, sessionHeaders, supabase } from "@/lib/supabase";
@@ -114,25 +115,15 @@ interface HeaderProps {
 
 export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showStats = true, version }: HeaderProps) {
   const { profile, user } = useAuth();
-  const [updateNote, setUpdateNote] = useState("");
-  const [updating, setUpdating] = useState(false);
-  const installUpdate = async () => {
+  const update = useDesktopUpdate(false);
+  const updating = update.phase === "check" || update.phase === "download" || update.phase === "install";
+  const installUpdate = () => {
     const desktop = window.loketDesktop;
     if (!desktop?.updateApp) {
       window.location.reload();
       return;
     }
-    setUpdating(true);
-    setUpdateNote("Memeriksa pembaruan aplikasi desktop...");
-    try {
-      const result = await desktop.updateApp();
-      setUpdateNote(result?.message || "Pembaruan selesai diperiksa.");
-      if (result?.reload) window.setTimeout(() => window.location.reload(), 1400);
-    } catch {
-      setUpdateNote("Pembaruan belum dapat diperiksa. Jalankan file MentariNusantara-Loket-Setup.exe. Installer menutup aplikasi lama, mengganti berkas, lalu membuka versi terbaru.");
-    } finally {
-      setUpdating(false);
-    }
+    void desktop.updateApp(true);
   };
   if (!profile) return null;
   const sessionDead = Boolean(stats.sessionError) && !/tidak terkirim/i.test(stats.sessionError);
@@ -157,7 +148,7 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
               <Landmark size={18} strokeWidth={2.6} /> Deposit
             </button>
             <button type="button" onClick={() => void installUpdate()} disabled={updating} title="Periksa dan pasang pembaruan aplikasi desktop" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-sm font-black disabled:opacity-60">
-              <RefreshCw size={18} strokeWidth={2.6} /> {updating ? "Memeriksa..." : "Update"}
+              <RefreshCw size={18} strokeWidth={2.6} /> {update.phase === "download" ? "Mengunduh..." : update.phase === "install" ? "Memasang..." : updating ? "Memeriksa..." : "Update"}
             </button>
             <button onClick={onRefresh} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-sm font-black">
               <RotateCw size={18} strokeWidth={2.6} /> Refresh
@@ -172,7 +163,7 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
           <WindowCaptionButtons />
         </div>
       </div>
-      {updateNote && <p className="bg-sky-50 px-3 py-2 text-sm font-semibold leading-5 text-sky-950">{updateNote}</p>}
+      <DesktopUpdateBanner />
       {showStats && (
         <div className="flex w-full items-stretch justify-start gap-2 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2 text-slate-900">
           <Stat icon={Wallet} tone="bg-cyan-400 text-sky-950" label={stats.sessionError ? "Saldo · sesi" : stats.stale && stats.balance != null ? "Saldo · tertunda" : "Saldo"} value={stats.sessionError || (stats.balance == null ? "Belum terbaca" : formatRupiah(stats.balance))} wrap={Boolean(stats.sessionError)} className="w-[220px]" />

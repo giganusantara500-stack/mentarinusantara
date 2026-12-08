@@ -5,6 +5,7 @@ import { homeForRole, LOKET_HOME, MONITOR_HOME } from "@/lib/access";
 import { supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/Form";
+import { DesktopUpdateBanner } from "@/components/layout/DesktopUpdateNotice";
 import { LoketDesktopBar } from "@/components/layout/WindowCaption";
 import { Zap, User, Lock, AlertCircle, ArrowLeft, KeyRound, Eye, EyeOff } from "lucide-react";
 
@@ -105,6 +106,7 @@ export function LoginPage({ variant }: { variant: "monitor" | "loket" }) {
     return (
       <div className="flex h-dvh min-h-0 flex-col bg-neutral-100">
         <LoketDesktopBar />
+        <DesktopUpdateBanner auto prominent />
         <div className="grid min-h-0 flex-1 overflow-auto lg:grid-cols-[minmax(300px,44%)_1fr]">
         <aside className="relative flex items-center overflow-hidden bg-[#0b1220] px-8 py-12 text-white sm:px-12">
           <div className="pointer-events-none absolute -left-20 -top-16 h-64 w-64 rounded-full bg-amber-400/20 blur-3xl" />

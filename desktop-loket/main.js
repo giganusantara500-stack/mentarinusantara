@@ -1,5 +1,6 @@
 const { app, BaseWindow, BrowserWindow, WebContentsView, Menu, ipcMain } = require("electron");
 const { spawn } = require("child_process");
+const crypto = require("crypto");
 const fs = require("fs");
 const https = require("https");
 const http = require("http");
@@ -7,7 +8,9 @@ const path = require("path");
 
 const APP_URL = process.env.LOKET_APP_URL || "https://mentarinusantara.giganusantara500.workers.dev/#/loket-login";
 const APP_ORIGIN = new URL(APP_URL).origin;
-const APP_VERSION = require("./package.json").version;
+const DESKTOP_PACKAGE = require("./package.json");
+const APP_VERSION = DESKTOP_PACKAGE.version;
+const FEED_URL = feedUrl();
 const WINDOW_TITLE = "Mentari Nusantara";
 
 const pageOptions = {
@@ -175,6 +178,7 @@ function createWindow() {
     reveal(win);
     sendMaximized();
     installPrintHook();
+    scheduleBootUpdate();
   });
   contentView.webContents.on("did-fail-load", (_event, code, _desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3) return;
@@ -434,6 +438,13 @@ function queuePrint(task) {
 ipcMain.handle("loket-print-slip", (event, job) => queuePrint(() => printSlipJob(event, job)));
 ipcMain.handle("loket-print-page", (event) => queuePrint(() => printCurrentPage(event)));
 
+function feedUrl() {
+  const publish = DESKTOP_PACKAGE.build && DESKTOP_PACKAGE.build.publish;
+  const entry = Array.isArray(publish) ? publish.find((item) => item && item.url) : publish;
+  const raw = entry && entry.url ? String(entry.url) : `${APP_ORIGIN}/desktop/`;
+  return raw.endsWith("/") ? raw : `${raw}/`;
+}
+
 function compareVersion(left, right) {
   const a = String(left || "").split(".").map((part) => parseInt(part, 10) || 0);
   const b = String(right || "").split(".").map((part) => parseInt(part, 10) || 0);
@@ -447,7 +458,27 @@ function compareVersion(left, right) {
   return 0;
 }
 
-function requestText(raw) {
+let lastStatus = null;
+let updateInflight = null;
+let lastUpdateResult = null;
+let bootUpdateDone = false;
+let bootUpdateScheduled = false;
+
+function publishStatus(status) {
+  lastStatus = status;
+  const page = pageContents();
+  if (page && !page.isDestroyed()) page.send("app-update-status", status);
+}
+
+function scheduleBootUpdate() {
+  if (bootUpdateScheduled) return;
+  bootUpdateScheduled = true;
+  setTimeout(() => {
+    void runUpdate(false);
+  }, 1600);
+}
+
+function requestText(raw, redirects = 0) {
   return new Promise((resolve, reject) => {
     let target;
     try {
@@ -456,11 +487,24 @@ function requestText(raw) {
       reject(error);
       return;
     }
+    if (target.protocol !== "https:" && target.protocol !== "http:") {
+      reject(new Error("Alamat tidak aman"));
+      return;
+    }
     const lib = target.protocol === "https:" ? https : http;
-    const req = lib.get(target, (res) => {
+    const req = lib.get(target, { headers: { "User-Agent": "MentariNusantara-Loket" } }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
-        requestText(new URL(res.headers.location, target).toString()).then(resolve, reject);
+        if (redirects >= 5) {
+          reject(new Error("Terlalu banyak pengalihan"));
+          return;
+        }
+        const next = new URL(res.headers.location, target).toString();
+        if (!allowedDownload(next) && new URL(next).origin !== APP_ORIGIN) {
+          reject(new Error("Alamat pembaruan tidak dikenal"));
+          return;
+        }
+        requestText(next, redirects + 1).then(resolve, reject);
         return;
       }
       const chunks = [];
@@ -474,29 +518,222 @@ function requestText(raw) {
   });
 }
 
+function allowedHost(hostname) {
+  const appHost = new URL(APP_ORIGIN).hostname;
+  let feedHost = "";
+  try { feedHost = new URL(FEED_URL).hostname; } catch { feedHost = ""; }
+  return hostname === appHost
+    || hostname === feedHost
+    || hostname === "github.com"
+    || hostname.endsWith(".github.com")
+    || hostname.endsWith(".githubusercontent.com");
+}
+
 function allowedDownload(raw) {
   if (!raw) return "";
   try {
-    const parsed = new URL(raw, APP_ORIGIN);
-    if (parsed.protocol !== "https:") return "";
-    const host = parsed.hostname;
-    const appHost = new URL(APP_ORIGIN).hostname;
-    if (host === appHost || host === "github.com" || host.endsWith(".githubusercontent.com")) return parsed.toString();
-    return "";
+    const parsed = new URL(raw, FEED_URL);
+    if (parsed.protocol !== "https:" || !allowedHost(parsed.hostname)) return "";
+    return parsed.toString();
   } catch {
     return "";
   }
 }
 
-async function installDownloaded(file, version) {
-  const child = spawn(file, ["/S", "--force-run"], { detached: true, stdio: "ignore" });
-  child.unref();
-  setTimeout(() => app.quit(), 600);
-  return {
-    ok: true,
-    updating: true,
-    message: `Memasang versi ${version}. Aplikasi tertutup sebentar, berkas diganti, lalu Mentari Nusantara terbuka lagi.`,
+function parseLatestYml(text) {
+  const source = String(text || "");
+  const pick = (name) => {
+    const match = source.match(new RegExp(`^${name}:\\s*['"]?([^'"\\n#]+)['"]?\\s*$`, "m"));
+    return match ? match[1].trim() : "";
   };
+  const fileUrl = (source.match(/^\s*-?\s*url:\s*['"]?([^'"\n#]+)['"]?\s*$/m) || [])[1] || pick("path");
+  const sizeMatch = source.match(/^\s*size:\s*(\d+)\s*$/m);
+  return {
+    version: pick("version"),
+    url: fileUrl ? fileUrl.trim() : "",
+    sha512: pick("sha512"),
+    size: sizeMatch ? Number(sizeMatch[1]) : 0,
+  };
+}
+
+function asRelease(raw, base) {
+  const version = String(raw && raw.version || "").trim();
+  if (!version) return null;
+  let url = String(raw.url || raw.path || "").trim();
+  if (url && !/^https:\/\//i.test(url)) {
+    try { url = new URL(url, base).toString(); } catch { url = ""; }
+  }
+  return {
+    version,
+    url,
+    sha512: String(raw.sha512 || "").replace(/\s+/g, ""),
+    size: Number(raw.size) || 0,
+  };
+}
+
+function preferRelease(best, item) {
+  if (!item) return best;
+  if (!best) return item;
+  const diff = compareVersion(item.version, best.version);
+  if (diff > 0) return item;
+  if (diff < 0) return best;
+  if (!best.url && item.url) return item;
+  return best;
+}
+
+async function readReleaseFeeds() {
+  const found = [];
+  try {
+    const body = await requestText(new URL("latest.yml", FEED_URL).toString());
+    const release = asRelease(parseLatestYml(body.toString("utf8")), FEED_URL);
+    if (release) found.push(release);
+  } catch { /* feed berikutnya */ }
+  try {
+    const body = await requestText(new URL("/desktop-release.json", APP_ORIGIN).toString());
+    const release = asRelease(JSON.parse(body.toString("utf8")), FEED_URL);
+    if (release) found.push(release);
+  } catch { /* tidak ada daftar cadangan */ }
+  return found;
+}
+
+function downloadTo(raw, dest, onProgress) {
+  return new Promise((resolve, reject) => {
+    const pull = (url, redirects) => {
+      let target;
+      try { target = new URL(url); } catch (error) { reject(error); return; }
+      const lib = target.protocol === "https:" ? https : http;
+      const req = lib.get(target, { headers: { "User-Agent": "MentariNusantara-Loket" } }, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          res.resume();
+          if (redirects >= 5) { reject(new Error("Terlalu banyak pengalihan")); return; }
+          const next = new URL(res.headers.location, target).toString();
+          if (!allowedDownload(next)) { reject(new Error("Alamat pembaruan tidak dikenal")); return; }
+          pull(next, redirects + 1);
+          return;
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          reject(new Error("HTTP " + res.statusCode));
+          return;
+        }
+        const total = Number(res.headers["content-length"]) || 0;
+        const file = fs.createWriteStream(dest);
+        let received = 0;
+        let lastSent = 0;
+        res.on("data", (chunk) => {
+          received += chunk.length;
+          const now = Date.now();
+          if (now - lastSent < 250) return;
+          lastSent = now;
+          const percent = total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 0;
+          onProgress(percent);
+        });
+        res.pipe(file);
+        file.on("finish", () => file.close(() => {
+          onProgress(100);
+          resolve(received);
+        }));
+        file.on("error", reject);
+      });
+      req.setTimeout(120_000, () => req.destroy(new Error("Unduhan terputus")));
+      req.on("error", reject);
+    };
+    pull(raw, 0);
+  });
+}
+
+function fileSha512(file) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha512");
+    const stream = fs.createReadStream(file);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("end", () => resolve(hash.digest("base64")));
+    stream.on("error", reject);
+  });
+}
+
+function finishUpdate(result) {
+  publishStatus({ phase: result.updating ? "install" : result.ok ? "done" : "error", message: result.message, percent: result.updating ? 100 : 0 });
+  lastUpdateResult = result;
+  return result;
+}
+
+async function performUpdate() {
+  publishStatus({ phase: "check", message: "Memeriksa pembaruan...", percent: 0 });
+  const feeds = await readReleaseFeeds();
+  if (feeds.length === 0) {
+    return finishUpdate({ ok: false, message: "Pembaruan belum bisa dicek. Periksa koneksi internet. Aplikasi tetap bisa dipakai." });
+  }
+  const newest = feeds.reduce((best, item) => preferRelease(best, item), null);
+  if (!newest || compareVersion(newest.version, APP_VERSION) <= 0) {
+    return finishUpdate({ ok: true, message: `Aplikasi sudah yang terbaru (${APP_VERSION}). Tidak perlu dihapus atau dipasang ulang.` });
+  }
+  const download = allowedDownload(newest.url);
+  if (!download) {
+    return finishUpdate({ ok: false, message: `Versi ${newest.version} sedang disiapkan. Aplikasi tetap bisa dipakai. Tidak perlu menghapus aplikasi lama.` });
+  }
+  const dest = path.join(app.getPath("temp"), `MentariNusantara-Loket-Setup-${newest.version}.exe`);
+  const part = `${dest}.download`;
+  publishStatus({ phase: "download", message: "Sedang mengunduh pembaruan...", percent: 0 });
+  try {
+    await fs.promises.rm(part, { force: true }).catch(() => undefined);
+    await downloadTo(download, part, (percent) => {
+      publishStatus({
+        phase: "download",
+        message: percent > 0 && percent < 100 ? `Sedang mengunduh pembaruan... ${percent}%` : "Sedang mengunduh pembaruan...",
+        percent,
+      });
+    });
+    const stat = await fs.promises.stat(part);
+    if (stat.size < 200_000 || (newest.size > 0 && stat.size + 4096 < newest.size)) {
+      await fs.promises.rm(part, { force: true }).catch(() => undefined);
+      return finishUpdate({ ok: false, message: "Berkas pembaruan belum lengkap. Aplikasi lama tetap dipakai. Tidak perlu dihapus." });
+    }
+    if (newest.sha512) {
+      const hash = await fileSha512(part);
+      if (hash !== newest.sha512) {
+        await fs.promises.rm(part, { force: true }).catch(() => undefined);
+        return finishUpdate({ ok: false, message: "Berkas pembaruan tidak cocok. Aplikasi lama tetap dipakai. Tidak perlu dihapus." });
+      }
+    }
+    await fs.promises.rm(dest, { force: true }).catch(() => undefined);
+    await fs.promises.rename(part, dest);
+  } catch {
+    await fs.promises.rm(part, { force: true }).catch(() => undefined);
+    return finishUpdate({ ok: false, message: "Pembaruan belum terunduh. Periksa koneksi internet. Aplikasi tetap bisa dipakai." });
+  }
+  return installDownloaded(dest);
+}
+
+function installDownloaded(file) {
+  const message = "Memasang pembaruan otomatis, aplikasi akan terbuka kembali...";
+  publishStatus({ phase: "install", message, percent: 100 });
+  let child;
+  try {
+    child = spawn(file, ["/S", "--force-run"], { detached: true, stdio: "ignore", windowsHide: true });
+  } catch {
+    return finishUpdate({ ok: false, message: "Pembaruan sudah terunduh, tetapi belum terpasang. Tutup aplikasi lalu buka lagi. Tidak perlu menghapus aplikasi lama." });
+  }
+  child.on("error", () => undefined);
+  if (!child.pid) {
+    return finishUpdate({ ok: false, message: "Pembaruan sudah terunduh, tetapi belum terpasang. Tutup aplikasi lalu buka lagi. Tidak perlu menghapus aplikasi lama." });
+  }
+  child.unref();
+  setTimeout(() => app.quit(), 800);
+  return finishUpdate({ ok: true, updating: true, message });
+}
+
+function runUpdate(interactive) {
+  if (updateInflight) return updateInflight;
+  if (!interactive && bootUpdateDone && lastUpdateResult) return Promise.resolve(lastUpdateResult);
+  updateInflight = performUpdate().catch(() => finishUpdate({
+    ok: false,
+    message: "Pembaruan belum bisa dicek. Periksa koneksi internet. Aplikasi tetap bisa dipakai.",
+  })).finally(() => {
+    updateInflight = null;
+    if (!interactive) bootUpdateDone = true;
+  });
+  return updateInflight;
 }
 
 ipcMain.handle("app-version", (event) => {
@@ -504,34 +741,14 @@ ipcMain.handle("app-version", (event) => {
   return APP_VERSION;
 });
 
-ipcMain.handle("app-update", async (event) => {
+ipcMain.handle("app-update-status", (event) => {
+  if (!shellWindow(event)) return null;
+  return lastStatus;
+});
+
+ipcMain.handle("app-update", (event, interactive) => {
   if (!shellWindow(event)) return { ok: false, message: "Pembaruan hanya dapat dijalankan dari aplikasi desktop." };
-  const manual = "Jalankan file MentariNusantara-Loket-Setup.exe dengan klik dua kali. Installer menutup aplikasi lama, mengganti berkas, lalu membuka versi terbaru.";
-  let release = null;
-  try {
-    const body = await requestText(new URL("/desktop-release.json", APP_ORIGIN).toString());
-    release = JSON.parse(body.toString("utf8"));
-  } catch {
-    return { ok: false, message: `Pembaruan belum dapat diperiksa. ${manual}` };
-  }
-  const latest = String(release && release.version || "").trim();
-  if (!latest || compareVersion(latest, APP_VERSION) <= 0) {
-    return { ok: true, reload: true, message: `Aplikasi desktop sudah versi terbaru (${APP_VERSION}). Halaman loket akan dimuat ulang.` };
-  }
-  const download = allowedDownload(release && release.url);
-  if (!download) {
-    const notes = release && release.notes ? String(release.notes) : manual;
-    return { ok: false, message: `Versi ${latest} tersedia. ${notes}` };
-  }
-  const dest = path.join(app.getPath("temp"), "MentariNusantara-Loket-Setup.exe");
-  try {
-    const file = await requestText(download);
-    if (!file || file.length < 200_000) return { ok: false, message: `Berkas versi ${latest} belum lengkap. ${manual}` };
-    await fs.promises.writeFile(dest, file);
-  } catch {
-    return { ok: false, message: `Versi ${latest} belum terunduh. ${manual}` };
-  }
-  return installDownloaded(dest, latest);
+  return runUpdate(interactive === true);
 });
 
 app.whenReady().then(() => {
