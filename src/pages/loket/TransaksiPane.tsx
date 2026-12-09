@@ -414,6 +414,8 @@ export function LoketTransaksiPage() {
   const [reprintProduct, setReprintProduct] = useState("");
   const [reprintHits, setReprintHits] = useState<Sale[]>([]);
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [salesAttempt, setSalesAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [syncingUi, setSyncingUi] = useState(false);
@@ -484,34 +486,39 @@ export function LoketTransaksiPage() {
   useEffect(() => {
     let active = true;
     (async () => {
-      const response = await fetch(apiUrl("/api/loket-sales"), { headers: await authHeader() });
-      const body = response.ok ? await response.json() : { sales: [], simulations: [] };
-      if (!active) return;
-      const loaded = (body.sales ?? []) as Sale[];
-      const merged = loaded.map((row) => {
-        const local = salesRef.current.find((sale) => sale.id === row.id || (sale.clientRef && sale.clientRef === row.clientRef));
-        if (!local || !isPaid(local.status) || isPaid(row.status)) return { ...row, sn: row.sn || local?.sn || "" };
-        return { ...row, ...local, status: local.status, sn: local.sn || row.sn || "" };
-      });
-      setSales(merged);
-      salesRef.current = merged;
-      if (loaded.some((sale) => sale.status === "pending" || sale.status === "failed")) void syncStatus(false);
-      setPendingRef((current) => {
-        const match = loaded.find((sale) => sale.clientRef === current);
-        if (match) return match.status === "pending" ? current : "";
-        const open = loaded.find((sale) => sale.status === "pending" && sale.clientRef);
-        return open?.clientRef || "";
-      });
+      try {
+        const response = await fetch(apiUrl("/api/loket-sales"), { headers: await authHeader() });
+        const body = response.ok ? await response.json() : { sales: [], simulations: [] };
+        if (!active) return;
+        const loaded = (body.sales ?? []) as Sale[];
+        const merged = loaded.map((row) => {
+          const local = salesRef.current.find((sale) => sale.id === row.id || (sale.clientRef && sale.clientRef === row.clientRef));
+          if (!local || !isPaid(local.status) || isPaid(row.status)) return { ...row, sn: row.sn || local?.sn || "" };
+          return { ...row, ...local, status: local.status, sn: local.sn || row.sn || "" };
+        });
+        setSales(merged);
+        salesRef.current = merged;
+        setLoadError("");
+        if (loaded.some((sale) => sale.status === "pending" || sale.status === "failed")) void syncStatus(false);
+        setPendingRef((current) => {
+          const match = loaded.find((sale) => sale.clientRef === current);
+          if (match) return match.status === "pending" ? current : "";
+          const open = loaded.find((sale) => sale.status === "pending" && sale.clientRef);
+          return open?.clientRef || "";
+        });
+      } catch {
+        if (active) setLoadError("Server transaksi tidak dapat dihubungi. Periksa koneksi, lalu coba lagi.");
+      }
     })();
     return () => { active = false; };
-  }, [tick]);
+  }, [tick, salesAttempt]);
 
   useEffect(() => {
     let active = true;
     void supabase.auth.getSession().then(({ data }) => {
       const groups = data.session?.user?.user_metadata?.collectives;
       if (active) setStoredGroups(Array.isArray(groups) ? groups : []);
-    });
+    }).catch(() => undefined);
     return () => { active = false; };
   }, [profile?.id, tick]);
 
@@ -1060,7 +1067,17 @@ export function LoketTransaksiPage() {
             <button type="button" onClick={checkReprint} className="h-10 rounded-lg bg-amber-500 px-4 text-sm font-bold text-white">CEK</button>
           </div>
         )}
-        <div className="h-6 shrink-0 truncate px-4 text-sm text-rose-600">{error}</div>
+        {loadError ? (
+          <div className="flex h-8 shrink-0 items-center justify-between gap-2 px-4 text-sm text-rose-600">
+            <span className="truncate">{loadError}</span>
+            <span className="flex shrink-0 gap-2">
+              <button type="button" className="font-bold underline" onClick={() => setLoadError("")}>Tutup</button>
+              <button type="button" className="font-bold underline" onClick={() => setSalesAttempt((value) => value + 1)}>Coba lagi</button>
+            </span>
+          </div>
+        ) : (
+          <div className="h-6 shrink-0 truncate px-4 text-sm text-rose-600">{error}</div>
+        )}
         <div className="min-h-0 flex-1 overflow-auto">
           {mode === "bayar" ? (
             <table className="w-full table-fixed text-left text-xs">

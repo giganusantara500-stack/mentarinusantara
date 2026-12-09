@@ -26,6 +26,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Modal } from "@/components/ui/Modal";
 import { Field, Input, Select } from "@/components/ui/Form";
 import { formatRupiah, formatWaktu } from "@/lib/format";
+import { apiUrl } from "@/lib/apiBase";
 import { supabase } from "@/lib/supabase";
 
 const statusLabel: Record<string, string> = {
@@ -101,7 +102,7 @@ function useScopedDirectory(query: RecapQuery | DetailQuery, status = "") {
   const { profile } = useAuth();
   const { profiles } = useProfiles();
   const bounds = "period" in query ? recapBounds(query) : { from: query.from, to: query.to };
-  const { lines, loading, error } = useReportLines({
+  const { lines, loading, error, reload } = useReportLines({
     from: bounds.from,
     to: bounds.to,
     status: status || ("status" in query ? query.status : "success"),
@@ -115,7 +116,7 @@ function useScopedDirectory(query: RecapQuery | DetailQuery, status = "") {
   const role = profile ? dbRoleToAppRole(profile.role) : "pending";
   const directory = profilesWithSelf(profiles, profile);
   const ready = withDirectory(lines, directory);
-  return { profile, role, directory, lines: ready, loading, error };
+  return { profile, role, directory, lines: ready, loading, error, reload };
 }
 
 export function TransactionRecap() {
@@ -252,7 +253,11 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
   const initial = blankDetail(riwayat ? "semua" : "success");
   const [draft, setDraft] = useState<DetailQuery>(initial);
   const [applied, setApplied] = useState<DetailQuery>(initial);
-  const { role, directory, lines, loading, error } = useScopedDirectory(applied);
+  const { role, directory, lines, loading, error, reload } = useScopedDirectory(applied);
+  const [hideLoadError, setHideLoadError] = useState(false);
+  useEffect(() => {
+    if (!error) setHideLoadError(false);
+  }, [error]);
   const [pageSize, setPageSize] = useState(25);
   const [page, setPage] = useState(1);
   const [trailId, setTrailId] = useState<string | null>(null);
@@ -273,19 +278,24 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
     setTrailId(id);
     setTrailError("");
     setTrail([]);
-    const session = await supabase.auth.getSession();
-    const response = await fetch(`/api/reporting/trail?id=${encodeURIComponent(id)}`, {
-      headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` },
-    });
-    const body = await response.json().catch(() => null);
     const known = linesRef.current.find((line) => line.id === id) ?? null;
-    if (!response.ok) {
-      setTrailError(body?.error || "Jejak transaksi belum tersedia.");
+    try {
+      const session = await supabase.auth.getSession();
+      const response = await fetch(apiUrl(`/api/reporting/trail?id=${encodeURIComponent(id)}`), {
+        headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` },
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) {
+        setTrailError(body?.error || "Jejak transaksi belum tersedia.");
+        setTrailLine(known);
+        return;
+      }
+      setTrailLine(body?.line ?? known);
+      setTrail(Array.isArray(body?.events) ? body.events : []);
+    } catch {
+      setTrailError("Server transaksi tidak dapat dihubungi. Periksa koneksi, lalu coba lagi.");
       setTrailLine(known);
-      return;
     }
-    setTrailLine(body?.line ?? known);
-    setTrail(Array.isArray(body?.events) ? body.events : []);
   }, []);
 
   useEffect(() => {
@@ -322,7 +332,15 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
       <PageHeader title={riwayat ? "Riwayat Transaksi" : "Detail Transaksi"} description="Setiap baris adalah transaksi asal. Filter peran hanya mempersempit jangkauan, tanpa mengubah angka.">
         <Button variant="outline" onClick={exportRows}>Export</Button>
       </PageHeader>
-      {error && <p className="mb-3 text-sm text-amber-700">{error}</p>}
+      {error && !hideLoadError && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          <span>{error}</span>
+          <span className="flex gap-2">
+            <button type="button" className="font-bold underline" onClick={() => setHideLoadError(true)}>Tutup</button>
+            <button type="button" className="font-bold underline" onClick={() => { setHideLoadError(false); reload(); }}>Coba lagi</button>
+          </span>
+        </div>
+      )}
       <SummaryCards lines={filtered} />
       <Card className="mb-4 p-4">
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
@@ -415,7 +433,12 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
         </div>
       </Card>
       <Modal open={trailId !== null} onClose={() => setTrailId(null)} title="Jejak transaksi" subtitle={trailLine ? `${trailLine.referenceNo || trailLine.id} · ${trailLine.loketName || "Loket"}` : "Menelusuri transaksi asal"} size="lg">
-        {trailError && <p className="mb-3 text-sm text-rose-600">{trailError}</p>}
+        {trailError && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm text-rose-600">
+            <span>{trailError}</span>
+            {trailId && <button type="button" className="font-bold underline" onClick={() => void openTrail(trailId)}>Coba lagi</button>}
+          </div>
+        )}
         {trailLine && (
           <p className="mb-3 text-xs text-slate-500">
             {statusLabel[trailLine.status] || trailLine.status || "—"} · Loket {trailLine.loketCode || "—"} {trailLine.loketName || ""} · Mitra {trailLine.picName || "—"} · {formatRupiah(trailLine.total)} · Fee {formatRupiah(trailLine.fee)}{trailLine.token ? ` · Token ${trailLine.token}` : ""}

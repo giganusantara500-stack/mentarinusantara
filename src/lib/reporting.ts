@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { apiUrl } from "@/lib/apiBase";
 import { supabase } from "@/lib/supabase";
 import { networkOwners, profileLabel } from "@/lib/network";
 import type { Profile } from "@/lib/supabase";
@@ -295,36 +296,43 @@ export function useReportLines(fetchQuery?: ReportFetch) {
   const [lines, setLines] = useState<ReportLine[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const key = JSON.stringify(fetchQuery ?? {});
 
   useEffect(() => {
     let stop = false;
     const load = async () => {
-      const query = JSON.parse(key) as ReportFetch;
-      const params = new URLSearchParams();
-      if (query.from) params.set("from", query.from);
-      if (query.to) params.set("to", query.to);
-      if (query.status) params.set("status", query.status);
-      if (query.product) params.set("product", query.product);
-      if (query.mitraId && query.mitraId !== "semua") params.set("mitraId", query.mitraId);
-      if (query.submitra && query.submitra !== "semua") params.set("submitra", query.submitra);
-      if (query.loketId && query.loketId !== "semua") params.set("loketId", query.loketId);
-      if (query.operatorId && query.operatorId !== "semua") params.set("operatorId", query.operatorId);
-      if (query.search) params.set("search", query.search);
-      const session = await supabase.auth.getSession();
-      const headers = { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` };
-      const response = await fetch(`/api/reporting?${params.toString()}`, { headers });
-      const body = response.ok ? await response.json().catch(() => null) : await response.json().catch(() => null);
-      if (stop) return;
-      if (response.ok && Array.isArray(body?.lines)) {
-        setLines((body.lines as Record<string, unknown>[]).map(normalizeLine));
-        setError(typeof body?.notice === "string" ? body.notice : "");
+      try {
+        const query = JSON.parse(key) as ReportFetch;
+        const params = new URLSearchParams();
+        if (query.from) params.set("from", query.from);
+        if (query.to) params.set("to", query.to);
+        if (query.status) params.set("status", query.status);
+        if (query.product) params.set("product", query.product);
+        if (query.mitraId && query.mitraId !== "semua") params.set("mitraId", query.mitraId);
+        if (query.submitra && query.submitra !== "semua") params.set("submitra", query.submitra);
+        if (query.loketId && query.loketId !== "semua") params.set("loketId", query.loketId);
+        if (query.operatorId && query.operatorId !== "semua") params.set("operatorId", query.operatorId);
+        if (query.search) params.set("search", query.search);
+        const session = await supabase.auth.getSession();
+        const headers = { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` };
+        const response = await fetch(apiUrl(`/api/reporting?${params.toString()}`), { headers });
+        const body = response.ok ? await response.json().catch(() => null) : await response.json().catch(() => null);
+        if (stop) return;
+        if (response.ok && Array.isArray(body?.lines)) {
+          setLines((body.lines as Record<string, unknown>[]).map(normalizeLine));
+          setError(typeof body?.notice === "string" ? body.notice : "");
+          setLoading(false);
+          return;
+        }
+        setLines([]);
+        setError(typeof body?.error === "string" ? body.error : "Laporan transaksi belum dapat dibaca.");
         setLoading(false);
-        return;
+      } catch {
+        if (stop) return;
+        setError("Server transaksi tidak dapat dihubungi. Periksa koneksi, lalu coba lagi.");
+        setLoading(false);
       }
-      setLines([]);
-      setError(typeof body?.error === "string" ? body.error : "Laporan transaksi belum dapat dibaca.");
-      setLoading(false);
     };
     load();
     const timer = window.setInterval(load, 20_000);
@@ -332,7 +340,7 @@ export function useReportLines(fetchQuery?: ReportFetch) {
       stop = true;
       window.clearInterval(timer);
     };
-  }, [key]);
+  }, [key, attempt]);
 
-  return { lines, loading, error };
+  return { lines, loading, error, reload: () => setAttempt((value) => value + 1) };
 }

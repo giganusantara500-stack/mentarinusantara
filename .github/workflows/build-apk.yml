@@ -26,6 +26,10 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
           npm ci
+          case "$VITE_API_BASE" in
+            https://*) ;;
+            *) echo "VITE_API_BASE harus https:// agar APK tidak memanggil https://localhost/api"; exit 1 ;;
+          esac
           npm run build
           npx cap sync android
 

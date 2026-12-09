@@ -2381,17 +2381,24 @@ export function LoketStatusPage() {
   const [printNote, setPrintNote] = useState("");
   const [page, setPage] = useState(1);
   const [picked, setPicked] = useState<string[]>([]);
+  const [loadError, setLoadError] = useState("");
   const reconciled = useRef(false);
+  const errorMuted = useRef(false);
 
   const load = async () => {
-    if (!reconciled.current) {
-      reconciled.current = true;
-      await fetch("/api/biller/sync", { method: "POST", headers: await authHeader(), body: "{}" }).catch(() => undefined);
-      requestRefresh();
+    try {
+      if (!reconciled.current) {
+        reconciled.current = true;
+        await fetch(apiUrl("/api/biller/sync"), { method: "POST", headers: await authHeader(), body: "{}" }).catch(() => undefined);
+        requestRefresh();
+      }
+      const response = await fetch(apiUrl("/api/loket-sales"), { headers: await authHeader() });
+      const body = response.ok ? await response.json() : { sales: [], simulations: [] };
+      setSales((body.sales ?? []) as Sale[]);
+      if (!errorMuted.current) setLoadError("");
+    } catch {
+      if (!errorMuted.current) setLoadError("Server transaksi tidak dapat dihubungi. Periksa koneksi, lalu coba lagi.");
     }
-    const response = await fetch("/api/loket-sales", { headers: await authHeader() });
-    const body = response.ok ? await response.json() : { sales: [], simulations: [] };
-    setSales((body.sales ?? []) as Sale[]);
   };
 
   const cleanupTrials = async () => {
@@ -2505,6 +2512,15 @@ export function LoketStatusPage() {
           <Field label="Tanggal"><Input type="date" value={manualDate} onChange={(event) => setManualDate(event.target.value)} /></Field>
           <Field label="Produk"><Input value={manualProduct} onChange={(event) => setManualProduct(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") search(); }} placeholder="PLN, PDAM, pulsa" /></Field>
           <button type="button" onClick={search} className="h-10 rounded-lg bg-amber-500 px-4 text-sm font-bold text-white">Cari struk</button>
+        </div>
+      )}
+      {loadError && (
+        <div className="flex items-center justify-between gap-2 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+          <span>{loadError}</span>
+          <span className="flex shrink-0 gap-2">
+            <button type="button" className="font-bold underline" onClick={() => { errorMuted.current = true; setLoadError(""); }}>Tutup</button>
+            <button type="button" className="font-bold underline" onClick={() => { errorMuted.current = false; void load(); }}>Coba lagi</button>
+          </span>
         </div>
       )}
       {cleanupNote && <p className="px-3 text-xs font-semibold text-slate-600">{cleanupNote}</p>}

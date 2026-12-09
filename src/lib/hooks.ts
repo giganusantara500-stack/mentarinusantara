@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { accountHolderName } from "./brand";
 import { knownMoney } from "./format";
+import { apiUrl } from "./apiBase";
 import { supabase } from "./supabase";
 import { useAuth } from "./auth";
 import { accountInNetwork, networkAccountIds } from "./network";
@@ -156,7 +157,7 @@ async function loadProfiles() {
   const session = await supabase.auth.getSession();
   const token = session.data.session?.access_token;
   if (!token) return { rows: [] as Profile[], scoped: true, error: "Sesi tidak ada." };
-  const response = await fetch("/api/accounts", { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+  const response = await fetch(apiUrl("/api/accounts"), { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
   const body = await response?.json().catch(() => null) as { rows?: unknown; error?: string } | null;
   if (!response?.ok || !Array.isArray(body?.rows)) {
     return { rows: [] as Profile[], scoped: true, error: body?.error || "Daftar akun gagal dimuat dari server." };
