@@ -14,6 +14,7 @@ import { apiUrl, readApiJson } from "@/lib/apiBase";
 import { isProductionSuccess } from "@/lib/saleWindow";
 import { moneyParts } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
+import { keepMeter, meterReading } from "@/lib/meterReading";
 import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, formatForKind, loadPrinterSettings, printReceipts, renderReceipts, sampleBill, savePrinterSettings, type PrinterSettings } from "@/lib/printer";
 export { LoketTransaksiPage } from "./TransaksiPane";
 
@@ -1640,9 +1641,7 @@ export function LoketKolektifPage() {
         name: preferShownName(storedName(String(quote.customerName || "")), row.name),
         product: row.product || "",
         period: retry ? "Memuat" : String(quote.period || (due ? "Tagihan" : paid ? "Lunas" : "-")),
-        stand: String(quote.stand || ""),
-        tarif: String(quote.tarif || ""),
-        daya: String(quote.daya || ""),
+        ...keepMeter({ tarif: String(quote.tarif || ""), daya: String(quote.daya || ""), stand: String(quote.stand || "") }, meterReading(quote)),
         total: dueTotal,
         status: paid ? "LUNAS" : due ? "BL LNS" : "LAINNYA",
         note: retry ? message : paid ? "LUNAS" : due ? "" : unavailable ? "BELUM TERSEDIA" : inquiryFailure(message),
@@ -1982,9 +1981,7 @@ export function LoketKolektifPage() {
       name: sale.customerName,
       product: sale.product,
       period: sale.period || period,
-      tarif: sale.tarif || "",
-      daya: sale.daya || "",
-      stand: sale.stand || "",
+      ...keepMeter({ tarif: sale.tarif, daya: sale.daya, stand: sale.stand }, meterReading(sale)),
       tagihan: Number(sale.tagihan) || Math.max(0, Number(sale.amount) - Number(sale.adminFee ?? 0) - Number(sale.denda ?? 0)),
       admin: Number(sale.adminFee ?? 0),
       total: Number(sale.amount),
@@ -2362,14 +2359,15 @@ function receiptOf(sale: Sale) {
   const denda = Number(sale.denda ?? 0);
   const collfee = Number(sale.collfee ?? 0);
   const tagihan = Number(sale.tagihan) || Math.max(0, Number(sale.amount) - admin - denda - collfee);
+  const meter = keepMeter({ tarif: sale.tarif, daya: sale.daya, stand: sale.stand }, meterReading(sale));
   return {
     id: sale.customerNumber,
     name: sale.customerName || "Pelanggan",
     product: `${sale.category ? `${sale.category} ` : ""}${sale.product}`.trim(),
     period: sale.period || formatWaktu(sale.createdAt),
-    tarif: sale.tarif || "",
-    daya: sale.daya || "",
-    stand: sale.stand || "",
+    tarif: meter.tarif,
+    daya: meter.daya,
+    stand: meter.stand,
     tagihan,
     admin,
     denda,

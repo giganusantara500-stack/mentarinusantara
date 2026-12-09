@@ -1,4 +1,5 @@
 import { effectiveAdmin, faceValue, foldLabel, resolveCollectiveProduct } from "../src/lib/billerCatalog";
+import { meterReading } from "../src/lib/meterReading";
 import { billIsPaid, callbackKeys, digiflazzReady, displayToken, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, providerDepositExplanation, providerDepositShort, quoteFrom, resolveBuyerSku, sameSecret, statusDigiflazz, type DigiKind, type DigiQuote } from "./digiflazz";
 import { balancePayload, listNetworkSales, readNetworkSales, recordLoketSale, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
 import { stampSaleBook } from "./reporting";
@@ -606,9 +607,14 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
     denda: priced.denda,
     collfee: priced.collfee,
     period: inquiry.bill.period,
-    stand: inquiry.bill.stand || clean(input.stand),
-    tarif: inquiry.bill.tarif || clean(input.tarif),
-    daya: inquiry.bill.daya || clean(input.daya),
+    ...(() => {
+      const meter = meterReading({ ...inquiry.bill, clientStand: input.stand, clientTarif: input.tarif, clientDaya: input.daya });
+      return {
+        stand: inquiry.bill.stand || meter.stand || clean(input.stand),
+        tarif: inquiry.bill.tarif || meter.tarif || clean(input.tarif),
+        daya: inquiry.bill.daya || meter.daya || clean(input.daya),
+      };
+    })(),
     providerCost: priced.providerCost,
     providerAdmin: inquiry.bill.providerAdmin,
     customerName,
@@ -1059,9 +1065,10 @@ async function mapPool<T, R>(items: T[], limit: number, worker: (item: T) => Pro
 
 function storedMeter(meta: DigiMeta, sale?: { stand?: string; tarif?: string; daya?: string; period?: string }) {
   const period = clean(sale?.period) || clean(meta.period);
-  let stand = (clean(sale?.stand) || clean(meta.stand)).replace(/\s+/g, "");
-  let tarif = clean(sale?.tarif) || clean(meta.tarif);
-  let daya = clean(sale?.daya) || clean(meta.daya);
+  const found = meterReading({ ...meta, period, salePeriod: sale?.period || "" });
+  let stand = (clean(sale?.stand) || clean(meta.stand) || found.stand).replace(/\s+/g, "");
+  let tarif = clean(sale?.tarif) || clean(meta.tarif) || found.tarif;
+  let daya = clean(sale?.daya) || clean(meta.daya) || found.daya;
   if (!stand) {
     const found = period.match(/(\d{4,10})\s*-\s*(\d{4,10})/);
     if (found) stand = `${found[1]}-${found[2]}`;

@@ -9,6 +9,7 @@ import { finiteNumber, formatRupiah, formatWaktu } from "@/lib/format";
 import { ADMIN_BANK_EVENT, ADMIN_FEES, BILLER_ADMIN, loadPlnAdmin, lockedPrepaidAdmin, savePlnAdmin } from "@/lib/adminBank";
 import { BILLER_CATEGORIES, faceValue, findCatalogItem, productsFor } from "@/lib/billerCatalog";
 import { applyGroupAdmin, expandBillRows } from "@/lib/billQueue";
+import { keepMeter, meterReading } from "@/lib/meterReading";
 import { loadPrinterSettings, printReceipts, printsDirect, type ReceiptBill } from "@/lib/printer";
 import { apiUrl } from "@/lib/apiBase";
 import { PENDING_HOLD_MS } from "@/lib/pendingWindow";
@@ -243,9 +244,7 @@ function asSale(value: unknown, fallback: { category: string; product: string; c
     adminFee: finiteNumber(row.adminFee, fallback.admin),
     collfee: finiteNumber(row.collfee, fallback.collfee),
     period: String(row.period || fallback.period || ""),
-    stand: String(row.stand || fallback.stand || ""),
-    tarif: String(row.tarif || fallback.tarif || ""),
-    daya: String(row.daya || fallback.daya || ""),
+    ...keepMeter(meterReading(row), { tarif: fallback.tarif, daya: fallback.daya, stand: fallback.stand }),
     sn: String(row.sn || ""),
     clientRef: String(row.clientRef || fallback.payKey),
     profit: finiteNumber(row.profit, 0),
@@ -259,14 +258,15 @@ function receiptOf(sale: Sale, name: string): ReceiptBill {
   const admin = finiteNumber(sale.adminFee, 0);
   const denda = finiteNumber(sale.denda, 0);
   const amount = finiteNumber(sale.amount, 0);
+  const meter = keepMeter({ tarif: sale.tarif, daya: sale.daya, stand: sale.stand }, meterReading(sale));
   return {
     id: sale.customerNumber,
     name: name && name !== "—" ? name : (sale.customerName || "—"),
     product: sale.product,
     period: sale.period || "",
-    tarif: sale.tarif || "",
-    daya: sale.daya || "",
-    stand: sale.stand || "",
+    tarif: meter.tarif,
+    daya: meter.daya,
+    stand: meter.stand,
     tagihan: finiteNumber(sale.tagihan, Math.max(0, amount - admin - denda)),
     admin,
     denda,
@@ -639,7 +639,8 @@ export function LoketTransaksiPage() {
       denda: Number(bill.denda) || 0,
       collfee: Number(bill.collfee) || 0,
     });
-    const shared = { payKey: refId, providerRef: refId, provider: String(body.provider || body.billerUsed || ""), sku, category: activeCategory, product: activeProduct, customerId: customer, name, meter, stand: String(bill.stand || ""), tarif: String(bill.tarif || ""), daya: String(bill.daya || ""), providerCost };
+    const read = keepMeter({ tarif: bill.tarif, daya: bill.daya, stand: bill.stand }, meterReading(bill));
+    const shared = { payKey: refId, providerRef: refId, provider: String(body.provider || body.billerUsed || ""), sku, category: activeCategory, product: activeProduct, customerId: customer, name, meter, stand: read.stand, tarif: read.tarif, daya: read.daya, providerCost };
     const built: CartRow[] = slices.map((slice, index) => ({
       ...shared,
       key: `${refId}:${canonicalPeriods(slice.period).join("-") || index}`,

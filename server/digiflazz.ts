@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { faceValue, findCatalogItem, foldLabel } from "../src/lib/billerCatalog";
+import { meterReading } from "../src/lib/meterReading";
 
 export type DigiKind = "prepaid" | "postpaid";
 export type DigiOutcome = "pending" | "success" | "failed" | "not_found";
@@ -407,9 +408,14 @@ export function quoteFrom(data: Record<string, unknown>, fallback: { refId: stri
   const providerCost = price > 0 ? price : Math.max(0, amount + denda);
   const periods = lines.map((line) => line.period).filter(Boolean);
   const topPeriod = monthLabel(scalar(data.period) || scalar(data.periode));
-  const power = tariffParts(data, desc);
-  const tarif = power.tarif;
-  const daya = power.daya;
+  const power = meterReading(data);
+  const legacy = tariffParts(data, desc);
+  const tarif = power.tarif || legacy.tarif;
+  const daya = power.daya || legacy.daya;
+  const readStand = power.stand;
+  if ((!tarif || !readStand) && /tarif|daya|stand|meter_awal|segment/i.test(JSON.stringify(data).slice(0, 4000))) {
+    console.log(`[struk] tarif=${tarif || "-"} daya=${daya || "-"} stand=${readStand || "-"}`);
+  }
   const meter = [tarif, daya ? `${String(daya).replace(/\D/g, "") || daya} VA` : ""].filter(Boolean).join(" / ");
   const lembar = money(desc.lembar_tagihan) || periods.length;
   const periodCore = periods.length > 0 ? [...new Set(periods)].join(", ") : topPeriod;
@@ -446,7 +452,7 @@ export function quoteFrom(data: Record<string, unknown>, fallback: { refId: stri
     total: total || amount,
     providerCost,
     sn,
-    stand: standOf(data, desc),
+    stand: readStand || standOf(data, desc),
     tarif,
     daya,
     lines,

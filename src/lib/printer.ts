@@ -1,3 +1,5 @@
+import { keepMeter, meterReading } from "./meterReading";
+
 export const PRINT_FORMATS = ["INKJET", "INKJET-SUMMARY", "TERMAL", "STRUK/4", "STRUK/3", "STRUK/3T-HALF", "STRUK/2", "STRUK/2T", "STRUK/2T-HALF"] as const;
 export const PRINT_KINDS = [
   { id: "tinta", label: "Printer Tinta" },
@@ -106,12 +108,12 @@ interface SheetSpec {
 }
 
 function sheetSpec(format: PrintFormat): SheetSpec {
-  if (format === "STRUK/4") return { rows: 4, lines: 16, bandMm: 74, formW: 210, pair: true, width: 42, segi: 24, gap: 1, summary: false, paper: "210mm 74mm" };
+  if (format === "STRUK/4") return { rows: 4, lines: 16, bandMm: 74, formW: 210, pair: true, width: 50, segi: 24, gap: 1, summary: false, paper: "210mm 74mm" };
   if (format === "STRUK/3") return { rows: 3, lines: 18, bandMm: 99, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, gap: 2, summary: false, paper: "210mm 99mm" };
   if (format === "STRUK/3T-HALF") return { rows: 3, lines: 12, bandMm: 49.5, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, gap: 2, summary: false, paper: "210mm 49.5mm" };
   if (format === "STRUK/2") return { rows: 2, lines: 28, bandMm: 148.5, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, gap: 2, summary: false, paper: "210mm 148.5mm" };
   if (format === "STRUK/2T") return { rows: 2, lines: 24, bandMm: 148.5, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, gap: 2, summary: false, paper: "210mm 148.5mm" };
-  if (format === "STRUK/2T-HALF") return { rows: 2, lines: 16, bandMm: 74, formW: 210, pair: true, width: 42, segi: 24, gap: 1, summary: false, paper: "210mm 74mm" };
+  if (format === "STRUK/2T-HALF") return { rows: 2, lines: 16, bandMm: 74, formW: 210, pair: true, width: 50, segi: 24, gap: 1, summary: false, paper: "210mm 74mm" };
   if (format === "TERMAL") return { rows: 1, lines: 24, bandMm: 96, formW: 80, pair: false, width: 32, segi: 0, gap: 0, summary: false, paper: "80mm 96mm" };
   if (format === "INKJET-SUMMARY") return { rows: 1, lines: 48, bandMm: 270, formW: 210, pair: false, width: 72, segi: 0, gap: 0, summary: true, paper: "A4 portrait" };
   return { rows: 1, lines: 36, bandMm: 270, formW: 210, pair: false, width: 72, segi: 0, gap: 0, summary: false, paper: "A4 portrait" };
@@ -215,9 +217,10 @@ function formatTariff(tarif: string, daya: string) {
 }
 
 function plnFacts(bill: ReceiptBill) {
-  let tarif = plain(bill.tarif || "");
-  let daya = plain(bill.daya || "");
-  let stand = plain(bill.stand || "").replace(/\s+/g, "");
+  const read = keepMeter({ tarif: bill.tarif, daya: bill.daya, stand: bill.stand }, meterReading(bill));
+  let tarif = plain(read.tarif);
+  let daya = plain(read.daya);
+  let stand = plain(read.stand).replace(/\s+/g, "");
   const chunks = (bill.period || "").split(/[·|]/).map((part) => plain(part)).filter(Boolean);
   for (const chunk of chunks) {
     if (!stand) {
@@ -244,6 +247,14 @@ function plnFacts(bill: ReceiptBill) {
     stand: stand || "-",
     month: monthParts.join(", ") || plain(bill.period || "") || "-",
   };
+}
+
+function pairFields(leftLabel: string, leftValue: string, rightLabel: string, rightValue: string, width: number) {
+  const rightW = Math.min(22, Math.max(18, Math.floor(width * 0.44)));
+  const leftW = width - rightW;
+  const left = field(leftLabel, leftValue, Math.min(11, Math.max(1, leftW - 2)), leftW);
+  const right = rightLabel ? field(rightLabel, rightValue, Math.min(10, Math.max(1, rightW - 2)), rightW) : "";
+  return `${left}${right}`.slice(0, width);
 }
 
 function colonLines(label: string, value: string, width: number) {
@@ -325,13 +336,10 @@ function strukLines(bill: ReceiptBill, width: number) {
     const facts = plnFacts(bill);
     const rows = [
       ...head,
-      ...colonLines("IDPEL", bill.id, width),
-      ...colonLines("NAMA", bill.name, width),
-      ...colonLines("TARIF/DAYA", facts.tariff, width),
-      ...colonLines("BL/TH", facts.month, width),
+      pairFields("IDPEL", bill.id, "BL/TH", facts.month, width),
+      pairFields("NAMA", bill.name, "TARIF/DAYA", facts.tariff, width),
       ...colonLines("STAND METER", facts.stand, width),
-      ...colonLines("RP TAG", rupiah(bill.tagihan), width),
-      ...colonLines("ADMIN BANK", rupiah(bill.admin), width),
+      pairFields("RP TAG", rupiah(bill.tagihan), "ADMIN BANK", rupiah(bill.admin), width),
     ];
     if (bill.denda) rows.push(...colonLines("DENDA", rupiah(bill.denda), width));
     rows.push(...colonLines("TOTAL BAYAR", rupiah(bill.total), width));

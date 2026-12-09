@@ -1,3 +1,4 @@
+import { meterReading } from "../../src/lib/meterReading";
 import { applyPlnFees } from "./fees";
 import { mapRajabillerPhase, prepaidNominal, rupiah, type PlnBill, type PlnProduct } from "./schema";
 
@@ -187,12 +188,13 @@ export function billFromRajabiller(payload: unknown, product: PlnProduct, custom
   const receiptStand = /STAND\s*METER\s*[:：]\s*([0-9][0-9\s-]*[0-9])/i.exec(receipt)?.[1]?.replace(/\s+/g, "") || "";
   const tokenParts = tokenFields(payload);
   const idpel = text(pick(payload, ["idpel", "id_pel", "customer_number"])) || customerNumber;
+  const meter = meterReading(payload);
   return {
     ...emptyBill(product, idpel, phase, statusText || "Rajabiller tidak mengirim keterangan.", rc),
-    meterNumber: standField || receiptStand,
+    meterNumber: standField || meter.stand || receiptStand,
     customerName: text(pick(payload, ["nama", "name"])),
-    tariff: tariff || receiptTariff,
-    power,
+    tariff: tariff || meter.tarif || receiptTariff,
+    power: power || meter.daya,
     period: text(pick(payload, ["blth", "periode", "period"])) || [tariff, power].filter(Boolean).join(" "),
     token: plnTokenText(...tokenParts, receipt, statusText),
     kwh: text(pick(payload, ["kwh", "jumlah_kwh", "jmlkwh"])),

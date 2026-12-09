@@ -253,7 +253,7 @@ function readPrintJob(job) {
   return { html, text, lines, widthMm, heightMm, deviceName, silent: job.silent !== false };
 }
 
-const DRAFT_COLUMNS = 67;
+const DRAFT_COLUMNS = 75;
 
 function asciiLine(value) {
   const text = String(value || "").replace(/[^\x20-\x7E]/g, " ").trimEnd();
