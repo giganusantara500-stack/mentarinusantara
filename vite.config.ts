@@ -10,7 +10,10 @@ function stylesheetWithoutCrossorigin(): Plugin {
     name: 'stylesheet-without-crossorigin',
     apply: 'build',
     transformIndexHtml(html) {
-      return html.replace(/<link rel="stylesheet" crossorigin href=/g, '<link rel="stylesheet" href=');
+      return html
+        .replace(/<link rel="stylesheet" crossorigin href=/g, '<link rel="stylesheet" href=')
+        .replace(/<link rel="modulepreload" crossorigin href=/g, '<link rel="modulepreload" href=')
+        .replace(/<script type="module" crossorigin src=/g, '<script type="module" src=');
     },
   };
 }

@@ -2,6 +2,45 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      (function () {
+        function show(message, detail) {
+          function paint() {
+            var box = document.getElementById("boot-crash");
+            if (!box) {
+              box = document.createElement("div");
+              box.id = "boot-crash";
+              box.setAttribute("style", "position:fixed;inset:0;z-index:2147483647;overflow:auto;box-sizing:border-box;margin:0;padding:16px;background:#0f172a;color:#fee2e2;font:13px/1.45 ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;");
+              (document.body || document.documentElement).appendChild(box);
+            }
+            var block = document.createElement("pre");
+            block.setAttribute("style", "margin:0 0 16px;padding:12px;border:1px solid #fecaca;border-radius:8px;background:#111827;color:#fee2e2;white-space:pre-wrap;word-break:break-word;");
+            block.textContent = String(message || "Error") + "\n\n" + String(detail || "");
+            box.appendChild(block);
+          }
+          if (document.body) paint();
+          else document.addEventListener("DOMContentLoaded", paint);
+        }
+        window.onerror = function (message, source, lineno, colno, error) {
+          var stack = error && error.stack ? error.stack : "";
+          show(message, (source || "unknown") + ":" + (lineno || 0) + ":" + (colno || 0) + "\n" + stack);
+          return false;
+        };
+        window.onunhandledrejection = function (event) {
+          var reason = event && event.reason;
+          if (reason && reason.stack) show(reason.message || "Unhandled rejection", reason.stack);
+          else show("Unhandled rejection", reason == null ? "" : String(reason));
+        };
+        window.addEventListener("error", function (event) {
+          var target = event.target;
+          if (!target || target === window) return;
+          var tag = String(target.tagName || "").toLowerCase();
+          var rel = String(target.rel || "").toLowerCase();
+          if (tag !== "script" && !(tag === "link" && rel === "modulepreload")) return;
+          show("Gagal memuat berkas", String(target.src || target.href || ""));
+        }, true);
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="/icons/mentari.svg" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
