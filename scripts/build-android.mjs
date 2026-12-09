@@ -5,7 +5,7 @@ const child = spawn("npx", ["vite", "build"], {
   shell: true,
   env: {
     ...process.env,
-    VITE_API_BASE: "https://mentarininusantara.giganusantara500.workers.dev",
+    VITE_API_BASE: "https://mentarinusantara.giganusantara500.workers.dev",
   },
 });
 

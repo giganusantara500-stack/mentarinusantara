@@ -10,7 +10,7 @@ import { ADMIN_BANK_EVENT, ADMIN_FEES, adminForProduct, loadPlnAdmin, savePlnAdm
 import { BILLER_CATEGORIES, BILLER_CATALOG, collectiveProductChoices, collectiveTab, findCatalogItem, productsFor, resolveCollectiveProduct } from "@/lib/billerCatalog";
 import { PDAM_AREAS } from "@/lib/pdam";
 import { depositRequest } from "@/lib/depositApi";
-import { apiUrl } from "@/lib/apiBase";
+import { apiUrl, readApiJson } from "@/lib/apiBase";
 import { isProductionSuccess } from "@/lib/saleWindow";
 import { moneyParts } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
@@ -2595,28 +2595,46 @@ export function LoketReportPage() {
   const [to, setTo] = useState("");
   const [kind, setKind] = useState<"rekap" | "detil">("rekap");
   const [preview, setPreview] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [hideLoadError, setHideLoadError] = useState(false);
+  const [reportAttempt, setReportAttempt] = useState(0);
   const now = new Date();
   const [month, setMonth] = useState(String(now.getMonth() + 1));
   const [year, setYear] = useState(String(now.getFullYear()));
   const loketName = profile?.full_name || profile?.username || "Loket";
 
   useEffect(() => {
+    let active = true;
     (async () => {
-      const session = await supabase.auth.getSession();
-      const token = session.data.session?.access_token ?? "";
-      const [salesRes, depositRes] = await Promise.all([
-        fetch("/api/loket-sales", { headers: { Authorization: `Bearer ${token}` } }),
-        depositRequest("/api/deposits", "GET", token),
-      ]);
-      if (salesRes.ok) {
-        const salesBody = await salesRes.json();
-        if (!salesBody?.salesUnavailable && Array.isArray(salesBody?.sales)) {
-          setSales((salesBody.sales as Sale[]).filter((sale) => isProductionSuccess(sale.status)));
+      try {
+        const session = await supabase.auth.getSession();
+        const token = session.data.session?.access_token ?? "";
+        const [salesRes, depositRes] = await Promise.all([
+          fetch(apiUrl("/api/loket-sales"), { headers: { Authorization: `Bearer ${token}` } }),
+          depositRequest("/api/deposits", "GET", token),
+        ]);
+        if (!active) return;
+        const salesParsed = await readApiJson<{ sales?: Sale[]; salesUnavailable?: boolean; error?: string }>(salesRes);
+        if (salesParsed.ok && salesParsed.body && salesParsed.body.salesUnavailable !== true && Array.isArray(salesParsed.body.sales)) {
+          setSales(salesParsed.body.sales.filter((sale) => isProductionSuccess(sale.status)));
         }
+        if (depositRes.ok && Array.isArray(depositRes.body.tickets)) setTickets(depositRes.body.tickets as typeof tickets);
+        if (!salesParsed.ok || !salesParsed.body) {
+          setLoadError(salesParsed.error || "Laporan belum terbaca dari server. Coba lagi.");
+          return;
+        }
+        if (!depositRes.ok) {
+          setLoadError(String(depositRes.body.error || "Setoran belum terbaca dari server. Coba lagi."));
+          return;
+        }
+        setLoadError("");
+        setHideLoadError(false);
+      } catch {
+        if (active) setLoadError("Laporan belum terbaca dari server. Periksa koneksi, lalu coba lagi.");
       }
-      if (depositRes.ok && Array.isArray(depositRes.body.tickets)) setTickets(depositRes.body.tickets as typeof tickets);
     })();
-  }, [tick]);
+    return () => { active = false; };
+  }, [tick, reportAttempt]);
 
   const reportCategories = [...new Set([...CATEGORIES, ...BILLER_CATEGORIES])];
   const products = biller === "semua"
@@ -2662,6 +2680,15 @@ export function LoketReportPage() {
 
   return (
     <div className="space-y-2">
+      {loadError && !hideLoadError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <span>{loadError}</span>
+          <span className="flex gap-2">
+            <button type="button" className="font-bold underline" onClick={() => setHideLoadError(true)}>Tutup</button>
+            <button type="button" className="font-bold underline" onClick={() => { setHideLoadError(false); setReportAttempt((value) => value + 1); }}>Coba lagi</button>
+          </span>
+        </div>
+      )}
       <div className="flex gap-2">
         <button onClick={() => { setMenu("rekap"); setPreview(""); }} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${menu === "rekap" ? "bg-sky-700 text-white" : "bg-white"}`}>Rekap / Detil Laporan</button>
         <button onClick={() => { setMenu("setoran"); setPreview(""); }} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${menu === "setoran" ? "bg-sky-700 text-white" : "bg-white"}`}>Pantauan Setoran</button>

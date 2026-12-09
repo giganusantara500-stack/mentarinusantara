@@ -21,7 +21,7 @@ jobs:
 
       - name: Build web & sync Capacitor
         env:
-          VITE_API_BASE: https://mentarininusantara.giganusantara500.workers.dev
+          VITE_API_BASE: https://mentarinusantara.giganusantara500.workers.dev
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |

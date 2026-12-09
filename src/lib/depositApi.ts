@@ -1,3 +1,4 @@
+import { apiUrl } from "@/lib/apiBase";
 import { supabase } from "@/lib/supabase";
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
@@ -74,7 +75,7 @@ async function invokeDeposit(action: string, token: string, payload: Record<stri
 export async function depositRequest(path: string, method: "GET" | "POST", token: string, payload: Record<string, unknown> = {}): Promise<DepositApiResult> {
   const action = path.endsWith("/cancel") ? "cancel" : path.endsWith("/claim") ? "claim" : path.endsWith("/decide") ? "decide" : method === "GET" ? "list" : "create";
   try {
-    const response = await fetch(path, {
+    const response = await fetch(apiUrl(path), {
       method,
       headers: {
         Authorization: `Bearer ${token}`,

@@ -6,7 +6,7 @@ import { useAuth } from "@/lib/auth";
 import { freshAccessToken, sessionHeaders, supabase } from "@/lib/supabase";
 import { knownMoney, formatRupiah } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { apiUrl } from "@/lib/apiBase";
+import { apiUrl, readApiJson } from "@/lib/apiBase";
 
 export function useDeskStats(tick: number) {
   const { profile } = useAuth();
@@ -16,6 +16,8 @@ export function useDeskStats(tick: number) {
   const [outstanding, setOutstanding] = useState<number | null>(null);
   const [stale, setStale] = useState(false);
   const [sessionError, setSessionError] = useState("");
+  const [statsError, setStatsError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [loketCode, setLoketCode] = useState("");
   const [runText, setRunText] = useState("");
 
@@ -50,44 +52,52 @@ export function useDeskStats(tick: number) {
           }
         }
         if (!active) return;
+        const parsed = await readApiJson<{ balance?: unknown; balanceUnavailable?: boolean; salesUnavailable?: boolean; todayCount?: unknown; todayAmount?: unknown; outstanding?: unknown; loketCode?: unknown; error?: string }>(statsRes);
         if (statsRes.status === 401 || statsRes.status === 403) {
-          const denied = await statsRes.json().catch(() => null) as { error?: string } | null;
-          setSessionError(String(denied?.error || "Sesi tidak valid. Silakan login ulang."));
+          setSessionError(String(parsed.body?.error || "Sesi tidak valid. Silakan login ulang."));
+          setStatsError("");
           setStale(true);
           return;
         }
         setSessionError("");
+        if (!statsRes.ok || !parsed.body) {
+          setStatsError(parsed.error || "Saldo dan OS belum terbaca dari server. Coba lagi.");
+          setStale(true);
+          return;
+        }
+        const body = parsed.body;
         let balanceSeen = false;
         let salesSeen = false;
-        if (statsRes.ok) {
-          const body = await statsRes.json() as { balance?: unknown; balanceUnavailable?: boolean; salesUnavailable?: boolean; todayCount?: unknown; todayAmount?: unknown; outstanding?: unknown; loketCode?: unknown };
-          const money = body.balanceUnavailable ? null : knownMoney(body.balance);
-          if (money != null) {
-            setBalance(money);
-            balanceSeen = true;
-          }
-          if (body.salesUnavailable !== true && knownMoney(body.todayCount) != null && knownMoney(body.todayAmount) != null && knownMoney(body.outstanding) != null) {
-            setTodayCount(knownMoney(body.todayCount));
-            setTodayAmount(knownMoney(body.todayAmount));
-            setOutstanding(knownMoney(body.outstanding));
-            salesSeen = true;
-          }
-          if (body.loketCode) setLoketCode(String(body.loketCode));
+        const money = body.balanceUnavailable ? null : knownMoney(body.balance);
+        if (money != null) {
+          setBalance(money);
+          balanceSeen = true;
         }
+        if (body.salesUnavailable !== true && knownMoney(body.todayCount) != null && knownMoney(body.todayAmount) != null && knownMoney(body.outstanding) != null) {
+          setTodayCount(knownMoney(body.todayCount));
+          setTodayAmount(knownMoney(body.todayAmount));
+          setOutstanding(knownMoney(body.outstanding));
+          salesSeen = true;
+        }
+        if (body.loketCode) setLoketCode(String(body.loketCode));
         setStale(!balanceSeen || !salesSeen);
+        setStatsError("");
         try {
           const runController = new AbortController();
           const runTimer = window.setTimeout(() => runController.abort(), 8_000);
-          const runRes = await fetch("/api/runtext", { headers: sessionHeaders(token), signal: runController.signal }).finally(() => window.clearTimeout(runTimer));
+          const runRes = await fetch(apiUrl("/api/runtext"), { headers: sessionHeaders(token), signal: runController.signal }).finally(() => window.clearTimeout(runTimer));
           if (active && runRes.ok) {
-            const runBody = await runRes.json();
-            setRunText(String(runBody?.text ?? ""));
+            const runParsed = await readApiJson<{ text?: unknown }>(runRes);
+            if (runParsed.body) setRunText(String(runParsed.body.text ?? ""));
           }
         } catch {
           /* Teks berjalan tidak mengubah angka saldo. */
         }
       } catch {
-        if (active) setStale(true);
+        if (active) {
+          setStale(true);
+          setStatsError("Saldo dan OS belum terbaca dari server. Periksa koneksi, lalu coba lagi.");
+        }
       } finally {
         flight = false;
       }
@@ -98,9 +108,9 @@ export function useDeskStats(tick: number) {
       active = false;
       window.clearInterval(timer);
     };
-  }, [profile, tick]);
+  }, [profile, tick, attempt]);
 
-  return { balance, todayCount, todayAmount, outstanding, stale, sessionError, loketCode, runText };
+  return { balance, todayCount, todayAmount, outstanding, stale, sessionError, statsError, retry: () => setAttempt((value) => value + 1), loketCode, runText };
 }
 
 interface HeaderProps {
@@ -115,6 +125,10 @@ interface HeaderProps {
 
 export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showStats = true, version }: HeaderProps) {
   const { profile, user } = useAuth();
+  const [hideStatsError, setHideStatsError] = useState(false);
+  useEffect(() => {
+    if (!stats.statsError) setHideStatsError(false);
+  }, [stats.statsError]);
   const update = useDesktopUpdate(false);
   const updating = update.phase === "check" || update.phase === "download" || update.phase === "install";
   const installUpdate = () => {
@@ -164,6 +178,15 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
         </div>
       </div>
       <DesktopUpdateBanner />
+      {showStats && stats.statsError && !hideStatsError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <span>{stats.statsError}</span>
+          <span className="flex gap-2">
+            <button type="button" className="font-bold underline" onClick={() => setHideStatsError(true)}>Tutup</button>
+            <button type="button" className="font-bold underline" onClick={() => { setHideStatsError(false); stats.retry(); }}>Coba lagi</button>
+          </span>
+        </div>
+      )}
       {showStats && (
         <div className="flex w-full items-stretch justify-start gap-2 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2 text-slate-900">
           <Stat icon={Wallet} tone="bg-cyan-400 text-sky-950" label={stats.sessionError ? "Saldo · sesi" : stats.stale && stats.balance != null ? "Saldo · tertunda" : "Saldo"} value={stats.sessionError || (stats.balance == null ? "Belum terbaca" : formatRupiah(stats.balance))} wrap={Boolean(stats.sessionError)} className="w-[220px]" />

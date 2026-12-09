@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { accountHolderName } from "./brand";
 import { knownMoney } from "./format";
-import { apiUrl } from "./apiBase";
+import { apiUrl, readApiJson } from "./apiBase";
 import { supabase } from "./supabase";
 import { useAuth } from "./auth";
 import { accountInNetwork, networkAccountIds } from "./network";
@@ -286,8 +286,9 @@ export function useWallets() {
     if (!profile) return;
     setLoading(true);
     const session = await supabase.auth.getSession();
-    const response = await fetch("/api/balances", { headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` } }).catch(() => null);
-    const body = await response?.json().catch(() => null) as { wallets?: Record<string, number> } | null;
+    const response = await fetch(apiUrl("/api/balances"), { headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` } }).catch(() => null);
+    const parsed = response ? await readApiJson<{ wallets?: Record<string, number> }>(response) : null;
+    const body = parsed?.ok ? parsed.body : null;
     const rows = Object.entries(body?.wallets ?? {}).map(([userId, balance]) => ({
       id: userId,
       user_id: userId,
@@ -313,14 +314,19 @@ export function useMyWallet() {
     if (!user) return;
     setLoading(true);
     const session = await supabase.auth.getSession();
-    const response = await fetch("/api/wallet", {
+    const response = await fetch(apiUrl("/api/wallet"), {
       headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` },
-    });
-    if (!response.ok) {
+    }).catch(() => null);
+    if (!response?.ok) {
       setLoading(false);
       return;
     }
-    const body = await response.json();
+    const parsed = await readApiJson<{ balance?: unknown; balanceUnavailable?: boolean }>(response);
+    const body = parsed.body;
+    if (!parsed.ok || !body) {
+      setLoading(false);
+      return;
+    }
     const money = body?.balanceUnavailable ? null : knownMoney(body?.balance);
     if (money == null) {
       setLoading(false);
@@ -389,9 +395,10 @@ export function useTransactions() {
     if (!profile) return;
     if (!silent) setLoading(true);
     const session = await supabase.auth.getSession();
-    const response = await fetch("/api/transactions", { headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` } }).catch(() => null);
-    const body = await response?.json().catch(() => null) as { rows?: TransactionRow[]; unavailable?: boolean } | null;
-    if (!response?.ok || body?.unavailable || !Array.isArray(body?.rows)) {
+    const response = await fetch(apiUrl("/api/transactions"), { headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` } }).catch(() => null);
+    const parsed = response ? await readApiJson<{ rows?: TransactionRow[]; unavailable?: boolean }>(response) : null;
+    const body = parsed?.body;
+    if (!response?.ok || !parsed?.ok || body?.unavailable || !Array.isArray(body?.rows)) {
       setLoading(false);
       return;
     }
@@ -539,13 +546,14 @@ export function useNetworkLoketSales() {
     if (!profile) return;
     let stop = false;
     const load = async () => {
+      try {
       const session = await supabase.auth.getSession();
-      const response = await fetch("/api/loket-sales", {
+      const response = await fetch(apiUrl("/api/loket-sales"), {
         headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` },
       });
-      if (!response.ok) return;
-      const body = await response.json();
-      if (stop || body?.salesUnavailable || !Array.isArray(body?.sales)) return;
+      const parsed = await readApiJson<{ sales?: SaleWire[]; salesUnavailable?: boolean }>(response);
+      const body = parsed.body;
+      if (stop || !response.ok || !parsed.ok || !body || body.salesUnavailable || !Array.isArray(body.sales)) return;
       const role = canonicalRole(profile.role);
       const merged = new Map<string, TransactionRow>();
       for (const sale of (body.sales ?? []) as SaleWire[]) {
@@ -553,6 +561,9 @@ export function useNetworkLoketSales() {
         if (row && saleInRole(role, profile.id, row)) merged.set(row.id, row);
       }
       setRows([...merged.values()]);
+      } catch {
+        return;
+      }
     };
     load();
     const timer = window.setInterval(load, 20_000);
