@@ -23,6 +23,8 @@ export interface BillQuote {
   providerAdmin?: number;
   providerFee?: number;
   stand?: string;
+  tarif?: string;
+  daya?: string;
   lines?: { period: string; amount: number | null; denda: number | null }[];
   provider?: string;
   billerUsed?: string;
@@ -55,6 +57,9 @@ interface PayInput extends InquiryInput {
   collfee?: number;
   period?: string;
   providerCost?: number;
+  stand?: string;
+  tarif?: string;
+  daya?: string;
   loketName?: string;
   loketCode?: string;
   parentId?: string;
@@ -89,6 +94,8 @@ function billFromPln(row: PlnBill): BillQuote {
     providerAdmin: row.providerAdmin,
     providerFee: row.providerFee,
     stand: row.meterNumber,
+    tarif: row.tariff,
+    daya: row.power,
     provider: row.billerUsed,
     billerUsed: row.billerUsed,
     token: row.token,
@@ -272,6 +279,8 @@ function billFromQuote(quote: DigiQuote, adminFee: number): BillQuote {
     providerCost: quote.providerCost > 0 ? quote.providerCost : Math.max(0, baseAmount + baseFine),
     providerAdmin: quote.adminFee > 0 ? quote.adminFee : 0,
     stand: quote.stand || "",
+    tarif: quote.tarif || "",
+    daya: quote.daya || "",
     lines: quote.lines ?? [],
   };
 }
@@ -565,7 +574,7 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
   const sku = await resolveBuyerSku(kind, input.category, input.product, clean(input.buyerSkuCode));
   const refId = clean(input.providerRef) || input.clientRef;
   const inquiry = input.providerRef
-    ? { status: "found" as const, message: "", providerRef: refId, bill: { customerName: input.customerName || "", period: input.period || "", amount: Number(input.tagihan) || Number(input.amount) || 0, denda: Number(input.denda) || 0, adminFee: input.adminFee, collfee: Number(input.collfee) || 0, total: Number(input.amount) || 0, providerCost: Number(input.providerCost) || 0 } }
+    ? { status: "found" as const, message: "", providerRef: refId, bill: { customerName: input.customerName || "", period: input.period || "", amount: Number(input.tagihan) || Number(input.amount) || 0, denda: Number(input.denda) || 0, adminFee: input.adminFee, collfee: Number(input.collfee) || 0, total: Number(input.amount) || 0, providerCost: Number(input.providerCost) || 0, stand: clean(input.stand), tarif: clean(input.tarif), daya: clean(input.daya) } }
     : await h2hProvider.inquire({ ...input, refId, priority: true });
   if (inquiry.status !== "found" || !inquiry.bill || inquiry.bill.total < 1000) {
     const balance = await walletBalance(env, actorId);
@@ -597,6 +606,9 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
     denda: priced.denda,
     collfee: priced.collfee,
     period: inquiry.bill.period,
+    stand: inquiry.bill.stand || clean(input.stand),
+    tarif: inquiry.bill.tarif || clean(input.tarif),
+    daya: inquiry.bill.daya || clean(input.daya),
     providerCost: priced.providerCost,
     providerAdmin: inquiry.bill.providerAdmin,
     customerName,
@@ -897,6 +909,9 @@ export async function handleBillerRequest(method: string, pathname: string, body
       denda: Number(body.denda) || 0,
       collfee: Number(body.collfee) || 0,
       period: clean(body.period),
+      stand: clean(body.stand),
+      tarif: clean(body.tarif),
+      daya: clean(body.daya),
       months: clean(body.months),
       taxYear: clean(body.taxYear),
       loketName: clean(body.loketName),
@@ -960,6 +975,9 @@ interface DigiMeta {
   denda?: number;
   collfee?: number;
   period?: string;
+  stand?: string;
+  tarif?: string;
+  daya?: string;
   providerCost?: number;
   providerAdmin?: number;
   customerName?: string;
@@ -1039,8 +1057,28 @@ async function mapPool<T, R>(items: T[], limit: number, worker: (item: T) => Pro
   return results;
 }
 
+function storedMeter(meta: DigiMeta, sale?: { stand?: string; tarif?: string; daya?: string; period?: string }) {
+  const period = clean(sale?.period) || clean(meta.period);
+  let stand = (clean(sale?.stand) || clean(meta.stand)).replace(/\s+/g, "");
+  let tarif = clean(sale?.tarif) || clean(meta.tarif);
+  let daya = clean(sale?.daya) || clean(meta.daya);
+  if (!stand) {
+    const found = period.match(/(\d{4,10})\s*-\s*(\d{4,10})/);
+    if (found) stand = `${found[1]}-${found[2]}`;
+  }
+  if (!tarif || !daya) {
+    const power = period.match(/([A-Za-z]\d[A-Za-z0-9]?)\s*\/\s*0*(\d{2,6})\s*VA?/i);
+    if (power) {
+      if (!tarif) tarif = power[1];
+      if (!daya) daya = power[2];
+    }
+  }
+  return { stand, tarif, daya };
+}
+
 function saleFromRow(row: StoredDigiSale) {
   const meta = row.provider_response ?? {};
+  const meter = storedMeter(meta);
   const sn = displayToken(meta.sn || "") || meta.sn || "";
   return {
     id: row.id,
@@ -1054,6 +1092,9 @@ function saleFromRow(row: StoredDigiSale) {
     adminFee: Number(meta.adminFee) || 0,
     collfee: Number(meta.collfee) || 0,
     period: meta.period || "",
+    stand: meter.stand,
+    tarif: meter.tarif,
+    daya: meter.daya,
     providerCost: Number(meta.providerCost) || 0,
     sn,
     clientRef: saleRef(row),
@@ -1427,7 +1468,7 @@ async function settleDigiflazzQuote(env: LedgerEnv, row: StoredDigiSale, quote: 
   const settledName = resolvedCustomerName(ready.customerName, meta.customerName || row.customer_name || "");
   const sn = plnPrepaid ? token : (displayToken(ready.sn || "", meta.sn || "") || ready.sn || meta.sn || "");
   if (outcome === "success" && sn) {
-    await rememberDigiflazz(env, row.id, { ...meta, buyerSkuCode: sku, kind, customerNumber, refId, sn, providerCost, customerName: settledName }).catch(() => undefined);
+    await rememberDigiflazz(env, row.id, { ...meta, buyerSkuCode: sku, kind, customerNumber, refId, sn, providerCost, customerName: settledName, stand: meta.stand || ready.stand || "", tarif: meta.tarif || ready.tarif || "", daya: meta.daya || ready.daya || "" }).catch(() => undefined);
   }
   const { settled, recorded } = await confirmRecorded(env, row.user_id, {
     category: row.category_slug_snapshot,
@@ -1467,6 +1508,9 @@ async function settleDigiflazzQuote(env: LedgerEnv, row: StoredDigiSale, quote: 
     providerCost: pricedSync.providerCost,
     customerName: settledName,
     providerAdmin: ready.adminFee > 0 ? ready.adminFee : meta.providerAdmin,
+    stand: meta.stand || ready.stand || "",
+    tarif: meta.tarif || ready.tarif || "",
+    daya: meta.daya || ready.daya || "",
     ...book,
   }).catch(() => undefined);
   const sale = settled.sale ? { ...settled.sale, sn, status: recorded || settled.sale.status, clientRef: settled.sale.clientRef || refId } : undefined;
@@ -1975,6 +2019,7 @@ export async function attachSaleReceipts(env: LedgerEnv, sales: LoketSale[]) {
       adminFee: Number(sale.adminFee) || Number(meta.adminFee) || 0,
       collfee: Number(sale.collfee) || Number(meta.collfee) || 0,
       period: sale.period || meta.period || "",
+      ...storedMeter(meta, sale),
       sn: displayToken(meta.sn || "", row.provider_reference || "") || meta.sn || "",
       clientRef: saleRef(row) || meta.refId || "",
       providerReference: row.provider_reference || meta.sn || meta.refId || "",

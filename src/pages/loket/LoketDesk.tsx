@@ -45,6 +45,9 @@ interface Sale {
   adminFee?: number;
   collfee?: number;
   period?: string;
+  stand?: string;
+  tarif?: string;
+  daya?: string;
   loketCode?: string;
   loketName?: string;
   status: string;
@@ -64,7 +67,7 @@ interface Bill {
 }
 
 interface Member { number: string; name: string; product?: string }
-interface GroupBill { number: string; name: string; product?: string; period: string; total: number; status: "LUNAS" | "BL LNS" | "LAINNYA"; note?: string; sku?: string; providerRef?: string; provider?: string; menuCategory?: string; menuProduct?: string; tagihan?: number; denda?: number; adminFee?: number; providerCost?: number; stand?: string; checkedAt?: number }
+interface GroupBill { number: string; name: string; product?: string; period: string; total: number; status: "LUNAS" | "BL LNS" | "LAINNYA"; note?: string; sku?: string; providerRef?: string; provider?: string; menuCategory?: string; menuProduct?: string; tagihan?: number; denda?: number; adminFee?: number; providerCost?: number; stand?: string; tarif?: string; daya?: string; checkedAt?: number }
 interface Group {
   id: string;
   name: string;
@@ -662,6 +665,8 @@ function normalizeBill(bill: Partial<GroupBill>): GroupBill {
     adminFee: Number(bill.adminFee) || 0,
     providerCost: Number(bill.providerCost) || 0,
     stand: bill.stand ? String(bill.stand) : "",
+    tarif: bill.tarif ? String(bill.tarif) : "",
+    daya: bill.daya ? String(bill.daya) : "",
     checkedAt: Number(bill.checkedAt) || 0,
   };
 }
@@ -1287,7 +1292,7 @@ export function LoketKolektifPage() {
     try {
     const next = active.bills.map((row) => ({ ...row }));
     const queue = [...payable];
-    const slips: { id: string; name: string; product: string; period: string; tagihan: number; admin: number; total: number; sn: string; ref: string; at: string; stand?: string; denda?: number }[] = [];
+    const slips: { id: string; name: string; product: string; period: string; tagihan: number; admin: number; total: number; sn: string; ref: string; at: string; stand?: string; tarif?: string; daya?: string; denda?: number }[] = [];
     let stopped = "";
     while (queue.length > 0) {
       const chunk = queue.splice(0, 10);
@@ -1323,6 +1328,9 @@ export function LoketKolektifPage() {
               adminFee: admin,
               providerCost: row.providerCost || 0,
               period: row.period,
+              stand: row.stand || "",
+              tarif: row.tarif || "",
+              daya: row.daya || "",
               loketName,
             }),
           }, 95_000);
@@ -1383,7 +1391,9 @@ export function LoketKolektifPage() {
           total: Number(sale?.amount) || total,
           sn: sale?.sn || "",
           ref: sale?.clientRef || ref,
-          stand: row.stand || "",
+          stand: sale?.stand || row.stand || "",
+          tarif: sale?.tarif || row.tarif || "",
+          daya: sale?.daya || row.daya || "",
           at: sale?.createdAt || new Date().toISOString(),
         });
         paidCount += 1;
@@ -1631,6 +1641,8 @@ export function LoketKolektifPage() {
         product: row.product || "",
         period: retry ? "Memuat" : String(quote.period || (due ? "Tagihan" : paid ? "Lunas" : "-")),
         stand: String(quote.stand || ""),
+        tarif: String(quote.tarif || ""),
+        daya: String(quote.daya || ""),
         total: dueTotal,
         status: paid ? "LUNAS" : due ? "BL LNS" : "LAINNYA",
         note: retry ? message : paid ? "LUNAS" : due ? "" : unavailable ? "BELUM TERSEDIA" : inquiryFailure(message),
@@ -1969,7 +1981,10 @@ export function LoketKolektifPage() {
       id: sale.customerNumber,
       name: sale.customerName,
       product: sale.product,
-      period,
+      period: sale.period || period,
+      tarif: sale.tarif || "",
+      daya: sale.daya || "",
+      stand: sale.stand || "",
       tagihan: Number(sale.tagihan) || Math.max(0, Number(sale.amount) - Number(sale.adminFee ?? 0) - Number(sale.denda ?? 0)),
       admin: Number(sale.adminFee ?? 0),
       total: Number(sale.amount),
@@ -2352,6 +2367,9 @@ function receiptOf(sale: Sale) {
     name: sale.customerName || "Pelanggan",
     product: `${sale.category ? `${sale.category} ` : ""}${sale.product}`.trim(),
     period: sale.period || formatWaktu(sale.createdAt),
+    tarif: sale.tarif || "",
+    daya: sale.daya || "",
+    stand: sale.stand || "",
     tagihan,
     admin,
     denda,

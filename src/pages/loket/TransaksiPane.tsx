@@ -29,6 +29,9 @@ interface Sale {
   adminFee?: number;
   collfee?: number;
   period?: string;
+  stand?: string;
+  tarif?: string;
+  daya?: string;
   sn?: string;
   clientRef?: string;
   profit?: number;
@@ -54,6 +57,9 @@ interface CartRow {
   name: string;
   period: string;
   meter: string;
+  stand?: string;
+  tarif?: string;
+  daya?: string;
   amount: number;
   denda: number;
   collfee: number;
@@ -220,7 +226,7 @@ function groupMoney(group: { amount: number; denda: number; admin: number; collf
   };
 }
 
-function asSale(value: unknown, fallback: { category: string; product: string; customerId: string; name: string; period: string; amount: number; tagihan: number; denda: number; admin: number; collfee: number; payKey: string }, status: string): Sale | null {
+function asSale(value: unknown, fallback: { category: string; product: string; customerId: string; name: string; period: string; amount: number; tagihan: number; denda: number; admin: number; collfee: number; payKey: string; stand?: string; tarif?: string; daya?: string }, status: string): Sale | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Partial<Sale>;
   const id = String(row.id || row.clientRef || fallback.payKey || "");
@@ -237,6 +243,9 @@ function asSale(value: unknown, fallback: { category: string; product: string; c
     adminFee: finiteNumber(row.adminFee, fallback.admin),
     collfee: finiteNumber(row.collfee, fallback.collfee),
     period: String(row.period || fallback.period || ""),
+    stand: String(row.stand || fallback.stand || ""),
+    tarif: String(row.tarif || fallback.tarif || ""),
+    daya: String(row.daya || fallback.daya || ""),
     sn: String(row.sn || ""),
     clientRef: String(row.clientRef || fallback.payKey),
     profit: finiteNumber(row.profit, 0),
@@ -255,6 +264,9 @@ function receiptOf(sale: Sale, name: string): ReceiptBill {
     name: name && name !== "—" ? name : (sale.customerName || "—"),
     product: sale.product,
     period: sale.period || "",
+    tarif: sale.tarif || "",
+    daya: sale.daya || "",
+    stand: sale.stand || "",
     tagihan: finiteNumber(sale.tagihan, Math.max(0, amount - admin - denda)),
     admin,
     denda,
@@ -549,6 +561,9 @@ export function LoketTransaksiPage() {
       name: customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)),
       product: `${sale.category ? `${sale.category} ` : ""}${sale.product}`.trim(),
       period: sale.period || "",
+      tarif: sale.tarif || "",
+      daya: sale.daya || "",
+      stand: sale.stand || "",
       tagihan: Number(sale.tagihan) || Math.max(0, Number(sale.amount) - admin - denda - collfee),
       admin,
       denda,
@@ -591,7 +606,7 @@ export function LoketTransaksiPage() {
       return;
     }
     const body = await response.json().catch(() => ({}));
-    const bill = body.bill as { customerName?: string; period?: string; amount?: number; denda?: number; adminFee?: number; collfee?: number; total?: number; lines?: unknown } | undefined;
+    const bill = body.bill as { customerName?: string; period?: string; amount?: number; denda?: number; adminFee?: number; collfee?: number; total?: number; lines?: unknown; stand?: string; tarif?: string; daya?: string } | undefined;
     if (body.statusText === "paid") {
       setError(body.message || "Tagihan sudah lunas.");
       inquiring.current = false;
@@ -624,7 +639,7 @@ export function LoketTransaksiPage() {
       denda: Number(bill.denda) || 0,
       collfee: Number(bill.collfee) || 0,
     });
-    const shared = { payKey: refId, providerRef: refId, provider: String(body.provider || body.billerUsed || ""), sku, category: activeCategory, product: activeProduct, customerId: customer, name, meter, providerCost };
+    const shared = { payKey: refId, providerRef: refId, provider: String(body.provider || body.billerUsed || ""), sku, category: activeCategory, product: activeProduct, customerId: customer, name, meter, stand: String(bill.stand || ""), tarif: String(bill.tarif || ""), daya: String(bill.daya || ""), providerCost };
     const built: CartRow[] = slices.map((slice, index) => ({
       ...shared,
       key: `${refId}:${canonicalPeriods(slice.period).join("-") || index}`,
@@ -764,6 +779,9 @@ export function LoketTransaksiPage() {
         customerId: first.customerId,
         name: shown === "—" ? first.name : shown,
         period,
+        stand: first.stand || "",
+        tarif: first.tarif || "",
+        daya: first.daya || "",
         amount: money.amount,
         tagihan: money.tagihan,
         denda: money.denda,
@@ -794,6 +812,9 @@ export function LoketTransaksiPage() {
           collfee: money.collfee,
           providerCost: Math.max(...group.map((row) => finiteNumber(row.providerCost))),
           period,
+          stand: first.stand || "",
+          tarif: first.tarif || "",
+          daya: first.daya || "",
           loketName,
         }, 95_000);
         body = await response.json().catch(() => ({}));
@@ -1138,7 +1159,7 @@ export function LoketTransaksiPage() {
           <div className="shrink-0 text-sm font-black">{mode === "bayar" ? `${rows.length} tagihan` : `${reprintHits.length} list`}</div>
           {mode === "bayar" ? (
             <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-              <Button variant="outline" size="sm" className="h-10 shrink-0 whitespace-nowrap px-3 font-black" disabled={rows.length === 0} onClick={() => printReceipts(loadPrinterSettings(loketCode), rows.map((row): ReceiptBill => ({ id: row.customerId, name: row.name, product: `${row.category} ${row.product}`, period: row.period, tagihan: row.amount + row.denda, admin: row.admin, denda: row.denda, total: row.total, stand: row.meter, at: new Date().toISOString() })), `${loketCode} - ${loketName}`)}>Cetak Info Tagihan</Button>
+              <Button variant="outline" size="sm" className="h-10 shrink-0 whitespace-nowrap px-3 font-black" disabled={rows.length === 0} onClick={() => printReceipts(loadPrinterSettings(loketCode), rows.map((row): ReceiptBill => ({ id: row.customerId, name: row.name, product: `${row.category} ${row.product}`, period: row.period, tagihan: row.amount + row.denda, admin: row.admin, denda: row.denda, total: row.total, tarif: row.tarif, daya: row.daya, stand: row.stand, at: new Date().toISOString() })), `${loketCode} - ${loketName}`)}>Cetak Info Tagihan</Button>
               <Button variant="outline" size="sm" className="h-10 shrink-0 whitespace-nowrap px-4 font-black" onClick={() => { setCart([]); setNumber(""); setError(""); }}>Hapus</Button>
               <button type="button" onClick={() => void syncStatus(true)} disabled={syncingUi} className="h-10 shrink-0 whitespace-nowrap rounded-md border border-white/40 px-3 text-sm font-black text-white disabled:opacity-50">{syncingUi ? "Menyinkronkan..." : "Sinkronkan"}</button>
               {(pendingRef || busy) && <button type="button" onClick={() => void checkStatus()} disabled={statusUi || !pendingRef} className="h-10 shrink-0 whitespace-nowrap rounded-md border border-white/40 px-3 text-sm font-black text-white disabled:opacity-50">{statusUi ? "Mengecek..." : "Cek status"}</button>}

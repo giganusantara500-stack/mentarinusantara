@@ -25,6 +25,8 @@ export interface DigiQuote {
   providerCost: number;
   sn: string;
   stand?: string;
+  tarif?: string;
+  daya?: string;
   lines?: BillMonth[];
 }
 
@@ -285,10 +287,21 @@ function standOf(data: Record<string, unknown>, desc: Record<string, unknown>) {
     }
     return found;
   };
-  const awal = first(["meter_awal", "stand_awal", "stan_awal", "slalwbp"]);
-  const akhir = last(["meter_akhir", "stand_akhir", "stan_akhir", "sahlwbp"]);
-  if (awal && akhir) return `${awal}-${akhir}`;
-  return text(desc.stand_meter) || text(desc.standmeter) || text(data.stand_meter) || text(desc.stand) || "";
+  const awal = first(["meter_awal", "meterawal", "stand_awal", "standawal", "stan_awal", "slalwbp"]);
+  const akhir = last(["meter_akhir", "meterakhir", "stand_akhir", "standakhir", "stan_akhir", "sahlwbp"]);
+  if (awal && akhir) return `${awal}-${akhir}`.replace(/\s+/g, "");
+  return text(desc.stand_meter) || text(desc.standmeter) || text(data.stand_meter) || text(data.standmeter) || text(desc.stand) || text(data.stand) || "";
+}
+
+function tariffParts(data: Record<string, unknown>, desc: Record<string, unknown>) {
+  const tarif = text(desc.tarif) || text(data.tarif) || text(desc.tariff) || text(data.tariff) || text(desc.tarif_daya) || text(data.tarif_daya);
+  const daya = scalar(desc.daya) || scalar(data.daya) || scalar(desc.power) || scalar(data.power) || scalar(desc.tarifDaya) || scalar(data.tarifDaya);
+  const segment = plnPower(text(data.segment_power) || text(desc.segment_power));
+  const packed = segment.match(/^([A-Za-z0-9]+)\s*\/\s*(\d+)\s*VA$/i);
+  return {
+    tarif: tarif || (packed ? packed[1] : ""),
+    daya: daya || (packed ? packed[2] : ""),
+  };
 }
 
 function present(value: unknown) {
@@ -369,9 +382,10 @@ export function quoteFrom(data: Record<string, unknown>, fallback: { refId: stri
   const providerCost = price > 0 ? price : Math.max(0, amount + denda);
   const periods = lines.map((line) => line.period).filter(Boolean);
   const topPeriod = monthLabel(scalar(data.period) || scalar(data.periode));
-  const tarif = text(desc.tarif) || text(data.tarif);
-  const daya = scalar(desc.daya) || scalar(data.daya);
-  const meter = [tarif, daya ? `${daya.replace(/\D/g, "") || daya} VA` : ""].filter(Boolean).join(" / ");
+  const power = tariffParts(data, desc);
+  const tarif = power.tarif;
+  const daya = power.daya;
+  const meter = [tarif, daya ? `${String(daya).replace(/\D/g, "") || daya} VA` : ""].filter(Boolean).join(" / ");
   const lembar = money(desc.lembar_tagihan) || periods.length;
   const periodCore = periods.length > 0 ? [...new Set(periods)].join(", ") : topPeriod;
   const period = [meter, lembar > 1 ? `${lembar} lembar` : "", periodCore].filter(Boolean).join(" · ");
@@ -408,6 +422,8 @@ export function quoteFrom(data: Record<string, unknown>, fallback: { refId: stri
     providerCost,
     sn,
     stand: standOf(data, desc),
+    tarif,
+    daya,
     lines,
   };
 }

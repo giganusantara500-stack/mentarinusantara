@@ -261,7 +261,7 @@ function asciiLine(value) {
 }
 
 function firmDraftLine(value) {
-  return /TOTAL|RPTAG|RP TAG|NOMINAL|SEGI PELUNASAN|SEGI PEMBELIAN|STRUK PEMBAYARAN|STRUK PEMBELIAN/.test(value);
+  return /TOTAL|RPTAG|RP TAG|NOMINAL|ADMIN BANK|TARIF\/DAYA|STAND METER|SEGI PELUNASAN|SEGI PEMBELIAN|STRUK PEMBAYARAN|STRUK PEMBELIAN/.test(value) || /^\s*\d{4,10}-\d{4,10}\s*$/.test(value);
 }
 
 function draftBuffer(text, lineCount, heightMm) {

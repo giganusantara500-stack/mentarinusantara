@@ -164,14 +164,6 @@ function field(label: string, value: string, labelWidth: number, width: number) 
   return `${head}${clip(value || "-", room)}`.padEnd(width).slice(0, width);
 }
 
-function pairLine(leftLabel: string, leftValue: string, rightLabel: string, rightValue: string, width: number) {
-  const leftWidth = width >= 72 ? 38 : width >= 60 ? 34 : 27;
-  const rightWidth = Math.max(0, width - leftWidth);
-  const left = field(leftLabel, leftValue, 11, leftWidth);
-  const right = rightLabel ? field(rightLabel, rightValue, rightWidth >= 32 ? 12 : 11, rightWidth) : " ".repeat(rightWidth);
-  return `${left}${right}`.slice(0, width);
-}
-
 function fit(lines: string[], count: number, width: number) {
   const next = lines.map((line) => line.padEnd(width).slice(0, width));
   while (next.length < count) next.push(" ".repeat(width));
@@ -209,11 +201,51 @@ function titleOf(kind: SlipKind, product: string) {
   return `STRUK PEMBAYARAN ${product.toUpperCase()}`.trim();
 }
 
-function tariffOf(bill: ReceiptBill) {
-  const tarif = plain(bill.tarif || "");
-  const daya = plain(bill.daya || "");
-  if (tarif && daya) return `${tarif} / ${daya} VA`;
-  return tarif || daya || "-";
+function formatTariff(tarif: string, daya: string) {
+  const blob = [plain(tarif), plain(daya)].filter(Boolean).join(" ");
+  const match = blob.match(/([A-Za-z]\d[A-Za-z0-9]?)\s*\/?\s*0*(\d{2,6})\s*(VA)?/i);
+  if (match) return `${match[1].toUpperCase()}/${match[2]} VA`;
+  return blob.toUpperCase();
+}
+
+function plnFacts(bill: ReceiptBill) {
+  let tarif = plain(bill.tarif || "");
+  let daya = plain(bill.daya || "");
+  let stand = plain(bill.stand || "").replace(/\s+/g, "");
+  const chunks = (bill.period || "").split(/[·|]/).map((part) => plain(part)).filter(Boolean);
+  for (const chunk of chunks) {
+    if (!stand) {
+      const found = chunk.match(/(\d{4,10})\s*-\s*(\d{4,10})/);
+      if (found) stand = `${found[1]}-${found[2]}`;
+    }
+    if (!tarif || !daya) {
+      const power = chunk.match(/([A-Za-z]\d[A-Za-z0-9]?)\s*\/\s*0*(\d{2,6})\s*VA?/i);
+      if (power) {
+        if (!tarif) tarif = power[1];
+        if (!daya) daya = power[2];
+      }
+    }
+  }
+  const monthParts = chunks.filter((chunk) => {
+    const tight = chunk.replace(/\s+/g, "");
+    if (stand && tight === stand) return false;
+    if (/VA\b/i.test(chunk) && /[A-Za-z]\d/.test(chunk)) return false;
+    if (/lembar/i.test(chunk)) return false;
+    return true;
+  });
+  return {
+    tariff: formatTariff(tarif, daya) || "-",
+    stand: stand || "-",
+    month: monthParts.join(", ") || plain(bill.period || "") || "-",
+  };
+}
+
+function colonLines(label: string, value: string, width: number) {
+  const head = `${clip(label.toUpperCase(), 11).padEnd(11)}: `;
+  const room = Math.max(1, width - head.length);
+  const shown = (plain(value) || "-").toUpperCase();
+  if (shown.length <= room) return [`${head}${shown}`.padEnd(width).slice(0, width)];
+  return [head.padEnd(width).slice(0, width), clip(shown, width).padEnd(width).slice(0, width)];
 }
 
 function tokenLines(sn: string, width: number) {
@@ -259,16 +291,21 @@ function strukLines(bill: ReceiptBill, width: number) {
     ];
   }
   if (kind === "pln-post" || kind === "pln-nontaglis") {
-    const period = bill.period || "-";
+    const facts = plnFacts(bill);
     const rows = [
-      ...head,
-      pairLine("IDPEL", bill.id, "BL/TH", period, width),
-      pairLine("NAMA", bill.name, "STAND METER", bill.stand || "-", width),
-      pairLine("TARIF/DAYA", tariffOf(bill), "ADMIN BANK", rupiah(bill.admin), width),
-      pairLine("RP TAG", rupiah(bill.tagihan), "TOTAL BAYAR", rupiah(bill.total), width),
-      pairLine("SLS REF", bill.ref || "-", "", "", width),
+      center(title, width),
+      " ".repeat(width),
+      ...colonLines("IDPEL", bill.id, width),
+      ...colonLines("NAMA", bill.name, width),
+      ...colonLines("TARIF/DAYA", facts.tariff, width),
+      ...colonLines("BL/TH", facts.month, width),
+      ...colonLines("STAND METER", facts.stand, width),
+      ...colonLines("RP TAG", rupiah(bill.tagihan), width),
+      ...colonLines("ADMIN BANK", rupiah(bill.admin), width),
     ];
-    if (bill.denda) rows.push(field("DENDA", rupiah(bill.denda), 11, width));
+    if (bill.denda) rows.push(...colonLines("DENDA", rupiah(bill.denda), width));
+    rows.push(...colonLines("TOTAL BAYAR", rupiah(bill.total), width));
+    if (bill.ref) rows.push(...colonLines("SLS REF", bill.ref, width));
     rows.push(" ".repeat(width), ...officialFooter(kind, width, when));
     return rows;
   }
@@ -300,11 +337,19 @@ function segiLines(bill: ReceiptBill, width: number) {
     field("IDPEL", bill.id, 9, width),
     field("NAMA", bill.name, 9, width),
   ];
-  if (kind === "pln-post" || kind === "pln-nontaglis" || kind === "pdam" || kind === "bill") {
+  if (kind === "pln-post" || kind === "pln-nontaglis") {
+    const facts = plnFacts(bill);
     rows.push(
-      field("TARIF", tariffOf(bill), 9, width),
+      ...colonLines("TARIF/DAYA", facts.tariff, width),
+      ...colonLines("BL/TH", facts.month, width),
+      ...colonLines("STAND METER", facts.stand, width),
+      field("SLS REF", (bill.ref || "-").toUpperCase(), 9, width),
+      field("RPTAG", rupiah(bill.tagihan), 9, width),
+    );
+  } else if (kind === "pdam" || kind === "bill") {
+    rows.push(
       field("BL/TH", bill.period || "-", 9, width),
-      field("STAND MTR", bill.stand || "-", 9, width),
+      ...(bill.stand ? colonLines("STAND METER", bill.stand, width) : []),
       field("SLS REF", bill.ref || "-", 9, width),
       field("RPTAG", rupiah(bill.tagihan), 9, width),
     );
@@ -358,8 +403,8 @@ export function sampleBill(): ReceiptBill {
     admin: 4800,
     total: 98701,
     tarif: "R1",
-    daya: "900",
-    stand: "001234-001456",
+    daya: "450",
+    stand: "00027659-00027766",
     ref: "130705",
     at: new Date().toISOString(),
   };

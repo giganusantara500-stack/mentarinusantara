@@ -57,6 +57,9 @@ export interface LoketSale {
   adminFee?: number;
   collfee?: number;
   period?: string;
+  stand?: string;
+  tarif?: string;
+  daya?: string;
   parentId?: string;
   sn?: string;
   clientRef?: string;

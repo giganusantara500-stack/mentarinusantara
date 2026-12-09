@@ -172,16 +172,22 @@ export function billFromRajabiller(payload: unknown, product: PlnProduct, custom
   const providerFee = rupiah(pick(payload, ["komisi", "fee", "profit"]));
   const harga = rupiah(pick(payload, ["harga"]));
   const money = applyPlnFees(product, { sellAdmin, pokok, denda, providerAdmin, providerFee, harga });
-  const tariff = text(pick(payload, ["tarif"]));
-  const power = text(pick(payload, ["daya"]));
+  const tariff = text(pick(payload, ["tarif", "tariff", "tarif_daya", "tarifDaya"]));
+  const power = text(pick(payload, ["daya", "power"]));
   const receipt = blobText(pick(payload, ["template_struk", "struk", "receipt"]));
+  const receiptTariff = /TARIF\s*\/?\s*DAYA\s*[:：]\s*([^\r\n]+)/i.exec(receipt)?.[1]?.trim() || "";
+  const awal = text(pick(payload, ["meter_awal", "meterawal", "stand_awal", "standawal", "stan_awal"]));
+  const akhir = text(pick(payload, ["meter_akhir", "meterakhir", "stand_akhir", "standakhir", "stan_akhir"]));
+  const standJoined = awal && akhir ? `${awal}-${akhir}`.replace(/\s+/g, "") : "";
+  const standField = standJoined || text(pick(payload, ["stand", "st_meter", "standmeter", "stand_meter"]));
+  const receiptStand = /STAND\s*METER\s*[:：]\s*([0-9][0-9\s-]*[0-9])/i.exec(receipt)?.[1]?.replace(/\s+/g, "") || "";
   const tokenParts = tokenFields(payload);
   const idpel = text(pick(payload, ["idpel", "id_pel", "customer_number"])) || customerNumber;
   return {
     ...emptyBill(product, idpel, phase, statusText || "Rajabiller tidak mengirim keterangan.", rc),
-    meterNumber: text(pick(payload, ["stand", "st_meter", "standmeter", "nomor_meter", "subnumber", "sub_number"])),
+    meterNumber: standField || receiptStand,
     customerName: text(pick(payload, ["nama", "name"])),
-    tariff,
+    tariff: tariff || receiptTariff,
     power,
     period: text(pick(payload, ["blth", "periode", "period"])) || [tariff, power].filter(Boolean).join(" "),
     token: plnTokenText(...tokenParts, receipt, statusText),
