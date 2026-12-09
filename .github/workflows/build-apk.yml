@@ -19,9 +19,10 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Install dependencies & sync Capacitor
+      - name: Build web & sync Capacitor
         run: |
           npm ci
+          npm run build
           npx cap sync android
 
       - name: Build Debug APK
