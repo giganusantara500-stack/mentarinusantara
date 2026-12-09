@@ -488,7 +488,7 @@ export function LoketTransaksiPage() {
     (async () => {
       try {
         const response = await fetch(apiUrl("/api/loket-sales"), { headers: await authHeader() });
-        const body = response.ok ? await response.json() : { sales: [], simulations: [] };
+        const body = response.ok ? await response.json() : { sales: [] };
         if (!active) return;
         const loaded = (body.sales ?? []) as Sale[];
         const merged = loaded.map((row) => {

@@ -430,7 +430,6 @@ export async function handleDepositRequest(method: string, pathname: string, bod
       status: 200,
       body: {
         ...(sales ? { sales } : { salesUnavailable: true }),
-        simulations: [],
         ...balancePayload(balanceRead.balance),
         loketCode,
       },

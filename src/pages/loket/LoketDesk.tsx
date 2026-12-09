@@ -1934,7 +1934,7 @@ export function LoketKolektifPage() {
     let stop = false;
     (async () => {
       const response = await apiFetch("/api/loket-sales", { headers: await authHeader() });
-      const body = response.ok ? await response.json() : { sales: [], simulations: [] };
+      const body = response.ok ? await response.json() : { sales: [] };
       if (!stop) setHistorySales((body.sales ?? []) as Sale[]);
     })();
     return () => { stop = true; };
@@ -2393,7 +2393,7 @@ export function LoketStatusPage() {
         requestRefresh();
       }
       const response = await fetch(apiUrl("/api/loket-sales"), { headers: await authHeader() });
-      const body = response.ok ? await response.json() : { sales: [], simulations: [] };
+      const body = response.ok ? await response.json() : { sales: [] };
       setSales((body.sales ?? []) as Sale[]);
       if (!errorMuted.current) setLoadError("");
     } catch {

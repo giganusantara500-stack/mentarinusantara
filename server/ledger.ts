@@ -83,7 +83,6 @@ interface LedgerResult {
   tickets?: DepositTicket[];
   mutations?: FundMutation[];
   sales?: LoketSale[];
-  simulations?: LoketSale[];
   wallets?: Record<string, number>;
   marks?: Record<string, number>;
   sale?: LoketSale;
@@ -227,11 +226,6 @@ export async function readNetworkSales(env: LedgerEnv, actorId: string): Promise
 export async function listNetworkSales(env: LedgerEnv, actorId: string) {
   const read = await readNetworkSales(env, actorId);
   return read.sales ?? [];
-}
-
-export async function listSimulations(env: LedgerEnv, actorId: string) {
-  const result = await ledgerApi(env, "simulations", actorId);
-  return result.simulations ?? [];
 }
 
 export function createTicket(env: LedgerEnv, actorId: string, ticket: DepositTicket) {
