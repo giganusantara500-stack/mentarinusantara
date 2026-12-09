@@ -69,7 +69,11 @@ function recordsOf(payload: unknown) {
     const slip = source.template_struk ?? source.struk;
     return slip && typeof slip === "object" && !Array.isArray(slip) ? [slip as Record<string, unknown>] : [];
   });
-  return [root, ...nested, ...slips];
+  const lines = [root, ...nested].flatMap((source) => ["detail", "tagihan", "detil", "detail_transaksi"].flatMap((key) => {
+    const list = source[key];
+    return Array.isArray(list) ? list.filter((item) => item && typeof item === "object" && !Array.isArray(item)) as Record<string, unknown>[] : [];
+  }));
+  return [root, ...nested, ...slips, ...lines];
 }
 
 function pick(payload: unknown, keys: string[]) {

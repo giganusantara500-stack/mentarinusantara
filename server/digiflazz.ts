@@ -293,15 +293,40 @@ function standOf(data: Record<string, unknown>, desc: Record<string, unknown>) {
   return text(desc.stand_meter) || text(desc.standmeter) || text(data.stand_meter) || text(data.standmeter) || text(desc.stand) || text(data.stand) || "";
 }
 
+function powerPair(value: string) {
+  const match = value.match(/([A-Za-z]\d[A-Za-z0-9]{0,2})\s*[/\-]\s*0*(\d{2,6})\s*(?:VA)?/i);
+  return match ? { tarif: match[1], daya: match[2] } : null;
+}
+
+function firstPoolText(pools: Record<string, unknown>[], keys: string[]) {
+  for (const row of pools) {
+    for (const key of keys) {
+      const value = text(row[key]) || scalar(row[key]);
+      if (value) return value;
+    }
+  }
+  return "";
+}
+
 function tariffParts(data: Record<string, unknown>, desc: Record<string, unknown>) {
-  const tarif = text(desc.tarif) || text(data.tarif) || text(desc.tariff) || text(data.tariff) || text(desc.tarif_daya) || text(data.tarif_daya);
-  const daya = scalar(desc.daya) || scalar(data.daya) || scalar(desc.power) || scalar(data.power) || scalar(desc.tarifDaya) || scalar(data.tarifDaya);
-  const segment = plnPower(text(data.segment_power) || text(desc.segment_power));
-  const packed = segment.match(/^([A-Za-z0-9]+)\s*\/\s*(\d+)\s*VA$/i);
-  return {
-    tarif: tarif || (packed ? packed[1] : ""),
-    daya: daya || (packed ? packed[2] : ""),
-  };
+  const pools = [desc, data, ...rowList(desc.detail), ...rowList(data.detail), ...rowList(desc.tagihan), ...rowList(data.tagihan), ...detailRows(data)];
+  let tarif = firstPoolText(pools, ["tarif", "tariff", "golongan", "gol", "kode_tarif", "kd_tarif", "tarip", "kd_gol", "subscriber_segmentation", "segment", "kodegol"]);
+  let daya = firstPoolText(pools, ["daya", "power", "va", "daya_listrik", "volt_ampere", "voltampere"]);
+  const packed = firstPoolText(pools, ["tarif_daya", "tarifdaya", "tarifDaya", "segment_power", "daya_tarif", "gol_daya"]) || plnPower(text(data.segment_power) || text(desc.segment_power));
+  const fromPacked = powerPair(packed) || powerPair(tarif);
+  if (fromPacked) {
+    if (!tarif || powerPair(tarif)) tarif = fromPacked.tarif;
+    if (!daya) daya = fromPacked.daya;
+  }
+  if (!tarif || !daya) {
+    const blob = pools.flatMap((row) => Object.values(row).map((item) => text(item) || scalar(item))).filter(Boolean).join(" ");
+    const found = powerPair(blob);
+    if (found) {
+      if (!tarif) tarif = found.tarif;
+      if (!daya) daya = found.daya;
+    }
+  }
+  return { tarif, daya };
 }
 
 function present(value: unknown) {

@@ -1067,7 +1067,7 @@ function storedMeter(meta: DigiMeta, sale?: { stand?: string; tarif?: string; da
     if (found) stand = `${found[1]}-${found[2]}`;
   }
   if (!tarif || !daya) {
-    const power = period.match(/([A-Za-z]\d[A-Za-z0-9]?)\s*\/\s*0*(\d{2,6})\s*VA?/i);
+    const power = period.match(/([A-Za-z]\d[A-Za-z0-9]{0,2})\s*[/\-]\s*0*(\d{2,6})\s*(VA)?/i);
     if (power) {
       if (!tarif) tarif = power[1];
       if (!daya) daya = power[2];

@@ -173,7 +173,13 @@ function fit(lines: string[], count: number, width: number) {
 function squeeze(lines: string[], count: number, width: number) {
   const next = [...lines];
   while (next.length > count) {
-    const blank = next.findIndex((line, index) => index > 0 && index < next.length - 2 && !plain(line));
+    let blank = -1;
+    for (let index = next.length - 3; index > 0; index -= 1) {
+      if (!plain(next[index] || "")) {
+        blank = index;
+        break;
+      }
+    }
     if (blank < 0) break;
     next.splice(blank, 1);
   }
@@ -203,7 +209,7 @@ function titleOf(kind: SlipKind, product: string) {
 
 function formatTariff(tarif: string, daya: string) {
   const blob = [plain(tarif), plain(daya)].filter(Boolean).join(" ");
-  const match = blob.match(/([A-Za-z]\d[A-Za-z0-9]?)\s*\/?\s*0*(\d{2,6})\s*(VA)?/i);
+  const match = blob.match(/([A-Za-z]\d[A-Za-z0-9]{0,2})\s*[/\-]?\s*0*(\d{2,6})\s*(VA)?/i);
   if (match) return `${match[1].toUpperCase()}/${match[2]} VA`;
   return blob.toUpperCase();
 }
@@ -219,7 +225,7 @@ function plnFacts(bill: ReceiptBill) {
       if (found) stand = `${found[1]}-${found[2]}`;
     }
     if (!tarif || !daya) {
-      const power = chunk.match(/([A-Za-z]\d[A-Za-z0-9]?)\s*\/\s*0*(\d{2,6})\s*VA?/i);
+      const power = chunk.match(/([A-Za-z]\d[A-Za-z0-9]{0,2})\s*[/\-]\s*0*(\d{2,6})\s*(VA)?/i);
       if (power) {
         if (!tarif) tarif = power[1];
         if (!daya) daya = power[2];
@@ -280,9 +286,9 @@ function wrapCenter(text: string, width: number, maxLen: number) {
 }
 
 function headLines(kind: SlipKind, product: string, width: number) {
-  if (kind === "pln-post") return [center("STRUK PEMBAYARAN", width), center("TAGIHAN LISTRIK", width)];
-  if (kind === "pln-token") return [center("STRUK PEMBELIAN", width), center("TOKEN LISTRIK", width)];
-  if (kind === "pln-nontaglis") return [center("STRUK PEMBAYARAN", width), center("NONTAGLIS", width)];
+  if (kind === "pln-post") return [center("STRUK PEMBAYARAN", width), " ".repeat(width), center("TAGIHAN LISTRIK", width)];
+  if (kind === "pln-token") return [center("STRUK PEMBELIAN", width), " ".repeat(width), center("TOKEN LISTRIK", width)];
+  if (kind === "pln-nontaglis") return [center("STRUK PEMBAYARAN", width), " ".repeat(width), center("NONTAGLIS", width)];
   const rows = wrapCenter(titleOf(kind, product), width, 24);
   return rows.length > 1 ? rows : [rows[0] || center("STRUK", width), " ".repeat(width)];
 }
@@ -330,7 +336,7 @@ function strukLines(bill: ReceiptBill, width: number) {
     if (bill.denda) rows.push(...colonLines("DENDA", rupiah(bill.denda), width));
     rows.push(...colonLines("TOTAL BAYAR", rupiah(bill.total), width));
     if (bill.ref) rows.push(...colonLines("SLS REF", bill.ref, width));
-    rows.push(" ".repeat(width), ...officialFooter(kind, width, when));
+    rows.push(...officialFooter(kind, width, when));
     return rows;
   }
   return [
@@ -356,8 +362,8 @@ function segiLines(bill: ReceiptBill, width: number) {
   const product = clip(bill.product.toUpperCase(), width);
   const rows = [
     (kind === "prepaid" || kind === "pln-token" ? "SEGI PEMBELIAN :" : "SEGI PELUNASAN :").padEnd(width).slice(0, width),
-    product.padEnd(width).slice(0, width),
     " ".repeat(width),
+    product.padEnd(width).slice(0, width),
     field("IDPEL", bill.id, 9, width),
     field("NAMA", bill.name, 9, width),
   ];
