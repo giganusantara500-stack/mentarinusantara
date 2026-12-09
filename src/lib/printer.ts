@@ -106,12 +106,12 @@ interface SheetSpec {
 }
 
 function sheetSpec(format: PrintFormat): SheetSpec {
-  if (format === "STRUK/4") return { rows: 4, lines: 16, bandMm: 74, formW: 210, pair: true, width: 53, segi: 24, gap: 1, summary: false, paper: "210mm 74mm" };
+  if (format === "STRUK/4") return { rows: 4, lines: 16, bandMm: 74, formW: 210, pair: true, width: 42, segi: 24, gap: 1, summary: false, paper: "210mm 74mm" };
   if (format === "STRUK/3") return { rows: 3, lines: 18, bandMm: 99, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, gap: 2, summary: false, paper: "210mm 99mm" };
   if (format === "STRUK/3T-HALF") return { rows: 3, lines: 12, bandMm: 49.5, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, gap: 2, summary: false, paper: "210mm 49.5mm" };
   if (format === "STRUK/2") return { rows: 2, lines: 28, bandMm: 148.5, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, gap: 2, summary: false, paper: "210mm 148.5mm" };
   if (format === "STRUK/2T") return { rows: 2, lines: 24, bandMm: 148.5, formW: 210, pair: true, width: STRUK_W, segi: SEGI_W, gap: 2, summary: false, paper: "210mm 148.5mm" };
-  if (format === "STRUK/2T-HALF") return { rows: 2, lines: 16, bandMm: 74, formW: 210, pair: true, width: 53, segi: 24, gap: 1, summary: false, paper: "210mm 74mm" };
+  if (format === "STRUK/2T-HALF") return { rows: 2, lines: 16, bandMm: 74, formW: 210, pair: true, width: 42, segi: 24, gap: 1, summary: false, paper: "210mm 74mm" };
   if (format === "TERMAL") return { rows: 1, lines: 24, bandMm: 96, formW: 80, pair: false, width: 32, segi: 0, gap: 0, summary: false, paper: "80mm 96mm" };
   if (format === "INKJET-SUMMARY") return { rows: 1, lines: 48, bandMm: 270, formW: 210, pair: false, width: 72, segi: 0, gap: 0, summary: true, paper: "A4 portrait" };
   return { rows: 1, lines: 36, bandMm: 270, formW: 210, pair: false, width: 72, segi: 0, gap: 0, summary: false, paper: "A4 portrait" };
@@ -261,10 +261,36 @@ function tokenLines(sn: string, width: number) {
   return lines;
 }
 
+function wrapCenter(text: string, width: number, maxLen: number) {
+  const words = plain(text).toUpperCase().split(/\s+/).filter(Boolean);
+  const rows: string[] = [];
+  let current = "";
+  for (const word of words) {
+    const piece = word.length > maxLen ? word.slice(0, maxLen) : word;
+    const next = current ? `${current} ${piece}` : piece;
+    if (current && next.length > maxLen) {
+      rows.push(center(current, width));
+      current = piece;
+    } else {
+      current = next;
+    }
+  }
+  if (current) rows.push(center(current, width));
+  return rows.slice(0, 2);
+}
+
+function headLines(kind: SlipKind, product: string, width: number) {
+  if (kind === "pln-post") return [center("STRUK PEMBAYARAN", width), center("TAGIHAN LISTRIK", width)];
+  if (kind === "pln-token") return [center("STRUK PEMBELIAN", width), center("TOKEN LISTRIK", width)];
+  if (kind === "pln-nontaglis") return [center("STRUK PEMBAYARAN", width), center("NONTAGLIS", width)];
+  const rows = wrapCenter(titleOf(kind, product), width, 24);
+  return rows.length > 1 ? rows : [rows[0] || center("STRUK", width), " ".repeat(width)];
+}
+
 function officialFooter(kind: SlipKind, width: number, when: string) {
   const lines = kind.startsWith("pln")
-    ? [center("PLN menyatakan struk ini sebagai bukti", width), center("pembayaran yang sah.", width), center("Call Center 123", width)]
-    : [center("Struk ini adalah bukti pembayaran yang sah.", width)];
+    ? [center("PLN menyatakan struk ini", width), center("bukti bayar yang sah.", width), center("Call Center 123", width)]
+    : wrapCenter("Struk ini bukti pembayaran yang sah.", width, 24);
   lines.push(center(`[CETAK ASLI] ${when}`, width));
   return lines;
 }
@@ -272,8 +298,7 @@ function officialFooter(kind: SlipKind, width: number, when: string) {
 function strukLines(bill: ReceiptBill, width: number) {
   const kind = slipKind(bill.product);
   const when = clock(bill.at);
-  const title = titleOf(kind, bill.product);
-  const head = [center(title, width), " ".repeat(width)];
+  const head = headLines(kind, bill.product, width);
   if (kind === "pln-token" || kind === "prepaid") {
     return [
       ...head,
@@ -293,8 +318,7 @@ function strukLines(bill: ReceiptBill, width: number) {
   if (kind === "pln-post" || kind === "pln-nontaglis") {
     const facts = plnFacts(bill);
     const rows = [
-      center(title, width),
-      " ".repeat(width),
+      ...head,
       ...colonLines("IDPEL", bill.id, width),
       ...colonLines("NAMA", bill.name, width),
       ...colonLines("TARIF/DAYA", facts.tariff, width),
@@ -458,9 +482,9 @@ function slipCss(spec: SheetSpec) {
   const boxW = `${spec.formW}mm`;
   const boxH = `${spec.bandMm}mm`;
   const quarter = spec.paper === "210mm 74mm";
-  const font = quarter ? 12 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
+  const font = quarter ? 11 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
   const charMm = (font * 0.6 * 25.4) / 72;
-  const lineMm = quarter ? 4.586 : spec.bandMm / spec.lines;
+  const lineMm = quarter ? (36 / 216) * 25.4 : spec.bandMm / spec.lines;
   const line = `${lineMm.toFixed(3)}mm`;
   const slack = quarter ? 0.1 : 0.3;
   const segiW = `${((spec.segi || SEGI_W) * charMm + slack).toFixed(2)}mm`;
