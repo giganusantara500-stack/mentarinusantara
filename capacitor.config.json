@@ -6,9 +6,5 @@
   "android": {
     "backgroundColor": "#0f172a",
     "allowMixedContent": false
-  },
-  "server": {
-    "androidScheme": "https",
-    "hostname": "loket.mentari.local"
   }
 }
