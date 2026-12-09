@@ -28,7 +28,7 @@ function spaFallback(): Plugin {
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  base: '/',
+  base: './',
   plugins: [react(), createAccountPlugin(), stylesheetWithoutCrossorigin(), spaFallback()],
   build: {
     outDir: 'dist',
