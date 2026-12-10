@@ -275,22 +275,38 @@ function asciiLine(value) {
 }
 
 function firmDraftLine(value) {
-  return /TOTAL|RPTAG|RP TAG|NOMINAL|ADMIN BANK|TARIF\/DAYA|STAND METER|IDPEL|TAGIHAN LISTRIK|TOKEN LISTRIK|NONTAGLIS|SEGI PELUNASAN|SEGI PEMBELIAN|STRUK PEMBAYARAN|STRUK PEMBELIAN/.test(value) || /^\s*\d{4,10}-\d{4,10}\s*$/.test(value);
+  return /TOTAL|RPTAG|RP TAG|NOMINAL|ADMIN BANK|TARIF\/DAYA|STAND METER|IDPEL|NAMA|NOMOR METER|STROM\/TOKEN|TAGIHAN LISTRIK|TOKEN LISTRIK|NONTAGLIS|SEGI PELUNASAN|SEGI PEMBELIAN|STRUK PEMBAYARAN|STRUK PEMBELIAN/.test(value) || /^\s*\d{4,10}-\d{4,10}\s*$/.test(value);
+}
+
+function quarterSheet(heightMm) {
+  return Math.abs(Number(heightMm) - 74.25) <= 0.3;
+}
+
+function bandEnd(slipCount, heightMm) {
+  if (quarterSheet(heightMm)) return Math.round((slipCount * 160380) / 254);
+  return Math.round((slipCount * heightMm * 216) / 25.4);
+}
+
+function tokenWide(line) {
+  const match = /^(STROM\/TOKEN:\s*)(\d[\d ]*\d)/.exec(line);
+  if (!match) return null;
+  if (match[1].length + match[2].length * 2 > DRAFT_COLUMNS) return null;
+  return match;
 }
 
 let draftPrimed = false;
 
 function draftBuffer(text, lineCount, heightMm) {
   const slips = String(text || "").split("\f").map((item) => item.replace(/^\n+|\n+$/g, "")).filter((item) => /[A-Za-z0-9]/.test(item));
-  const unit = (heightMm * 216) / 25.4;
   const init = draftPrimed
     ? [0x1b, 0x4f, 0x1b, 0x6c, 0x00, 0x1b, 0x78, 0x00, 0x1b, 0x55, 0x00, 0x1b, 0x50, 0x12, 0x1b, 0x46]
     : [0x1b, 0x40, 0x1b, 0x4f, 0x1b, 0x6c, 0x00, 0x1b, 0x78, 0x00, 0x1b, 0x55, 0x00, 0x1b, 0x50, 0x12, 0x1b, 0x46];
   const chunks = [Buffer.from(init)];
   let cursor = 0;
-  slips.forEach((slip, index) => {
-    const end = Math.round((index + 1) * unit);
-    const budget = Math.max(lineCount, end - cursor);
+    slips.forEach((slip, index) => {
+    const start = cursor;
+    const end = bandEnd(index + 1, heightMm);
+    const budget = Math.max(lineCount, end - start);
     const base = Math.floor(budget / lineCount);
     let rest = budget - base * lineCount;
     let used = 0;
@@ -302,12 +318,21 @@ function draftBuffer(text, lineCount, heightMm) {
       step = Math.max(1, Math.min(255, step));
       used += step;
       const line = asciiLine(rows[row] || "");
-      if (line && firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x45]));
+      const wide = tokenWide(line);
+      const firm = Boolean(line && firmDraftLine(line));
+      if (firm) chunks.push(Buffer.from([0x1b, 0x45]));
       chunks.push(Buffer.from([0x1b, 0x33, step]));
-      chunks.push(Buffer.from(`${line}\r\n`, "ascii"));
-      if (line && firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x46]));
+      if (wide) {
+        chunks.push(Buffer.from(wide[1], "ascii"));
+        chunks.push(Buffer.from([0x1b, 0x57, 0x01]));
+        chunks.push(Buffer.from(wide[2], "ascii"));
+        chunks.push(Buffer.from([0x1b, 0x57, 0x00, 0x0d, 0x0a]));
+      } else {
+        chunks.push(Buffer.from(`${line}\r\n`, "ascii"));
+      }
+      if (firm) chunks.push(Buffer.from([0x1b, 0x46]));
     }
-    cursor = end;
+    cursor = used < budget ? start + used : end;
   });
   return Buffer.concat(chunks);
 }
@@ -472,7 +497,7 @@ function matchPrinter(printers, wanted) {
 }
 
 function paperFromFormat(format) {
-  if (format === "STRUK/4" || format === "STRUK/2T-HALF") return { widthMm: 210, heightMm: 74 };
+  if (format === "STRUK/4" || format === "STRUK/2T-HALF") return { widthMm: 210, heightMm: 74.25 };
   if (format === "STRUK/3") return { widthMm: 210, heightMm: 99 };
   if (format === "STRUK/3T-HALF") return { widthMm: 210, heightMm: 49.5 };
   if (format === "STRUK/2" || format === "STRUK/2T") return { widthMm: 210, heightMm: 148.5 };
@@ -601,7 +626,7 @@ async function printPrepared(page, job) {
     if (!printers.length) logPrint("daftar printer kosong, coba printer default", job.deviceName);
     const device = matchPrinter(printers, job.deviceName);
     const deviceName = device && device.name ? device.name : "";
-    const quarter = Math.abs(job.heightMm - 74) < 0.2 && Math.abs(job.widthMm - 210) < 0.2;
+    const quarter = quarterSheet(job.heightMm) && Math.abs(job.widthMm - 210) < 0.2;
     const pageSize = quarter ? null : { widthMm: job.widthMm, heightMm: job.heightMm };
     if (!job.silent) {
       showPrintSurface(printWin, true);
@@ -650,7 +675,7 @@ async function printSlipJob(event, raw) {
   if (!page || !fromLoketPage(event)) return { ok: false, reason: "Klik Tes Print tidak sampai ke aplikasi desktop." };
   const job = readPrintJob(raw);
   if (!job) return { ok: false, reason: "Data struk tidak lengkap, tidak dikirim ke spooler." };
-  if (job.silent || (job.text && Math.abs(job.heightMm - 74) < 0.2 && Math.abs(job.widthMm - 210) < 0.2)) {
+  if (job.silent || (job.text && quarterSheet(job.heightMm) && Math.abs(job.widthMm - 210) < 0.2)) {
     if (!job.text || !/[A-Za-z0-9]/.test(job.text)) return { ok: false, reason: "Data struk kosong, tidak dikirim ke printer." };
     return sendDraftJob(page, job);
   }
@@ -665,7 +690,7 @@ async function printRawJob(event, raw) {
   const deviceName = raw && typeof raw.deviceName === "string" ? raw.deviceName.trim().slice(0, 120) : "";
   const lines = Math.max(8, Math.min(40, Number(raw && raw.lines) || 16));
   if (!/[A-Za-z0-9]/.test(text)) return { ok: false, reason: "Data struk kosong, tidak dikirim ke printer." };
-  const height = Number.isFinite(heightMm) && heightMm >= 20 && heightMm <= 400 ? heightMm : 74;
+  const height = Number.isFinite(heightMm) && heightMm >= 20 && heightMm <= 400 ? heightMm : 74.25;
   return sendDraftJob(page, { text, lines, heightMm: height, deviceName });
 }
 
