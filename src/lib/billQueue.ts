@@ -71,6 +71,23 @@ function shortPeriod(token: string) {
   return `${label} ${match[1].slice(2)}`;
 }
 
+export const FEE_PER_SHEET_CAP = 8_000;
+
+export function saneMentariFee(input: { amount: number; profit: number; providerCost: number; adminFee: number; sheets?: number }) {
+  const sheets = Math.max(1, Math.round(input.sheets || 1) || 1);
+  const cap = FEE_PER_SHEET_CAP * sheets;
+  const amount = Math.max(0, Math.round(input.amount) || 0);
+  const profit = Math.max(0, Math.round(input.profit) || 0);
+  const cost = Math.max(0, Math.round(input.providerCost) || 0);
+  const admin = Math.max(0, Math.round(input.adminFee) || 0);
+  const fromCost = cost > 0 && cost < amount ? amount - cost : 0;
+  const fits = (value: number) => value > 0 && value <= cap;
+  if (fits(profit)) return profit;
+  if (fits(fromCost)) return fromCost;
+  if (fits(admin)) return admin;
+  return 0;
+}
+
 export function sheetCount(period: string, amount = 1000, status = "success") {
   if (status !== "success") return 0;
   const total = Math.round(Number(amount) || 0);

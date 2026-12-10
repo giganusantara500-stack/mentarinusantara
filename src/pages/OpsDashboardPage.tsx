@@ -336,21 +336,21 @@ export function OpsDashboardPage() {
         { label: "Total Outstanding", value: txWaiting ? "—" : formatRupiah(pendingAmount), hint: txWaiting ? "Transaksi pending jaringan" : `${pendingCount} transaksi pending. Hilang dari OS saat sukses atau gagal.`, href: "/outstanding", icon: BadgeAlert, tone: "from-rose-500 to-pink-600" },
       ]
     : [
-        { label: "Saldo Penyedia H2H", value: providerBalance == null ? "Belum terbaca" : formatRupiah(providerBalance), hint: providers.length ? providers.map((item) => `${item.name}${item.role ? ` ${item.role}` : ""} ${item.balance == null ? "belum terbaca" : formatRupiah(item.balance)}`).join(" · ") : "RajaBiller jalur utama + DigiFlazz cadangan", href: "/setoran", icon: Landmark, tone: "from-emerald-700 to-emerald-900" },
-        { label: "Total Saldo Beredar", value: circulating ? formatRupiah(circulating.network) : "—", hint: circulating ? `Saldo aktif Mitra ${formatRupiah(circulating.mitra)} + Sub Mitra ${formatRupiah(circulating.submitra)} + Loket ${formatRupiah(circulating.loket)}. Bukan Saldo Utama.` : "Saldo aktif Mitra + Sub Mitra + Loket. Bukan Saldo Utama.", href: "/setoran", icon: Wallet, tone: "from-teal-700 to-emerald-800" },
-        { label: "Akumulasi Fee", value: feeReport ? formatRupiah(feeReport.fee) : "—", hint: "Hanya profit transaksi sukses 3 bulan. Gagal, pending, refund, dan Rp0 tidak masuk.", href: "/laporan-fee", icon: Activity, tone: "from-amber-500 to-yellow-600" },
-        { label: "Transaksi & Pending", value: txWaiting ? "—" : formatRupiah(todayAmount), hint: txWaiting ? "Memuat ringkasan transaksi" : `Hari ini ${todayCount} transaksi sukses · bulan ini ${formatRupiah(monthAmount)} · OS ${pendingCount} pending ${formatRupiah(pendingAmount)}`, href: "/outstanding", icon: BadgeAlert, tone: "from-emerald-800 to-teal-900" },
+        { label: "Saldo Penyedia H2H", value: providerBalance == null ? "Belum terbaca" : formatRupiah(providerBalance), hint: providers.length ? providers.map((item) => `${item.name}${item.role ? ` ${item.role}` : ""} ${item.balance == null ? "belum terbaca" : formatRupiah(item.balance)}`).join(" · ") : "RajaBiller jalur utama + DigiFlazz cadangan", href: "/setoran", icon: Landmark, tone: "from-stone-800 to-stone-950" },
+        { label: "Total Saldo Beredar", value: circulating ? formatRupiah(circulating.network) : "—", hint: circulating ? `Saldo aktif Mitra ${formatRupiah(circulating.mitra)} + Sub Mitra ${formatRupiah(circulating.submitra)} + Loket ${formatRupiah(circulating.loket)}. Bukan Saldo Utama.` : "Saldo aktif Mitra + Sub Mitra + Loket. Bukan Saldo Utama.", href: "/setoran", icon: Wallet, tone: "from-amber-800 to-amber-950" },
+        { label: "Akumulasi Fee", value: feeReport ? formatRupiah(feeReport.fee) : "—", hint: "Fee sukses 3 bulan, paling Rp8.000 per lembar. Tagihan tidak dihitung sebagai fee.", href: "/laporan-fee", icon: Activity, tone: "from-yellow-500 to-amber-600" },
+        { label: "Transaksi & Pending", value: txWaiting ? "—" : formatRupiah(todayAmount), hint: txWaiting ? "Memuat ringkasan transaksi" : `Hari ini ${todayCount} transaksi sukses · bulan ini ${formatRupiah(monthAmount)} · OS ${pendingCount} pending ${formatRupiah(pendingAmount)}`, href: "/outstanding", icon: BadgeAlert, tone: "from-amber-700 to-yellow-800" },
       ];
   return (
-    <PageContainer className={`flex h-full min-h-0 flex-1 flex-col ${role === "superadmin" ? "rounded-xl bg-emerald-50/80" : ""}`}>
-      <div className={`mb-3 flex shrink-0 items-center gap-3 rounded-xl border px-3.5 py-2 text-white ${role === "superadmin" ? "border-emerald-800 bg-emerald-950" : "border-slate-200 bg-slate-950"}`}>
-        <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${role === "superadmin" ? "bg-lime-300 text-emerald-950" : "bg-amber-400 text-slate-950"}`}>
+    <PageContainer className={`flex h-full min-h-0 flex-1 flex-col ${role === "superadmin" ? "rounded-xl bg-amber-50/70" : ""}`}>
+      <div className={`mb-3 flex shrink-0 items-center gap-3 rounded-xl border px-3.5 py-2 text-white ${role === "superadmin" ? "border-amber-700 bg-stone-950" : "border-slate-200 bg-slate-950"}`}>
+        <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${role === "superadmin" ? "bg-amber-400 text-stone-950" : "bg-amber-400 text-slate-950"}`}>
           <Wallet size={16} />
         </span>
         <div className="min-w-0">
-          <div className={`text-[11px] font-semibold uppercase tracking-wide ${role === "superadmin" ? "text-lime-200" : "text-amber-200"}`}>{role === "submitra" ? "Saldo" : "Saldo Utama"}</div>
+          <div className={`text-[11px] font-semibold uppercase tracking-wide ${role === "superadmin" ? "text-amber-200" : "text-amber-200"}`}>{role === "submitra" ? "Saldo" : "Saldo Utama"}</div>
           <div className="text-lg font-bold leading-none tabular-nums">{mainBalance === null ? "—" : formatRupiah(mainBalance)}</div>
-          {role === "superadmin" && <div className="mt-1 text-[11px] text-lime-100/80">Saldo platform. Fee sukses ada di kartu terpisah, bukan ditambahkan ke angka ini.{reconciledGap == null ? "" : reconciledGap < 0 ? ` Posisi H2H: Perlu Top-Up ${formatRupiah(-reconciledGap)}.` : " Posisi H2H: Aman."}</div>}
+          {role === "superadmin" && <div className="mt-1 text-[11px] text-amber-100/80">Saldo platform. Fee sukses ada di kartu terpisah, bukan ditambahkan ke angka ini.{reconciledGap == null ? "" : reconciledGap < 0 ? ` Posisi H2H: Perlu Top-Up ${formatRupiah(-reconciledGap)}.` : " Posisi H2H: Aman."}</div>}
         </div>
         {role === "mitra" && tickets.some((ticket) => ticket.loketId === profile.id) && (
           <button type="button" onClick={() => { window.location.hash = "/deposit"; }} className="hidden rounded-lg bg-white/10 px-3 py-1 text-left text-[11px] leading-snug sm:block">
@@ -363,7 +363,7 @@ export function OpsDashboardPage() {
         )}
         {role === "superadmin" && (
           <div className="ml-auto flex items-center gap-2">
-            <button type="button" onClick={() => { window.location.hash = "/laporan-fee"; }} className="rounded-lg bg-lime-300 px-3 py-1 text-[11px] font-bold text-emerald-950">Laporan Fee</button>
+            <button type="button" onClick={() => { window.location.hash = "/laporan-fee"; }} className="rounded-lg bg-amber-400 px-3 py-1 text-[11px] font-bold text-stone-950">Laporan Fee</button>
           </div>
         )}
       </div>
@@ -406,11 +406,11 @@ export function OpsDashboardPage() {
         })();
       }} />}
       {role === "superadmin" && focus && (
-        <section className="mt-3 shrink-0 rounded-xl border border-emerald-200 bg-white px-3 py-2.5 shadow-sm">
+        <section className="mt-3 shrink-0 rounded-xl border border-amber-200 bg-white px-3 py-2.5 shadow-sm">
           <div className="flex flex-wrap items-end justify-between gap-3">
-            <label className="min-w-[16rem] text-xs font-semibold text-emerald-950">
+            <label className="min-w-[16rem] text-xs font-semibold text-stone-900">
               Pantau
-              <select value={focusId} onChange={(event) => setFocusId(event.target.value)} className="mt-1 block h-9 w-full rounded-md border border-emerald-200 bg-emerald-50 px-2 text-sm font-semibold text-emerald-950">
+              <select value={focusId} onChange={(event) => setFocusId(event.target.value)} className="mt-1 block h-9 w-full rounded-md border border-amber-300 bg-amber-50 px-2 text-sm font-semibold text-stone-950">
                 <option value="">Ringkasan jaringan</option>
                 {(["mitra", "submitra", "loket"] as const).map((kind) => (
                   <optgroup key={kind} label={kind === "mitra" ? "Mitra" : kind === "submitra" ? "Sub Mitra" : "Loket"}>
@@ -422,8 +422,8 @@ export function OpsDashboardPage() {
               </select>
             </label>
             <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
-              <div><div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">Saldo</div><div className="font-bold tabular-nums text-emerald-950">{focus.saldo == null ? "—" : formatRupiah(focus.saldo)}</div></div>
-              <div><div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">Lembar sukses</div><div className="font-bold tabular-nums text-emerald-950">{focus.lembar == null ? "—" : focus.lembar}</div></div>
+              <div><div className="text-[11px] font-semibold uppercase tracking-wide text-stone-500">Saldo</div><div className="font-bold tabular-nums text-stone-950">{focus.saldo == null ? "—" : formatRupiah(focus.saldo)}</div></div>
+              <div><div className="text-[11px] font-semibold uppercase tracking-wide text-stone-500">Lembar sukses</div><div className="font-bold tabular-nums text-stone-950">{focus.lembar == null ? "—" : focus.lembar}</div></div>
               <div><div className="text-[11px] font-semibold uppercase tracking-wide text-amber-700">Fee sukses</div><div className="font-bold tabular-nums text-amber-800">{focus.fee == null ? "—" : formatRupiah(focus.fee)}</div></div>
             </div>
           </div>
@@ -431,30 +431,32 @@ export function OpsDashboardPage() {
       )}
       {role === "superadmin" ? (
         <div className="mt-3 grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
-          <div className="relative flex min-h-[220px] flex-col">
+          <div className="relative flex min-h-0 flex-col">
             <CapaianChart
               labels={chart.labels}
               series={chart.series}
               emptyText="Kurva menunggu data transaksi."
-              caption="Seluruh transaksi jaringan"
+              caption="Lembar transaksi sukses"
+              yLabel="Jumlah Transaksi (Lembar)"
               fill
-              className="relative z-0 min-h-0 flex-1 overflow-hidden rounded-xl border border-slate-200 bg-white px-3 py-2 text-left shadow-sm"
+              className="relative z-0 min-h-0 flex-1 overflow-hidden rounded-xl border border-amber-200 bg-white px-3 py-2 text-left shadow-sm"
             />
             <WelcomeGreeting className="top-12" />
           </div>
-          <div className="flex min-h-[220px] flex-col">
+          <div className="flex min-h-0 flex-col">
             <CapaianChart
               title="Capaian Fee"
               labels={feeChart.labels}
-              series={feeChart.series}
+              series={feeChart.series.map((item, index) => ({ ...item, color: ["#b45309", "#d97706", "#eab308"][index] || item.color }))}
               emptyText="Kurva fee menunggu transaksi sukses."
-              caption="Fee transaksi sukses, 3 bulan berjalan"
+              caption="Nominal fee sukses, rupiah"
+              yLabel="Fee (Rupiah)"
               formatValue={(value) => formatRupiah(value)}
               axisFormat={(value) => new Intl.NumberFormat("id-ID", { notation: "compact", maximumFractionDigits: 1 }).format(value)}
               integerScale={false}
-              emptyMax={100000}
+              emptyMax={10000}
               fill
-              className="min-h-0 flex-1 overflow-hidden rounded-xl border border-slate-200 bg-white px-3 py-2 text-left shadow-sm"
+              className="min-h-0 flex-1 overflow-hidden rounded-xl border border-amber-200 bg-white px-3 py-2 text-left shadow-sm"
             />
           </div>
         </div>

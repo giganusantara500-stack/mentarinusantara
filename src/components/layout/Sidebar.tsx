@@ -34,12 +34,16 @@ export function Sidebar({ current, onNavigate, onLogout, onSecurity }: Props) {
     if (active) setExpanded((rows) => rows.includes(active.category) ? rows : [...rows, active.category]);
   }, [current, role]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const gold = role === "superadmin";
+  const activeItem = gold ? "bg-amber-400 text-stone-950 shadow-sm" : "bg-gradient-to-r from-purple-600 to-violet-600 text-white shadow-sm";
+  const idleItem = gold ? "text-amber-100 hover:bg-amber-900/50" : "text-purple-100 hover:bg-purple-900/60";
+  const idleLink = gold ? "text-amber-200/90 hover:bg-amber-900/50 hover:text-amber-50" : "text-purple-300 hover:bg-purple-900/60 hover:text-white";
   const content = (
-    <div className="flex flex-col h-full bg-purple-950 text-purple-200">
+    <div className={cn("flex flex-col h-full", gold ? "bg-stone-950 text-amber-100" : "bg-purple-950 text-purple-200")}>
       {/* Logo */}
-      <div className="flex items-center gap-2.5 px-5 py-3.5 border-b border-purple-900/60">
-        <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-purple-400 to-violet-500 flex items-center justify-center shadow-lg shadow-purple-900/40 shrink-0">
-          <Zap size={20} className="text-white" fill="white" />
+      <div className={cn("flex items-center gap-2.5 px-5 py-3.5 border-b", gold ? "border-amber-900/70" : "border-purple-900/60")}>
+        <div className={cn("w-9 h-9 rounded-xl flex items-center justify-center shadow-lg shrink-0", gold ? "bg-amber-400 text-stone-950 shadow-amber-950/40" : "bg-gradient-to-br from-purple-400 to-violet-500 shadow-purple-900/40")}>
+          <Zap size={20} className={gold ? "text-stone-950" : "text-white"} fill="currentColor" />
         </div>
         <div className="leading-tight min-w-0">
           <div className="text-white font-bold text-[11px] leading-snug tracking-tight">{PLATFORM_NAME}</div>
@@ -48,17 +52,17 @@ export function Sidebar({ current, onNavigate, onLogout, onSecurity }: Props) {
       </div>
 
       {/* User card */}
-      <div className="px-4 py-4 border-b border-purple-900/60">
+      <div className={cn("px-4 py-4 border-b", gold ? "border-amber-900/70" : "border-purple-900/60")}>
         <div className="flex items-center gap-3">
           <div
-            className="w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-semibold shrink-0"
-            style={{ backgroundColor: "#6d28d9" }}
+            className={cn("w-10 h-10 rounded-full flex items-center justify-center text-sm font-semibold shrink-0", gold ? "bg-amber-400 text-stone-950" : "text-white")}
+            style={gold ? undefined : { backgroundColor: "#6d28d9" }}
           >
             {initials(displayName)}
           </div>
           <div className="min-w-0">
             <div className="text-sm font-medium text-white truncate">{displayName}</div>
-            <div className="text-xs text-purple-400 truncate">{ROLE_LABELS[role]}</div>
+            <div className={cn("text-xs truncate", gold ? "text-amber-300" : "text-purple-400")}>{ROLE_LABELS[role]}</div>
           </div>
         </div>
       </div>
@@ -83,7 +87,7 @@ export function Sidebar({ current, onNavigate, onLogout, onSecurity }: Props) {
                 }}
                 className={cn(
                   "flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-semibold transition",
-                  sectionActive && direct ? "bg-gradient-to-r from-purple-600 to-violet-600 text-white shadow-sm" : "text-purple-100 hover:bg-purple-900/60"
+                  sectionActive && direct ? activeItem : idleItem
                 )}
               >
                 {SectionIcon && <SectionIcon size={18} />}
@@ -101,7 +105,7 @@ export function Sidebar({ current, onNavigate, onLogout, onSecurity }: Props) {
                         onClick={() => { onNavigate(item.path); setOpen(false); }}
                         className={cn(
                           "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition",
-                          active ? "bg-gradient-to-r from-purple-600 to-violet-600 text-white shadow-sm" : "text-purple-300 hover:bg-purple-900/60 hover:text-white"
+                          active ? activeItem : idleLink
                         )}
                       >
                         <Icon size={16} />
@@ -118,13 +122,13 @@ export function Sidebar({ current, onNavigate, onLogout, onSecurity }: Props) {
       </nav>
 
       {/* Footer */}
-      <div className="px-3 py-3 border-t border-purple-900/60 space-y-0.5">
+      <div className={cn("px-3 py-3 border-t space-y-0.5", gold ? "border-amber-900/70" : "border-purple-900/60")}>
         {(role === "superadmin" || role === "mitra" || role === "submitra" || roleUsesMfa(profile.role)) && (
           <button
             onClick={() => { onSecurity(); setOpen(false); }}
             className={cn(
               "w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition",
-              current === "/keamanan" ? "bg-gradient-to-r from-purple-600 to-violet-600 text-white shadow-sm" : "text-purple-300 hover:bg-purple-900/60 hover:text-white",
+              current === "/keamanan" ? activeItem : idleLink,
             )}
           >
             <ShieldCheck size={18} />
@@ -134,7 +138,7 @@ export function Sidebar({ current, onNavigate, onLogout, onSecurity }: Props) {
         )}
         <button
           onClick={() => { onLogout(); setOpen(false); }}
-          className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-purple-300 hover:bg-rose-600/10 hover:text-rose-400 transition"
+          className={cn("w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition", gold ? "text-amber-200 hover:bg-rose-600/15 hover:text-rose-300" : "text-purple-300 hover:bg-rose-600/10 hover:text-rose-400")}
         >
           <LogOut size={18} />
           <span>Keluar</span>
@@ -162,7 +166,7 @@ export function Sidebar({ current, onNavigate, onLogout, onSecurity }: Props) {
       {/* Mobile drawer */}
       {open && (
         <div className="md:hidden fixed inset-0 z-40">
-          <div className="absolute inset-0 bg-purple-950/70 backdrop-blur-sm" onClick={() => setOpen(false)} />
+          <div className={cn("absolute inset-0 backdrop-blur-sm", gold ? "bg-stone-950/70" : "bg-purple-950/70")} onClick={() => setOpen(false)} />
           <div className="absolute left-0 top-0 bottom-0 w-64 shadow-2xl">
             <button
               onClick={() => setOpen(false)}

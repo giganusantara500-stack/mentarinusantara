@@ -1,4 +1,4 @@
-import { sheetCount } from "../src/lib/billQueue";
+import { saneMentariFee, sheetCount } from "../src/lib/billQueue";
 import type { LedgerEnv } from "./ledger";
 
 interface Caller {
@@ -155,7 +155,8 @@ export function lineFromTransaction(row: Record<string, unknown>, people: Map<st
   const storedFee = num(row.profit) || num(meta.profit);
   const cost = num(row.cost_price) || num(meta.providerCost) || num(meta.costPrice);
   const counted = text(row.status) === "success" && total >= 1000 && text(row.channel) !== "simulation";
-  const fee = counted ? (storedFee > 0 ? storedFee : (cost > 0 && total >= cost ? total - cost : 0)) : 0;
+  const period = text(row.period) || text(meta.period);
+  const fee = counted ? saneMentariFee({ amount: total, profit: storedFee, providerCost: cost, adminFee: admin, sheets: sheetCount(period, total, "success") }) : 0;
   return {
     id: text(row.id),
     at: text(row.created_at),

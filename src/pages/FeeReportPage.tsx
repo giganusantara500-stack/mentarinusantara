@@ -232,8 +232,23 @@ export function FeeReportPage() {
   } catch {
     bounds = { from: "", to: "" };
   }
-  const totals = sumFee(lines);
-  const tree = buildFeeTree(lines);
+  const book = lines.map((line) => (
+    line.sheets > 0 && line.fee / line.sheets > 8000
+      ? { ...line, fee: 0, feeEach: 0, note: line.note || "Fee tersimpan melebihi Rp8.000 per lembar dan tidak dihitung." }
+      : line
+  ));
+  const totals = sumFee(book);
+  const tree = buildFeeTree(book);
+  const origins = tree
+    .flatMap((mitra) => mitra.subs.flatMap((sub) => sub.lokets.map((loket) => ({
+      mitra: mitra.name,
+      sub: sub.name,
+      loket: loket.name,
+      code: loket.code,
+      sheets: loket.sheets,
+      fee: loket.fee,
+    }))))
+    .sort((left, right) => right.fee - left.fee || right.sheets - left.sheets);
   const loketCount = tree.reduce((count, mitra) => count + mitra.subs.reduce((subCount, sub) => subCount + sub.lokets.length, 0), 0);
   const curve = report?.totals ?? { h2h: 0, mentari: 0, total: 0, count: 0 };
   const cards = [
@@ -301,22 +316,56 @@ export function FeeReportPage() {
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {cards.map(([label, value, hint]) => (
-          <Card key={label} className="p-4">
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</div>
-            <div className="mt-1 text-lg font-black text-slate-900">{value}</div>
+          <Card key={label} className={label === "Total Fee" ? "border-amber-300 bg-amber-50 p-4" : "p-4"}>
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-stone-500">{label}</div>
+            <div className="mt-1 text-lg font-black text-stone-950">{value}</div>
             <div className="mt-1 text-xs text-slate-500">{hint}</div>
           </Card>
         ))}
       </div>
 
+      <Card className="mb-4 overflow-hidden">
+        <div className="border-b border-amber-100 bg-amber-50 px-4 py-3">
+          <h2 className="text-sm font-bold text-stone-950">Asal fee {monthLabel(month)}</h2>
+          <p className="text-xs text-stone-600">Total fee masuk {formatRupiah(totals.fee)} dari {totals.sheets} lembar sukses. Tiap baris adalah satu loket beserta mitra dan sub mitranya.</p>
+        </div>
+        <div className="max-h-80 overflow-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="sticky top-0 bg-stone-950 text-[11px] uppercase tracking-wide text-amber-100">
+              <tr>
+                <th className="px-3 py-2 font-semibold">Mitra</th>
+                <th className="px-3 py-2 font-semibold">Sub Mitra</th>
+                <th className="px-3 py-2 font-semibold">Loket</th>
+                <th className="px-3 py-2 text-right font-semibold">Lembar</th>
+                <th className="px-3 py-2 text-right font-semibold">Fee</th>
+              </tr>
+            </thead>
+            <tbody>
+              {origins.length === 0 && (
+                <tr><td colSpan={5} className="px-3 py-6 text-center text-sm text-slate-500">Belum ada fee sukses pada bulan ini.</td></tr>
+              )}
+              {origins.map((row) => (
+                <tr key={`${row.mitra}-${row.sub}-${row.code}-${row.loket}`} className="border-t border-amber-100">
+                  <td className="px-3 py-2 text-stone-800">{row.mitra}</td>
+                  <td className="px-3 py-2 text-stone-700">{row.sub}</td>
+                  <td className="px-3 py-2 font-semibold text-stone-950">{row.code ? `${row.code} · ${row.loket}` : row.loket}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{row.sheets}</td>
+                  <td className="px-3 py-2 text-right font-semibold tabular-nums text-amber-800">{formatRupiah(row.fee)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
       <div className="mb-6">
         <div className="mb-2 flex items-end justify-between gap-3">
           <div>
-            <h2 className="text-sm font-bold text-slate-900">Breakdown {monthLabel(month)}</h2>
-            <p className="text-xs text-slate-500">{loketCount} loket pada periode ini. Buka loket untuk melihat produk.</p>
+            <h2 className="text-sm font-bold text-slate-900">Rincian produk {monthLabel(month)}</h2>
+            <p className="text-xs text-slate-500">{loketCount} loket. Buka loket bila perlu melihat produk.</p>
           </div>
         </div>
-        <Hierarchy tree={tree} openLokets={loketCount <= 24} />
+        <Hierarchy tree={tree} openLokets={false} />
       </div>
 
       <Card className="mb-4 p-4">

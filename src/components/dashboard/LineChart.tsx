@@ -15,6 +15,7 @@ interface Props {
   emptyText?: string;
   emptyMax?: number;
   integerScale?: boolean;
+  yLabel?: string;
 }
 
 function niceMax(peak: number, emptyMax: number) {
@@ -38,7 +39,7 @@ function countMax(peak: number) {
   return step * magnitude;
 }
 
-export function LineChart({ labels, series, formatValue, axisFormat, height = 288, emptyText = "Belum ada data.", emptyMax = 10, integerScale = false }: Props) {
+export function LineChart({ labels, series, formatValue, axisFormat, height = 288, emptyText = "Belum ada data.", emptyMax = 10, integerScale = false, yLabel = "Jumlah Transaksi (Lembar)" }: Props) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const chartHeight = Math.max(140, height);
 
@@ -148,7 +149,7 @@ export function LineChart({ labels, series, formatValue, axisFormat, height = 28
         className="h-full w-full"
         preserveAspectRatio="xMidYMid meet"
         role="img"
-        aria-label="Jumlah Transaksi (Lembar) per Tanggal (Hari ke-)"
+        aria-label={`${yLabel} per Tanggal (Hari ke-)`}
       >
         <defs>
           {points.map((s, i) => (
@@ -233,7 +234,7 @@ export function LineChart({ labels, series, formatValue, axisFormat, height = 28
           className="text-xs font-medium text-slate-700"
           transform={`rotate(-90 18 ${padding.top + plotH / 2})`}
         >
-          Jumlah Transaksi (Lembar)
+          {yLabel}
         </text>
         <text
           x={padding.left + chartW / 2}

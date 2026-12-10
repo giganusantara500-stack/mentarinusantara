@@ -1,4 +1,4 @@
-import { sheetCount } from "../src/lib/billQueue";
+import { saneMentariFee, sheetCount } from "../src/lib/billQueue";
 import { displayToken } from "./digiflazz";
 import { syncOpenNetworkSales } from "./biller";
 import type { LedgerEnv } from "./ledger";
@@ -19,6 +19,7 @@ interface StoredRow {
   cost_price: number;
   sell_price: number;
   profit: number;
+  admin_fee?: number | null;
   status: string;
   created_at: string;
   period?: string | null;
@@ -50,6 +51,7 @@ export function splitFee(input: {
   adminFee?: number;
   profit: number;
   status: string;
+  sheets?: number;
 }): FeeParts {
   const amount = Math.max(0, Math.round(input.amount) || 0);
   const denda = Math.max(0, Math.round(input.denda) || 0);
@@ -64,8 +66,7 @@ export function splitFee(input: {
     ? (cost >= nominal + denda + stated ? stated : Math.min(stated, gap))
     : (bank > 0 && gap > 0 && gap < bank ? gap : (bank > 0 ? 0 : gap));
   const modal = cost > 0 ? Math.max(0, cost - h2hFee) : nominal;
-  const spread = Math.max(Math.round(input.profit) || 0, cost > 0 ? Math.max(0, amount - cost) : Math.max(0, amount - nominal - denda));
-  const mentariFee = spread > 0 ? spread : Math.max(0, bank - h2hFee);
+  const mentariFee = saneMentariFee({ amount, profit: input.profit, providerCost: cost, adminFee: bank, sheets: input.sheets });
   return { nominal, modal, h2hFee, mentariFee, amount };
 }
 
@@ -161,7 +162,7 @@ async function loadSuccessWindow(env: LedgerEnv, start: string, end: string) {
   let capped = false;
   for (let offset = 0; offset < 8000; offset += page) {
     const params = new URLSearchParams();
-    params.set("select", "id,user_id,product_name_snapshot,category_slug_snapshot,customer_number,customer_name,amount,cost_price,sell_price,profit,status,created_at,period,provider_response");
+    params.set("select", "id,user_id,product_name_snapshot,category_slug_snapshot,customer_number,customer_name,amount,cost_price,sell_price,profit,admin_fee,status,created_at,period,provider_response");
     params.set("channel", "eq.production");
     params.set("status", "eq.success");
     params.set("created_at", `gte.${start}`);
@@ -189,17 +190,18 @@ async function feeReport(env: LedgerEnv) {
     const meta = row.provider_response ?? {};
     const amount = Number(row.amount) || 0;
     if (amount < 1000) continue;
+    const sheets = sheetCount(String(row.period || meta.period || ""), amount, row.status);
     const parts = splitFee({
       amount,
       tagihan: Number(meta.tagihan) || 0,
       denda: Number(meta.denda) || 0,
       providerCost: Number(meta.providerCost) || Number(row.cost_price) || 0,
       providerAdmin: Number(meta.providerAdmin) || 0,
-      adminFee: Number(meta.adminFee) || 0,
+      adminFee: Number(meta.adminFee) || Number(row.admin_fee) || 0,
       profit: Number(row.profit) || 0,
       status: row.status,
+      sheets,
     });
-    const sheets = sheetCount(String(row.period || meta.period || ""), amount, row.status);
     const date = jakartaDay(row.created_at);
     const month = date.slice(0, 7);
     const bucket = daily.get(date) ?? { h2h: 0, mentari: 0, count: 0 };
@@ -294,10 +296,17 @@ async function feeSheet(env: LedgerEnv, search: string) {
       break;
     }
   }
+  const safeRows = rows.map((row) => {
+    const sheets = Number(row.sheets) || 0;
+    const fee = Number(row.fee_total) || 0;
+    const each = sheets > 0 ? fee / sheets : fee;
+    if (each <= 8000) return row;
+    return { ...row, fee_total: 0, fee_each: 0 };
+  });
   return {
     status: 200,
     body: {
-      rows,
+      rows: safeRows,
       complete,
       notice: complete ? "" : "Rekap melebihi 20.000 baris. Persempit tanggal atau akun sebelum mengunduh.",
     },
@@ -322,7 +331,7 @@ export async function handleFeeAudit(method: string, pathname: string, search: s
   const product = (query.get("product") || "").trim().slice(0, 80);
   const loketId = (query.get("loket") || "").trim();
   const params = new URLSearchParams();
-  params.set("select", "id,user_id,product_name_snapshot,category_slug_snapshot,customer_number,customer_name,amount,cost_price,sell_price,profit,status,created_at,period,provider_response");
+  params.set("select", "id,user_id,product_name_snapshot,category_slug_snapshot,customer_number,customer_name,amount,cost_price,sell_price,profit,admin_fee,status,created_at,period,provider_response");
   params.set("channel", "eq.production");
   params.set("created_at", `gte.${window.start}`);
   params.append("created_at", `lt.${window.end}`);
@@ -342,9 +351,10 @@ export async function handleFeeAudit(method: string, pathname: string, search: s
       denda: Number(meta.denda) || 0,
       providerCost: Number(meta.providerCost) || Number(row.cost_price) || 0,
       providerAdmin: Number(meta.providerAdmin) || 0,
-      adminFee: Number(meta.adminFee) || 0,
+      adminFee: Number(meta.adminFee) || Number(row.admin_fee) || 0,
       profit: Number(row.profit) || 0,
       status: row.status,
+      sheets: sheetCount(String(row.period || meta.period || ""), Number(row.amount) || 0, row.status),
     });
     const loket = names.get(row.user_id);
     return {

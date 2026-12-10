@@ -19,6 +19,7 @@ export function CapaianChart({
   axisFormat,
   integerScale = true,
   emptyMax = 10,
+  yLabel,
 }: {
   labels: string[];
   series: LineSeries[];
@@ -32,6 +33,7 @@ export function CapaianChart({
   axisFormat?: (value: number) => string;
   integerScale?: boolean;
   emptyMax?: number;
+  yLabel?: string;
 }) {
   const plotRef = useRef<HTMLDivElement>(null);
   const [plotHeight, setPlotHeight] = useState(240);
@@ -81,6 +83,7 @@ export function CapaianChart({
           emptyText={emptyText}
           emptyMax={emptyMax}
           integerScale={integerScale}
+          yLabel={yLabel}
         />
       </div>
     </section>
