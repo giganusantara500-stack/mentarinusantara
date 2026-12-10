@@ -40,6 +40,20 @@ function pageContents() {
   return contentView && !contentView.webContents.isDestroyed() ? contentView.webContents : null;
 }
 
+function fromLoketPage(event) {
+  const page = pageContents();
+  if (!page || !event || !event.sender || event.sender.isDestroyed()) return false;
+  if (event.sender.id === page.id) return true;
+  const host = event.sender.hostWebContents;
+  if (host && !host.isDestroyed() && host.id === page.id) return true;
+  try {
+    const url = event.sender.getURL();
+    return Boolean(url && isAllowedUrl(url) && new URL(url).origin === APP_ORIGIN);
+  } catch {
+    return false;
+  }
+}
+
 function sendMaximized() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const page = pageContents();
@@ -284,9 +298,9 @@ function draftBuffer(text, lineCount, heightMm) {
       used += step;
       const line = asciiLine(rows[row] || "");
       if (line && firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x45]));
-      chunks.push(Buffer.from(`${line}\r`, "ascii"));
+      chunks.push(Buffer.from([0x1b, 0x33, step]));
+      chunks.push(Buffer.from(`${line}\n`, "ascii"));
       if (line && firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x46]));
-      chunks.push(Buffer.from([0x1b, 0x4a, step]));
     }
     cursor = end;
   });
@@ -641,7 +655,7 @@ async function sendDraftJob(page, job) {
 
 async function printSlipJob(event, raw) {
   const page = pageContents();
-  if (!page || !event.sender || event.sender.id !== page.id) return { ok: false, reason: "Klik Tes Print tidak sampai ke aplikasi desktop." };
+  if (!page || !fromLoketPage(event)) return { ok: false, reason: "Klik Tes Print tidak sampai ke aplikasi desktop." };
   const job = readPrintJob(raw);
   if (!job) return { ok: false, reason: "Data struk tidak lengkap, tidak dikirim ke spooler." };
   if (job.silent || (job.text && Math.abs(job.heightMm - 74) < 0.2 && Math.abs(job.widthMm - 210) < 0.2)) {
@@ -653,7 +667,7 @@ async function printSlipJob(event, raw) {
 
 async function printRawJob(event, raw) {
   const page = pageContents();
-  if (!page || !event.sender || event.sender.id !== page.id) return { ok: false, reason: "Klik Tes Print tidak sampai ke pengirim RAW." };
+  if (!page || !fromLoketPage(event)) return { ok: false, reason: "Klik Tes Print tidak sampai ke pengirim RAW." };
   const text = raw && typeof raw.text === "string" ? raw.text : "";
   const widthMm = Number(raw && raw.widthMm);
   const heightMm = Number(raw && raw.heightMm);

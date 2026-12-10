@@ -2488,7 +2488,6 @@ export function LoketStatusPage() {
   const [manualProduct, setManualProduct] = useState("");
   const [manualApplied, setManualApplied] = useState({ id: "", date: "", product: "" });
   const [cleanupNote, setCleanupNote] = useState("");
-  const [printNote, setPrintNote] = useState("");
   const [page, setPage] = useState(1);
   const [picked, setPicked] = useState<string[]>([]);
   const [loadError, setLoadError] = useState("");
@@ -2573,7 +2572,6 @@ export function LoketStatusPage() {
   const selectedTotal = selected.reduce((sum, sale) => sum + Number(sale.amount), 0);
 
   const search = () => {
-    setPrintNote("");
     if (tab === "manual") {
       setManualApplied({ id: manualId.trim(), date: manualDate, product: manualProduct.trim() });
     } else {
@@ -2586,53 +2584,24 @@ export function LoketStatusPage() {
     void load().finally(() => endProcess(gen));
   };
 
-  useEffect(() => {
-    const onPrint = (event: Event) => {
-      const detail = (event as CustomEvent<string | { message?: string; ok?: boolean }>).detail;
-      const message = detail && typeof detail === "object" ? (detail.ok ? "" : detail.message || "Printer tidak menerima struk.") : String(detail || "");
-      if (message) setPrintNote(message);
-    };
-    window.addEventListener("mentari-print-failed", onPrint);
-    return () => window.removeEventListener("mentari-print-failed", onPrint);
-  }, []);
-
   const sendReprint = (ready: Sale[]) => {
-    if (ready.length === 0) {
-      setPrintNote("Struk dicetak setelah transaksi sukses.");
-      return;
-    }
+    if (ready.length === 0) return;
     const settings = loadPrinterSettings(loketCode);
-    if (!settings.printer.trim()) {
-      setPrintNote("Printer belum dipilih. Buka menu Setting, pilih printer, lalu cetak ulang.");
-      return;
-    }
-    setPrintNote("Sedang proses cetak ...");
-    let started = false;
+    if (!settings.printer.trim()) return;
     try {
-      started = printReceipts(settings, ready.map(receiptOf), identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
+      printReceipts(settings, ready.map(receiptOf), identityLine(loketCode, profile?.full_name || profile?.username || "Loket"), { quiet: true });
     } catch {
-      setPrintNote("Struk gagal disiapkan. Coba lagi.");
-      return;
+      /* Gagal menyiapkan struk tidak ditampilkan di layar petugas. */
     }
-    if (started) setPrintNote(`Struk dikirim ke printer ${settings.printer}.`);
-    else setPrintNote((current) => current && current !== "Sedang proses cetak ..." ? current : "Struk belum terkirim. Periksa printer di menu Setting.");
   };
 
   const reprintOne = (sale: Sale) => {
-    if (!canReprint(sale.status)) {
-      setPrintNote("Struk dicetak setelah transaksi sukses.");
-      return;
-    }
+    if (!canReprint(sale.status)) return;
     sendReprint([sale]);
   };
 
   const reprint = () => {
-    const ready = selected.filter((sale) => canReprint(sale.status));
-    if (ready.length === 0) {
-      setPrintNote("Pilih transaksi sukses untuk dicetak.");
-      return;
-    }
-    sendReprint(ready);
+    sendReprint(selected.filter((sale) => canReprint(sale.status)));
   };
 
   return (
@@ -2683,7 +2652,6 @@ export function LoketStatusPage() {
         </div>
       )}
       {cleanupNote && <p className="px-3 text-xs font-semibold text-slate-600">{cleanupNote}</p>}
-      {printNote && <p className={`px-3 py-1.5 text-xs font-bold ${/belum|gagal|tidak|kosong/i.test(printNote) ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-800"}`}>{printNote}</p>}
       <div className="min-h-0 flex-1 overflow-auto">
         <table className="w-full table-fixed text-left text-xs">
           <thead className="sticky top-0 z-10 bg-slate-100 text-slate-500">

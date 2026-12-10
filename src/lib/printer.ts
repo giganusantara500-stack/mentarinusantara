@@ -616,69 +616,76 @@ function reportRawResult(result: { ok?: boolean; reason?: string; printer?: stri
   notifyPrint(explainPrintFailure(result));
 }
 
-function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, silent: boolean, plain = "", lazyMarkup?: () => string) {
+function reportPrintProblem(quiet: boolean, detail: string | { message?: string; ok?: boolean }) {
+  if (quiet) return;
+  notifyPrint(detail);
+}
+
+function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, silent: boolean, plain = "", lazyMarkup?: () => string, quiet = false) {
   const desktop = window.loketDesktop;
   if (!desktop) return false;
   const quarter = spec.paper === "210mm 74mm";
   if (!printerName.trim()) {
-    notifyPrint("Printer belum dipilih. Buka menu Setting, pilih printer, lalu ulangi Cetak Ulang.");
+    reportPrintProblem(quiet, "Printer belum dipilih. Buka menu Setting, pilih printer, lalu ulangi Cetak Ulang.");
     return false;
   }
-  if (silent && quarter && desktop.printRaw) {
-    if (!plain.trim()) {
-      notifyPrint("Data struk kosong, tidak dikirim ke printer.");
-      return false;
-    }
-    void desktop.printRaw({
-      text: plain,
-      lines: spec.lines,
-      deviceName: printerName,
-      widthMm: spec.formW,
-      heightMm: spec.bandMm,
-    }).then((result) => reportRawResult(result)).catch((error: unknown) => {
-      notifyPrint(`Printer tidak menerima struk (${error instanceof Error ? error.message : "gagal kirim"}).`);
-    });
-    return true;
-  }
-  const printSlip = desktop.printSlip;
-  if (!printSlip) {
-    notifyPrint("Aplikasi desktop belum memuat jalur cetak. Pasang ulang aplikasi, lalu buka lagi.");
-    return false;
-  }
-  if (silent) {
-    if (!plain.trim()) {
-      notifyPrint("Data struk kosong, tidak dikirim ke printer.");
-      return false;
-    }
-    void printSlip({
-      html: DRAFT_STUB_HTML,
-      text: plain,
-      lines: spec.lines,
-      deviceName: printerName,
-      widthMm: spec.formW,
-      heightMm: spec.bandMm,
-      silent: true,
-    }).then((result) => reportRawResult(result)).catch((error: unknown) => {
-      notifyPrint(`Printer tidak menerima struk (${error instanceof Error ? error.message : "gagal kirim"}).`);
-    });
-    return true;
-  }
-  const job = {
-    html: receiptDocument(spec, lazyMarkup ? lazyMarkup() : markup),
-    text: "",
+  const payload = {
+    text: plain,
     lines: spec.lines,
     deviceName: printerName,
     widthMm: spec.formW,
     heightMm: spec.bandMm,
-    silent: false,
   };
-  void printSlip(job).then((result) => reportRawResult(result)).catch((error: unknown) => {
-    notifyPrint(`Printer tidak menerima struk (${error instanceof Error ? error.message : "gagal kirim"}).`);
-  });
+  const fail = (result: { ok?: boolean; reason?: string; printer?: string } | void, error?: unknown) => {
+    if (quiet) return;
+    if (error) {
+      notifyPrint(`Printer tidak menerima struk (${error instanceof Error ? error.message : "gagal kirim"}).`);
+      return;
+    }
+    reportRawResult(result);
+  };
+  void (async () => {
+    try {
+      if (silent && quarter && plain.trim() && desktop.printRaw) {
+        try {
+          const raw = await desktop.printRaw(payload);
+          if (raw?.ok) return;
+        } catch {
+          /* Jalur RAW gagal; lanjut ke pengirim struk yang sama. */
+        }
+      }
+      const printSlip = desktop.printSlip;
+      if (!printSlip) {
+        reportPrintProblem(quiet, "Aplikasi desktop belum memuat jalur cetak. Pasang ulang aplikasi, lalu buka lagi.");
+        return;
+      }
+      if (silent) {
+        if (!plain.trim()) {
+          reportPrintProblem(quiet, "Data struk kosong, tidak dikirim ke printer.");
+          return;
+        }
+        const sent = await printSlip({ html: DRAFT_STUB_HTML, ...payload, silent: true });
+        if (!sent?.ok) fail(sent);
+        return;
+      }
+      const sent = await printSlip({
+        html: receiptDocument(spec, lazyMarkup ? lazyMarkup() : markup),
+        text: "",
+        lines: spec.lines,
+        deviceName: printerName,
+        widthMm: spec.formW,
+        heightMm: spec.bandMm,
+        silent: false,
+      });
+      if (!sent?.ok) fail(sent);
+    } catch (error) {
+      fail(undefined, error);
+    }
+  })();
   return true;
 }
 
-export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], loket = "") {
+export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], loket = "", options?: { quiet?: boolean }) {
   const sheets = bills.flatMap((bill) => receiptSheets(bill));
   if (sheets.length === 0) return false;
   const stored = settingsForPrint(settings);
@@ -688,6 +695,6 @@ export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], l
   const silent = printsDirect(stored);
   const plain = silent ? draftText(rendered, spec) : "";
   const markup = silent ? "" : slipMarkup(rendered);
-  if (window.loketDesktop) return printOnDesktop(spec, markup, stored.printer, silent, plain, plain ? () => slipMarkup(rendered) : undefined);
+  if (window.loketDesktop) return printOnDesktop(spec, markup, stored.printer, silent, plain, plain ? () => slipMarkup(rendered) : undefined, options?.quiet === true);
   return printInPage(spec, markup);
 }
