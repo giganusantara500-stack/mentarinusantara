@@ -8,10 +8,11 @@ import { Field, Input, Select } from "@/components/ui/Form";
 import { finiteNumber, formatRupiah, formatWaktu } from "@/lib/format";
 import { ADMIN_BANK_EVENT, ADMIN_FEES, BILLER_ADMIN, loadPlnAdmin, lockedPrepaidAdmin, savePlnAdmin } from "@/lib/adminBank";
 import { BILLER_CATEGORIES, faceValue, findCatalogItem, productsFor } from "@/lib/billerCatalog";
-import { applyGroupAdmin, expandBillRows } from "@/lib/billQueue";
+import { applyGroupAdmin, expandBillRows, payGroups } from "@/lib/billQueue";
 import { keepMeter, meterReading } from "@/lib/meterReading";
 import { loadPrinterSettings, printReceipts, printsDirect, type ReceiptBill } from "@/lib/printer";
 import { apiUrl } from "@/lib/apiBase";
+import { peekLoketSales, rememberLoketSales } from "@/lib/loketSalesCache";
 import { PENDING_HOLD_MS } from "@/lib/pendingWindow";
 
 const CATEGORIES = BILLER_CATEGORIES;
@@ -414,7 +415,7 @@ function AreaPicker({ value, options, onChange }: { value: string; options: stri
 
 export function LoketTransaksiPage() {
   const { profile } = useAuth();
-  const { tick, requestRefresh, loketCode } = useLoketRefresh();
+  const { tick, requestRefresh, loketCode, beginProcess, endProcess } = useLoketRefresh();
   const [category, setCategory] = useState(CATEGORIES[0]);
   const [mode, setMode] = useState<"bayar" | "cetak">("bayar");
   const [product, setProduct] = useState(productsFor(CATEGORIES[0])[0]);
@@ -501,6 +502,12 @@ export function LoketTransaksiPage() {
 
   useEffect(() => {
     let active = true;
+    const cached = peekLoketSales<Sale>();
+    if (cached?.length && salesRef.current.length === 0) {
+      setSales(cached);
+      salesRef.current = cached;
+    }
+    const gen = beginProcess();
     (async () => {
       try {
         const response = await fetch(apiUrl("/api/loket-sales"), { headers: await authHeader() });
@@ -514,6 +521,7 @@ export function LoketTransaksiPage() {
         });
         setSales(merged);
         salesRef.current = merged;
+        rememberLoketSales(merged);
         setLoadError("");
         if (loaded.some((sale) => sale.status === "pending" || sale.status === "failed")) void syncStatus(false);
         setPendingRef((current) => {
@@ -524,9 +532,11 @@ export function LoketTransaksiPage() {
         });
       } catch {
         if (active) setLoadError("Server transaksi tidak dapat dihubungi. Periksa koneksi, lalu coba lagi.");
+      } finally {
+        if (active) endProcess(gen);
       }
     })();
-    return () => { active = false; };
+    return () => { active = false; endProcess(gen); };
   }, [tick, salesAttempt]);
 
   useEffect(() => {
@@ -704,19 +714,21 @@ export function LoketTransaksiPage() {
   };
 
   const syncStatus = async (announce: boolean) => {
-    if (syncing.current) return;
+    if (syncing.current || paying.current) return;
     syncing.current = true;
     if (announce) {
       setSyncingUi(true);
       setError("");
     }
     try {
+      const openSale = salesRef.current.find((sale) => (sale.status === "pending" || sale.status === "failed") && sale.clientRef && (!pendingRef || sale.clientRef === pendingRef));
       const response = await postJson("/api/biller/sync", {
-        clientRef: pendingRef,
-        customerNumber: salesRef.current.find((sale) => (sale.status === "pending" || sale.status === "failed") && (sale.clientRef === pendingRef || !pendingRef))?.customerNumber || "",
+        clientRef: openSale?.clientRef || "",
+        customerNumber: openSale?.customerNumber || "",
       }, 70_000);
       const body = await response.json().catch(() => ({})) as { error?: string; sales?: Sale[] };
       const incoming = Array.isArray(body.sales) ? body.sales : [];
+      const queueMiss = /antrean sinkron/i.test(String(body.error || ""));
       if (incoming.length > 0) {
         const before = new Map(salesRef.current.map((sale) => [sale.id, sale.status]));
         const next = [
@@ -731,21 +743,33 @@ export function LoketTransaksiPage() {
           return previous && previous !== sale.status && (sale.status === "success" || sale.status === "failed" || sale.status === "refunded");
         });
         if (fresh.length > 0) printPaid(fresh);
-        else if (!response.ok) setError(body.error || "Sinkron gagal. Saldo loket tidak berubah.");
-        else if (announce && !settledNow) setError("Tidak ada status yang berubah. Saldo loket tidak dipotong.");
-        else if (announce) setError("");
-        setPendingRef(next.find((sale) => sale.status === "pending" && sale.clientRef)?.clientRef || "");
+        else if (paying.current || queueMiss || !announce) {
+          /* sinkron latar belakang tidak menghentikan pembayaran di antrean */
+        } else if (!response.ok) setError(body.error || "Sinkron gagal. Saldo loket tidak berubah.");
+        else if (!settledNow) setError("Tidak ada status yang berubah. Saldo loket tidak dipotong.");
+        else setError("");
+        if (!paying.current) setPendingRef(next.find((sale) => sale.status === "pending" && sale.clientRef)?.clientRef || "");
         if (announce || fresh.length > 0 || settledNow) requestRefresh();
         return;
       }
-      if (!response.ok || announce) setError(body.error || "Status belum tersinkron. Saldo loket tidak berubah.");
+      if (announce && !paying.current && !queueMiss && !response.ok) setError(body.error || "Status belum tersinkron. Saldo loket tidak berubah.");
     } catch {
-      if (announce) setError("Sinkronisasi status belum mendapat jawaban. Coba lagi.");
+      if (announce && !paying.current) setError("Sinkronisasi status belum mendapat jawaban. Coba lagi.");
     } finally {
       syncing.current = false;
       if (announce) setSyncingUi(false);
     }
   };
+
+  const syncStatusRef = useRef(syncStatus);
+  syncStatusRef.current = syncStatus;
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (paying.current || inquiring.current) return;
+      void syncStatusRef.current(false);
+    }, 25_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const readStatus = async (clientRef: string) => {
     const response = await postJson("/api/biller/status", { clientRef }, 55_000);
@@ -759,11 +783,7 @@ export function LoketTransaksiPage() {
     paying.current = true;
     setBusy(true);
     setError("");
-    const groups = new Map<string, typeof rows>();
-    for (const row of rows) {
-      const key = row.payKey || row.providerRef || row.key;
-      groups.set(key, [...(groups.get(key) ?? []), row]);
-    }
+    const groups = payGroups(rows);
     const paid: Sale[] = [];
     const doneKeys = new Set<string>();
     let pendingKey = "";

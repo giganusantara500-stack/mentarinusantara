@@ -13,6 +13,7 @@ import { depositRequest } from "@/lib/depositApi";
 import { apiUrl, readApiJson } from "@/lib/apiBase";
 import { PENDING_HOLD_MS } from "@/lib/pendingWindow";
 import { isProductionSuccess } from "@/lib/saleWindow";
+import { loketSalesFresh, peekLoketSales, rememberLoketSales } from "@/lib/loketSalesCache";
 import { compactMonths } from "@/lib/billQueue";
 import { moneyParts } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
@@ -978,7 +979,7 @@ function sheetRows(book: XLSX.WorkBook) {
 
 export function LoketKolektifPage() {
   const { profile } = useAuth();
-  const { tick, requestRefresh, loketCode } = useLoketRefresh();
+  const { tick, requestRefresh, loketCode, beginProcess, endProcess } = useLoketRefresh();
   const [groups, setGroups] = useState<Group[]>([]);
   const [activeId, setActiveId] = useState("");
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -1112,7 +1113,10 @@ export function LoketKolektifPage() {
     }
     tell(parsed.body.error || "Daftar kolektif gagal dimuat.");
   };
-  useEffect(() => { void load(); }, [tick, userId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const gen = beginProcess();
+    void load().finally(() => endProcess(gen));
+  }, [tick, userId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const sync = () => setPlnAdmin(loadPlnAdmin());
     window.addEventListener(ADMIN_BANK_EVENT, sync);
@@ -2462,11 +2466,17 @@ function receiptOf(sale: Sale) {
   };
 }
 
+const STATUS_PAGE_SIZE = 20;
+
+function canReprint(status?: string | null) {
+  return isProductionSuccess(status) || /^sukses$/i.test(String(status || ""));
+}
+
 export function LoketStatusPage() {
   const { profile } = useAuth();
-  const { tick, loketCode, requestRefresh } = useLoketRefresh();
+  const { tick, loketCode, beginProcess, endProcess } = useLoketRefresh();
   const [tab, setTab] = useState<"list" | "manual">("list");
-  const [sales, setSales] = useState<Sale[]>([]);
+  const [sales, setSales] = useState<Sale[]>(() => peekLoketSales<Sale>() ?? []);
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
   const [status, setStatus] = useState("success");
@@ -2487,14 +2497,11 @@ export function LoketStatusPage() {
 
   const load = async () => {
     try {
-      if (!reconciled.current) {
-        reconciled.current = true;
-        await fetch(apiUrl("/api/biller/sync"), { method: "POST", headers: await authHeader(), body: "{}" }).catch(() => undefined);
-        requestRefresh();
-      }
       const response = await fetch(apiUrl("/api/loket-sales"), { headers: await authHeader() });
       const body = response.ok ? await response.json() : { sales: [] };
-      setSales((body.sales ?? []) as Sale[]);
+      const rows = (body.sales ?? []) as Sale[];
+      setSales(rows);
+      rememberLoketSales(rows);
       if (!errorMuted.current) setLoadError("");
     } catch {
       if (!errorMuted.current) setLoadError("Server transaksi tidak dapat dihubungi. Periksa koneksi, lalu coba lagi.");
@@ -2506,14 +2513,35 @@ export function LoketStatusPage() {
     const response = await fetch(apiUrl("/api/loket-sales/cleanup"), { method: "POST", headers: await authHeader(), body: "{}" });
     const body = await response.json().catch(() => ({})) as { error?: string; message?: string };
     setCleanupNote(response.ok ? (body.message || "Percobaan lama dibersihkan.") : (body.error || "Pembersihan belum selesai."));
-    await load();
-    requestRefresh();
+    const gen = beginProcess();
+    try {
+      await load();
+    } finally {
+      endProcess(gen);
+    }
   };
 
   useEffect(() => {
-    load();
-    const timer = window.setInterval(load, 5000);
-    return () => window.clearInterval(timer);
+    let stop = false;
+    const cached = peekLoketSales<Sale>();
+    if (cached) setSales(cached);
+    const gen = cached && loketSalesFresh() ? 0 : beginProcess();
+    const refresh = async () => {
+      await load();
+      if (!stop && gen) endProcess(gen);
+      if (stop || reconciled.current) return;
+      reconciled.current = true;
+      void fetch(apiUrl("/api/biller/sync"), { method: "POST", headers: await authHeader(), body: "{}" })
+        .catch(() => undefined)
+        .then(() => { if (!stop) return load(); });
+    };
+    void refresh();
+    const timer = window.setInterval(() => { if (!stop) void load(); }, 20_000);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+      if (gen) endProcess(gen);
+    };
   }, [tick]);
 
   const rows = useMemo(() => sales.filter((sale) => {
@@ -2538,9 +2566,9 @@ export function LoketStatusPage() {
     if (needle && !`${sale.customerNumber} ${sale.customerName}`.toLowerCase().includes(needle)) return false;
     return true;
   }), [sales, appliedQuery, appliedStatus, appliedKind, tab, manualApplied]);
-  const pageCount = Math.max(1, Math.ceil(rows.length / 8));
+  const pageCount = Math.max(1, Math.ceil(rows.length / STATUS_PAGE_SIZE));
   const safePage = Math.min(page, pageCount);
-  const slice = rows.slice((safePage - 1) * 8, safePage * 8);
+  const slice = rows.slice((safePage - 1) * STATUS_PAGE_SIZE, safePage * STATUS_PAGE_SIZE);
   const selected = rows.filter((sale) => picked.includes(sale.id));
   const selectedTotal = selected.reduce((sum, sale) => sum + Number(sale.amount), 0);
 
@@ -2554,26 +2582,57 @@ export function LoketStatusPage() {
       setAppliedKind(kind);
     }
     setPage(1);
-    load();
+    const gen = beginProcess();
+    void load().finally(() => endProcess(gen));
   };
 
-  const reprintOne = (sale: Sale) => {
-    if (!isProductionSuccess(sale.status)) {
+  useEffect(() => {
+    const onPrint = (event: Event) => {
+      const detail = (event as CustomEvent<string | { message?: string; ok?: boolean }>).detail;
+      const message = detail && typeof detail === "object" ? (detail.ok ? "" : detail.message || "Printer tidak menerima struk.") : String(detail || "");
+      if (message) setPrintNote(message);
+    };
+    window.addEventListener("mentari-print-failed", onPrint);
+    return () => window.removeEventListener("mentari-print-failed", onPrint);
+  }, []);
+
+  const sendReprint = (ready: Sale[]) => {
+    if (ready.length === 0) {
       setPrintNote("Struk dicetak setelah transaksi sukses.");
       return;
     }
-    printReceipts(loadPrinterSettings(loketCode), [receiptOf(sale)], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
-    setPrintNote("");
+    const settings = loadPrinterSettings(loketCode);
+    if (!settings.printer.trim()) {
+      setPrintNote("Printer belum dipilih. Buka menu Setting, pilih printer, lalu cetak ulang.");
+      return;
+    }
+    setPrintNote("Sedang proses cetak ...");
+    let started = false;
+    try {
+      started = printReceipts(settings, ready.map(receiptOf), identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
+    } catch {
+      setPrintNote("Struk gagal disiapkan. Coba lagi.");
+      return;
+    }
+    if (started) setPrintNote(`Struk dikirim ke printer ${settings.printer}.`);
+    else setPrintNote((current) => current && current !== "Sedang proses cetak ..." ? current : "Struk belum terkirim. Periksa printer di menu Setting.");
+  };
+
+  const reprintOne = (sale: Sale) => {
+    if (!canReprint(sale.status)) {
+      setPrintNote("Struk dicetak setelah transaksi sukses.");
+      return;
+    }
+    sendReprint([sale]);
   };
 
   const reprint = () => {
-    const ready = selected.filter((sale) => isProductionSuccess(sale.status));
+    const ready = selected.filter((sale) => canReprint(sale.status));
     if (ready.length === 0) {
       setPrintNote("Pilih transaksi sukses untuk dicetak.");
       return;
     }
-    printReceipts(loadPrinterSettings(loketCode), ready.map(receiptOf), identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
-    setPrintNote("");
+    sendReprint(ready);
   };
 
   return (
@@ -2624,7 +2683,7 @@ export function LoketStatusPage() {
         </div>
       )}
       {cleanupNote && <p className="px-3 text-xs font-semibold text-slate-600">{cleanupNote}</p>}
-      {printNote && <p className="px-3 text-xs font-semibold text-slate-700">{printNote}</p>}
+      {printNote && <p className={`px-3 py-1.5 text-xs font-bold ${/belum|gagal|tidak|kosong/i.test(printNote) ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-800"}`}>{printNote}</p>}
       <div className="min-h-0 flex-1 overflow-auto">
         <table className="w-full table-fixed text-left text-xs">
           <thead className="sticky top-0 z-10 bg-slate-100 text-slate-500">
@@ -2640,7 +2699,7 @@ export function LoketStatusPage() {
                   <td className="px-3 py-2">
                     <div className="flex flex-wrap gap-1">
                       {tab === "manual" && <button type="button" onClick={() => setPicked((rows) => rows.includes(sale.id) ? rows.filter((id) => id !== sale.id) : [...rows, sale.id])} className={`rounded-md px-2 py-1 text-[11px] font-bold ${on ? "bg-amber-500 text-white" : "bg-slate-800 text-white"}`}>{on ? "DIPILIH" : "PILIH"}</button>}
-                      <button type="button" onClick={() => reprintOne(sale)} disabled={!isProductionSuccess(sale.status)} className="rounded-md bg-sky-700 px-2 py-1 text-[11px] font-bold text-white disabled:opacity-40">Cetak Ulang</button>
+                      <button type="button" onClick={() => reprintOne(sale)} disabled={!canReprint(sale.status)} className="rounded-md bg-sky-700 px-2 py-1 text-[11px] font-bold text-white disabled:opacity-40">Cetak Ulang</button>
                     </div>
                   </td>
                   <td className="px-3 py-2">{slip.product}</td>
@@ -2668,9 +2727,8 @@ export function LoketStatusPage() {
       <div className="flex shrink-0 items-center justify-between border-t border-slate-100 px-4 py-2 text-xs text-slate-500">
         <span>Halaman {safePage} dari {pageCount}</span>
         <div className="flex gap-1">
-          {Array.from({ length: pageCount }, (_, index) => (
-            <button key={index + 1} onClick={() => setPage(index + 1)} className={`h-7 min-w-7 rounded-md px-2 font-semibold ${safePage === index + 1 ? "bg-amber-500 text-white" : "bg-slate-100 text-slate-600"}`}>{index + 1}</button>
-          ))}
+          <button type="button" onClick={() => setPage(Math.max(1, safePage - 1))} disabled={safePage <= 1} className="h-7 rounded-md bg-slate-100 px-2 font-semibold text-slate-600 disabled:opacity-40">Sebelumnya</button>
+          <button type="button" onClick={() => setPage(Math.min(pageCount, safePage + 1))} disabled={safePage >= pageCount} className="h-7 rounded-md bg-slate-100 px-2 font-semibold text-slate-600 disabled:opacity-40">Berikutnya</button>
         </div>
       </div>
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 bg-slate-800 px-3 text-white">
@@ -2685,9 +2743,9 @@ export function LoketStatusPage() {
 
 export function LoketReportPage() {
   const { profile } = useAuth();
-  const { tick, loketCode } = useLoketRefresh();
+  const { tick, loketCode, beginProcess, endProcess } = useLoketRefresh();
   const [menu, setMenu] = useState<"rekap" | "setoran">("rekap");
-  const [sales, setSales] = useState<Sale[]>([]);
+  const [sales, setSales] = useState<Sale[]>(() => (peekLoketSales<Sale>() ?? []).filter((sale) => isProductionSuccess(sale.status)));
   const [tickets, setTickets] = useState<{ id: string; amount: number; bank: string; status: string; transferAt: string; uniqueCode?: string; transferAmount?: number }[]>([]);
   const [biller, setBiller] = useState("semua");
   const [product, setProduct] = useState("semua");
@@ -2705,6 +2763,7 @@ export function LoketReportPage() {
 
   useEffect(() => {
     let active = true;
+    const gen = beginProcess();
     (async () => {
       try {
         const session = await supabase.auth.getSession();
@@ -2717,6 +2776,7 @@ export function LoketReportPage() {
         const salesParsed = await readApiJson<{ sales?: Sale[]; salesUnavailable?: boolean; error?: string }>(salesRes);
         if (salesParsed.ok && salesParsed.body && salesParsed.body.salesUnavailable !== true && Array.isArray(salesParsed.body.sales)) {
           setSales(salesParsed.body.sales.filter((sale) => isProductionSuccess(sale.status)));
+          rememberLoketSales(salesParsed.body.sales);
         }
         if (depositRes.ok && Array.isArray(depositRes.body.tickets)) setTickets(depositRes.body.tickets as typeof tickets);
         if (!salesParsed.ok || !salesParsed.body) {
@@ -2731,9 +2791,11 @@ export function LoketReportPage() {
         setHideLoadError(false);
       } catch {
         if (active) setLoadError("Laporan belum terbaca dari server. Periksa koneksi, lalu coba lagi.");
+      } finally {
+        if (active) endProcess(gen);
       }
     })();
-    return () => { active = false; };
+    return () => { active = false; endProcess(gen); };
   }, [tick, reportAttempt]);
 
   const reportCategories = [...new Set([...CATEGORIES, ...BILLER_CATEGORIES])];

@@ -2018,8 +2018,12 @@ async function runSync(env: LedgerEnv, actorId: string, limit: number, focus = "
     const matched = rows.filter((row) => saleRef(row) === needle || row.id === needle || (customer.length >= 5 && row.customer_number === customer));
     const focused = matched.find((row) => row.status === "pending" || row.status === "failed") || matched[0] || await findOpenByFocus(env, actorId, needle);
     const closed = focused?.status === "success" || focused?.status === "refunded" || focused?.status === "simulated";
-    rows = focused && !closed ? [focused] : [];
-    if (!focused) error = "Transaksi yang dipilih tidak ditemukan di antrean sinkron.";
+    if (focused && !closed) {
+      rows = [focused];
+    } else {
+      rows.sort((left, right) => (archivedPlnRow(left) ? 0 : 1) - (archivedPlnRow(right) ? 0 : 1));
+      rows = rows.slice(0, limit);
+    }
   } else {
     rows.sort((left, right) => (archivedPlnRow(left) ? 0 : 1) - (archivedPlnRow(right) ? 0 : 1));
     rows = rows.slice(0, limit);

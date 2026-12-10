@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useAuth, dbRoleToAppRole } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import { LOKET_VERSION_LABEL } from "@/lib/brand";
@@ -13,9 +13,18 @@ interface RefreshValue {
   requestRefresh: () => void;
   loketCode: string;
   openDeposit: () => void;
+  beginProcess: (label?: string) => number;
+  endProcess: (gen?: number) => void;
 }
 
-const LoketRefreshContext = createContext<RefreshValue>({ tick: 0, requestRefresh: () => {}, loketCode: "", openDeposit: () => {} });
+const LoketRefreshContext = createContext<RefreshValue>({
+  tick: 0,
+  requestRefresh: () => {},
+  loketCode: "",
+  openDeposit: () => {},
+  beginProcess: () => 0,
+  endProcess: () => {},
+});
 
 export function useLoketRefresh() {
   return useContext(LoketRefreshContext);
@@ -45,11 +54,23 @@ export function LoketShell({ current, onNavigate, onLogout, children }: Props) {
   const [tick, setTick] = useState(0);
   const [depositOpen, setDepositOpen] = useState(false);
   const [printNote, setPrintNote] = useState({ text: "", ok: false });
+  const [processLabel, setProcessLabel] = useState("");
+  const processGen = useRef(0);
   const stats = useDeskStats(tick);
   const loketCode = stats.loketCode;
 
   const requestRefresh = () => {
     setTick((value) => value + 1);
+  };
+  const beginProcess = (label = "Sedang proses ...") => {
+    const gen = processGen.current + 1;
+    processGen.current = gen;
+    setProcessLabel(label);
+    return gen;
+  };
+  const endProcess = (gen?: number) => {
+    if (gen != null && gen !== processGen.current) return;
+    setProcessLabel("");
   };
 
   useEffect(() => {
@@ -79,10 +100,16 @@ export function LoketShell({ current, onNavigate, onLogout, children }: Props) {
   const role = dbRoleToAppRole(profile.role);
   if (role !== "loket") return null;
   return (
-    <LoketRefreshContext.Provider value={{ tick, requestRefresh, loketCode, openDeposit: () => setDepositOpen(true) }}>
+    <LoketRefreshContext.Provider value={{ tick, requestRefresh, loketCode, openDeposit: () => setDepositOpen(true), beginProcess, endProcess }}>
       <div className="flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-white">
         <DeskHeader brand={LOKET_BRAND} version={LOKET_VERSION_LABEL} stats={stats} onDeposit={() => setDepositOpen(true)} onRefresh={requestRefresh} onLogout={onLogout} />
-        {printNote.text && <p className="shrink-0 truncate px-3 py-1 text-xs text-rose-700">{printNote.text}</p>}
+        {processLabel && (
+          <div className="flex h-9 shrink-0 items-center gap-2 bg-neutral-950 px-3 text-sm font-bold text-amber-300" role="status">
+            <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-amber-300 border-t-transparent" />
+            {processLabel}
+          </div>
+        )}
+        {printNote.text && <p className="shrink-0 truncate bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700">{printNote.text}</p>}
         <main className="loket-desk flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden px-3 pt-0">
           <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
           <div className="h-[calc(4rem+env(safe-area-inset-bottom))] shrink-0" />
@@ -96,7 +123,13 @@ export function LoketShell({ current, onNavigate, onLogout, children }: Props) {
               return (
                 <button
                   key={item.path}
-                  onClick={() => onNavigate(item.path)}
+                  onClick={() => {
+                    if (current !== item.path) {
+                      const gen = beginProcess();
+                      window.setTimeout(() => endProcess(gen), 800);
+                    }
+                    onNavigate(item.path);
+                  }}
                   className={cn(
                     "relative flex w-16 shrink-0 flex-col items-center gap-0.5 px-0.5 pb-1 pt-1 text-xs font-black leading-none sm:w-[4.5rem]",
                     active ? "text-slate-950" : "text-slate-700",

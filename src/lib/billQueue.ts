@@ -202,6 +202,17 @@ export function expandBillRows(input: { period: string; lines: QueueLine[]; amou
   }));
 }
 
+export function payGroups<T extends { key: string; payKey?: string; providerRef?: string }>(rows: T[]) {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const key = row.payKey || row.providerRef || row.key;
+    const bucket = groups.get(key) ?? [];
+    bucket.push(row);
+    groups.set(key, bucket);
+  }
+  return groups;
+}
+
 export function applyGroupAdmin<T extends { key: string; payKey?: string; providerRef?: string; amount: number; denda: number }>(rows: T[], admin: number) {
   const groups = new Map<string, T[]>();
   for (const row of rows) {

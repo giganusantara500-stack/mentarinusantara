@@ -10,13 +10,14 @@ import { buildThreeMonthSheets, buildThreeMonthSums, isCountedSale } from "@/lib
 interface SalePoint { loketId?: string; createdAt: string; status?: string }
 
 export function LoketHomePage() {
-  const { tick } = useLoketRefresh();
+  const { tick, beginProcess, endProcess } = useLoketRefresh();
   const { profile } = useAuth();
   const [sales, setSales] = useState<SalePoint[]>([]);
   const [rolled, setRolled] = useState<{ day: string; count: number }[] | null>(null);
 
   useEffect(() => {
     let stop = false;
+    const gen = beginProcess();
     const load = async () => {
       const session = await supabase.auth.getSession();
       const headers = { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` };
@@ -32,9 +33,9 @@ export function LoketHomePage() {
       if (stop || body?.salesUnavailable || !Array.isArray(body?.sales)) return;
       setSales(body.sales);
     };
-    load();
+    void load().finally(() => { if (!stop) endProcess(gen); });
     const timer = window.setInterval(load, 20_000);
-    return () => { stop = true; window.clearInterval(timer); };
+    return () => { stop = true; window.clearInterval(timer); endProcess(gen); };
   }, [tick]);
 
   const curve = useMemo(

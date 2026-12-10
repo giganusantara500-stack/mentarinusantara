@@ -618,22 +618,18 @@ function reportRawResult(result: { ok?: boolean; reason?: string; printer?: stri
 
 function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, silent: boolean, plain = "", lazyMarkup?: () => string) {
   const desktop = window.loketDesktop;
-  if (!desktop) {
-    notifyPrint("Tes Print hanya jalan di aplikasi desktop Mentari Nusantara.");
+  if (!desktop) return false;
+  const quarter = spec.paper === "210mm 74mm";
+  if (!printerName.trim()) {
+    notifyPrint("Printer belum dipilih. Buka menu Setting, pilih printer, lalu ulangi Cetak Ulang.");
     return false;
   }
-  const quarter = spec.paper === "210mm 74mm";
-  if (silent && quarter) {
-    const printRaw = desktop.printRaw;
-    if (!printRaw) {
-      notifyPrint("Pengirim RAW belum dimuat. Tutup aplikasi, pasang installer terbaru, lalu buka lagi. Tes Print tidak memanggil window.print.");
-      return true;
-    }
+  if (silent && quarter && desktop.printRaw) {
     if (!plain.trim()) {
       notifyPrint("Data struk kosong, tidak dikirim ke printer.");
-      return true;
+      return false;
     }
-    void printRaw({
+    void desktop.printRaw({
       text: plain,
       lines: spec.lines,
       deviceName: printerName,
@@ -647,12 +643,12 @@ function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, si
   const printSlip = desktop.printSlip;
   if (!printSlip) {
     notifyPrint("Aplikasi desktop belum memuat jalur cetak. Pasang ulang aplikasi, lalu buka lagi.");
-    return true;
+    return false;
   }
   if (silent) {
     if (!plain.trim()) {
       notifyPrint("Data struk kosong, tidak dikirim ke printer.");
-      return true;
+      return false;
     }
     void printSlip({
       html: DRAFT_STUB_HTML,
@@ -692,7 +688,6 @@ export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], l
   const silent = printsDirect(stored);
   const plain = silent ? draftText(rendered, spec) : "";
   const markup = silent ? "" : slipMarkup(rendered);
-  if (printOnDesktop(spec, markup, stored.printer, silent, plain, plain ? () => slipMarkup(rendered) : undefined)) return true;
-  if (window.loketDesktop) return true;
+  if (window.loketDesktop) return printOnDesktop(spec, markup, stored.printer, silent, plain, plain ? () => slipMarkup(rendered) : undefined);
   return printInPage(spec, markup);
 }
