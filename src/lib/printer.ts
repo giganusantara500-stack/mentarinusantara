@@ -195,8 +195,13 @@ function squeeze(lines: string[], count: number, width: number) {
 type SlipKind = "pln-post" | "pln-token" | "pln-nontaglis" | "pdam" | "prepaid" | "bill";
 
 function tokenDigits(sn: string) {
-  const digits = plain(sn).replace(/\D/g, "");
-  return digits.length >= 16 && digits.length <= 24 ? digits : "";
+  const text = plain(sn);
+  const exact = text.match(/(?<!\d)\d{20}(?!\d)/);
+  if (exact) return exact[0];
+  const grouped = text.match(/(?<!\d)(?:\d{4}[\s-]?){4}\d{4}(?!\d)/);
+  if (grouped) return grouped[0].replace(/\D/g, "");
+  const block = text.match(/(?<!\d)\d{16,24}(?!\d)/);
+  return block ? block[0] : "";
 }
 
 function slipKind(product: string, sn = ""): SlipKind {
@@ -233,18 +238,16 @@ function enrichReceipt(bill: ReceiptBill): ReceiptBill {
   let meter = digitId(bill.meter || "") || labeledMeter;
   const stand = digitId(bill.stand || "");
   const typed = digitId(bill.id || "");
-  if (!idpel && typed.length >= 12) idpel = typed;
-  if (!meter && stand && stand !== idpel) meter = stand;
-  if (!meter && typed.length > 0 && typed.length <= 11 && typed !== idpel) meter = typed;
-  if (meter && idpel && meter === idpel) {
-    if (meter.length <= 11) idpel = labeledId && labeledId !== meter ? labeledId : "";
-    else meter = labeledMeter && labeledMeter !== idpel ? labeledMeter : "";
-  }
-  const kwh = plain(bill.kwh || "").replace(/kwh/i, "").trim() || labeledKwh;
+  if (!meter && stand) meter = stand;
+  if (!idpel && typed) idpel = typed;
+  if (!meter && typed) meter = typed;
+  if (!idpel && meter) idpel = meter;
+  if (!meter && idpel) meter = idpel;
+  const kwh = plain(bill.kwh || "").replace(/kwh/i, "").trim() || labeledKwh || kwhFromText(text, bill.sn || "");
   const power = labeledPower ? formatTariff(labeledPower, "") : "";
   return {
     ...bill,
-    id: idpel || (typed && typed !== meter ? typed : "") || (meter ? "" : bill.id),
+    id: idpel || typed || bill.id,
     idpel: idpel || undefined,
     meter: meter || undefined,
     kwh: kwh || undefined,
@@ -386,27 +389,38 @@ function sideBySide(left: string, right: string, start: number, width: number) {
   return `${shown.padEnd(start).slice(0, start)}${clip(right, Math.max(1, width - start))}`.padEnd(width).slice(0, width);
 }
 
+function kwhFromText(text: string, sn = "") {
+  const blob = `${text}\n${sn}`;
+  const labeled = /(?:JML\.?\s*|JUMLAH\s+|TOTAL\s+)?KWH\s*[:：.]?\s*([0-9]+(?:[.,][0-9]+)?)/i.exec(blob);
+  if (labeled) return labeled[1];
+  const trail = /\b([0-9]+(?:[.,][0-9]+)?)\s*KWH\b/i.exec(blob);
+  if (trail) return trail[1];
+  const slash = /\d{16,24}\s*\/\s*([0-9]+(?:[.,][0-9]{1,2})?)\b/.exec(blob);
+  if (!slash) return "";
+  const amount = Number(slash[1].replace(",", "."));
+  return amount > 0 && amount < 100000 ? slash[1] : "";
+}
+
 function prepaidMeter(bill: ReceiptBill) {
-  const idpel = digitId(bill.idpel || bill.id || "");
   const explicit = plain(bill.meter || "").replace(/\s+/g, "");
-  if (/^\d{6,16}$/.test(explicit) && explicit !== idpel) return explicit;
+  if (/^\d{6,16}$/.test(explicit)) return explicit;
   const stand = plain(bill.stand || "").replace(/\s+/g, "");
-  if (/^\d{6,16}$/.test(stand) && stand !== idpel) return stand;
-  return "-";
+  if (/^\d{6,16}$/.test(stand)) return stand;
+  const idpel = digitId(bill.idpel || bill.id || "");
+  return idpel || "-";
 }
 
 function prepaidKwh(bill: ReceiptBill) {
   const direct = plain(bill.kwh || "").replace(/kwh/i, "").trim();
-  if (direct) return direct.toUpperCase();
-  const found = `${bill.period || ""} ${bill.product || ""}`.match(/(\d+(?:[.,]\d+)?)\s*kwh/i);
-  return found ? found[1] : "-";
+  if (direct) return direct;
+  return kwhFromText(`${bill.detail || ""}\n${bill.period || ""}\n${bill.product || ""}`, bill.sn || "") || "-";
 }
 
-function stromLine(sn: string, width: number) {
-  const raw = plain(sn).replace(/\s+/g, "");
-  const grouped = raw ? raw.replace(/(.{4})(?=.)/g, "$1 ").trim() : "-";
-  const label = "STROM/TOKEN: ";
-  return `${label}${clip(grouped, Math.max(1, width - label.length))}`.padEnd(width).slice(0, width);
+function tokenDigitLine(sn: string, width: number) {
+  const raw = tokenDigits(sn);
+  const grouped = raw ? raw.replace(/(.{4})(?=.)/g, "$1 ").trim() : "";
+  if (!grouped) return field("TOKEN", "-", 11, width);
+  return grouped.padEnd(width).slice(0, width);
 }
 
 function tokenLines(sn: string, width: number) {
@@ -442,7 +456,7 @@ function wrapCenter(text: string, width: number, maxLen: number) {
 
 function headLines(kind: SlipKind, product: string, width: number) {
   if (kind === "pln-post") return [center("STRUK PEMBAYARAN", width), " ".repeat(width), center("TAGIHAN LISTRIK", width)];
-  if (kind === "pln-token") return [center("STRUK PEMBELIAN", width), " ".repeat(width), center("TOKEN LISTRIK", width)];
+  if (kind === "pln-token") return [center("STRUK PEMBELIAN", width), center("TOKEN LISTRIK", width)];
   if (kind === "pln-nontaglis") return [center("STRUK PEMBAYARAN", width), " ".repeat(width), center("NONTAGLIS", width)];
   const rows = wrapCenter(titleOf(kind, product), width, 24);
   return rows.length > 1 ? rows : [rows[0] || center("STRUK", width), " ".repeat(width)];
@@ -476,10 +490,10 @@ function strukLines(bill: ReceiptBill, width: number) {
   if (kind === "pln-token") {
     const money = plnAmounts(bill);
     const facts = plnFacts(bill);
-    const idpel = (plain(bill.idpel || bill.id) || "-").toUpperCase();
+    const idpel = (plain(bill.idpel || bill.id || bill.meter) || "-").toUpperCase();
     const meter = prepaidMeter(bill);
     const kwh = prepaidKwh(bill);
-    const start = Math.min(30, Math.max(24, width - 18));
+    const start = Math.min(29, Math.max(22, width - 21));
     const nominal = money.tagihan;
     const total = nominal + money.admin + money.denda;
     const ref = (plain(bill.ref || "") || "-").toUpperCase();
@@ -490,10 +504,8 @@ function strukLines(bill: ReceiptBill, width: number) {
       field("NAMA", bill.name, 11, width),
       sideBySide(field("TARIF/DAYA", facts.tariff, 11, start), `JML KWH: ${kwh}`, start, width),
       sideBySide(field("NOMOR REF", ref, 11, start), `ADMIN BANK: ${rupiah(money.admin)}`, start, width),
-      field("NOMINAL", rupiah(nominal), 11, width),
-      ...(money.denda ? [field("DENDA", rupiah(money.denda), 11, width)] : []),
-      field("TOTAL BAYAR", rupiah(total), 11, width),
-      stromLine(bill.sn || "", width),
+      sideBySide(field("NOMINAL", rupiah(nominal), 11, start), `TOTAL BAYAR: ${rupiah(total)}`, start, width),
+      tokenDigitLine(bill.sn || "", width),
       ...officialFooter(kind, width, when),
     ];
   }
@@ -783,7 +795,8 @@ function draftText(rendered: RenderedReceipts, spec: SheetSpec) {
       const segi = (left[index] || "").padEnd(spec.segi).slice(0, spec.segi);
       const struk = (right[index] || "").padEnd(spec.width).slice(0, spec.width);
       const wide = spec.segi + gap + spec.width;
-      rows.push(/STROM\/TOKEN/.test(struk) ? struk.padEnd(wide).slice(0, wide) : `${segi}${" ".repeat(gap)}${struk}`.slice(0, wide));
+      const tokenRow = /^\d{4}(?: \d{4}){3,5}\s*$/.test(struk.trim());
+      rows.push(tokenRow ? struk.trimEnd().padEnd(wide).slice(0, wide) : `${segi}${" ".repeat(gap)}${struk}`.slice(0, wide));
     }
     return rows.join("\n");
   }).filter(Boolean).join("\f");

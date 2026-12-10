@@ -1,7 +1,7 @@
 import { billIsPaid, digiflazzRateLimited, digiflazzReady, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, resolveBuyerSku } from "../digiflazz";
 import { applyPlnFees, plnFeeRules } from "./fees";
 import { nominalFor, rajabillerCall, rajabillerReady, rajabillerStatus } from "./rajabiller";
-import { plnProductOf, type PlnBill, type PlnProduct, type PlnProviderName } from "./schema";
+import { extractKwh, plnProductOf, type PlnBill, type PlnProduct, type PlnProviderName } from "./schema";
 
 export interface PlnRequest {
   category: string;
@@ -159,7 +159,7 @@ async function askDigiflazz(input: PlnRequest, product: PlnProduct, ref: string)
     power: quote.daya || "",
     period: quote.period,
     token: quote.sn,
-    kwh: "",
+    kwh: extractKwh(quote.sn, quote.message, quote.period),
     ...money,
     ref: quote.refId || ref,
     serial: quote.sn,
@@ -272,7 +272,7 @@ async function payWith(name: PlnProviderName, input: PlnRequest, product: PlnPro
     power: quote.daya || "",
     period: quote.period,
     token: quote.sn,
-    kwh: "",
+    kwh: extractKwh(quote.sn, quote.message, quote.period),
     ...money,
     ref: quote.refId || ref,
     serial: quote.sn,

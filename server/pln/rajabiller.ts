@@ -1,6 +1,6 @@
 import { meterReading } from "../../src/lib/meterReading";
 import { applyPlnFees } from "./fees";
-import { mapRajabillerPhase, prepaidNominal, rupiah, type PlnBill, type PlnProduct } from "./schema";
+import { extractKwh, mapRajabillerPhase, prepaidNominal, rupiah, type PlnBill, type PlnProduct } from "./schema";
 
 export interface RajabillerConfig {
   baseUrl: string;
@@ -192,9 +192,9 @@ export function billFromRajabiller(payload: unknown, product: PlnProduct, custom
   const nomorMeter = text(pick(payload, ["nomor_meter", "no_meter", "nometer", "msn", "meter_number"]))
     || /NOMOR\s*METER\s*[:：]\s*(\d{6,16})/i.exec(receipt)?.[1]
     || "";
-  const kwhText = text(pick(payload, ["kwh", "jumlah_kwh", "jmlkwh"]))
-    || /(?:JML\.?\s*)?KWH\s*[:：]\s*([0-9]+(?:[.,][0-9]+)?)/i.exec(receipt)?.[1]
-    || "";
+  const rawKwh = text(pick(payload, ["kwh", "jumlah_kwh", "jmlkwh", "jml_kwh", "jumlahkwh", "total_kwh", "totalkwh", "power_purchase", "purchased_kwh"]));
+  const bareKwh = /^[0-9]+(?:[.,][0-9]+)?$/.test(rawKwh) && Number(rawKwh.replace(",", ".")) > 0 && Number(rawKwh.replace(",", ".")) < 100000 ? rawKwh : "";
+  const kwhText = bareKwh || extractKwh(rawKwh, receipt, statusText, ...tokenParts);
   return {
     ...emptyBill(product, idpel, phase, statusText || "Rajabiller tidak mengirim keterangan.", rc),
     meterNumber: nomorMeter || standField || meter.stand || receiptStand,

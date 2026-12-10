@@ -71,6 +71,18 @@ export function mapRajabillerPhase(rc: string, statusText: string, httpStatus: n
   return paying ? "pending" : "unavailable";
 }
 
+export function extractKwh(...parts: unknown[]) {
+  const text = parts.map((part) => String(part ?? "")).join("\n");
+  const labeled = /(?:JML\.?\s*|JUMLAH\s+|TOTAL\s+)?KWH\s*[:：.]?\s*([0-9]+(?:[.,][0-9]+)?)/i.exec(text);
+  if (labeled) return labeled[1];
+  const trail = /\b([0-9]+(?:[.,][0-9]+)?)\s*KWH\b/i.exec(text);
+  if (trail) return trail[1];
+  const slash = /\d{16,24}\s*\/\s*([0-9]+(?:[.,][0-9]{1,2})?)\b/.exec(text);
+  if (!slash) return "";
+  const amount = Number(slash[1].replace(",", "."));
+  return amount > 0 && amount < 100000 ? slash[1] : "";
+}
+
 export function rupiah(value: unknown) {
   if (typeof value === "number" && Number.isFinite(value)) return Math.round(value);
   const raw = String(value ?? "").trim();

@@ -275,7 +275,7 @@ function asciiLine(value) {
 }
 
 function firmDraftLine(value) {
-  return /TOTAL|RPTAG|RP TAG|NOMINAL|ADMIN BANK|TARIF\/DAYA|STAND METER|IDPEL|NAMA|NOMOR METER|STROM\/TOKEN|TAGIHAN LISTRIK|TOKEN LISTRIK|NONTAGLIS|SEGI PELUNASAN|SEGI PEMBELIAN|STRUK PEMBAYARAN|STRUK PEMBELIAN/.test(value) || /^\s*\d{4,10}-\d{4,10}\s*$/.test(value);
+  return /TOTAL|RPTAG|RP TAG|NOMINAL|ADMIN BANK|TARIF\/DAYA|STAND METER|IDPEL|NAMA|NOMOR METER|STROM\/TOKEN|TAGIHAN LISTRIK|TOKEN LISTRIK|NONTAGLIS|SEGI PELUNASAN|SEGI PEMBELIAN|STRUK PEMBAYARAN|STRUK PEMBELIAN/.test(value) || /^\s*\d{4,10}-\d{4,10}\s*$/.test(value) || /^\d{4}(?: \d{4}){3,5}$/.test(String(value || "").trim());
 }
 
 function quarterSheet(heightMm) {
@@ -288,53 +288,89 @@ function bandEnd(slipCount, heightMm) {
 }
 
 function tokenWide(line) {
-  const match = /^(STROM\/TOKEN:\s*)(\d[\d ]*\d)/.exec(line);
+  const match = /^(\d{4}(?: \d{4}){3,5})$/.exec(String(line || "").trim());
   if (!match) return null;
-  if (match[1].length + match[2].length * 2 > DRAFT_COLUMNS) return null;
+  if (match[1].length * 2 > DRAFT_COLUMNS) return null;
   return match;
 }
 
 let draftPrimed = false;
 
+function pushFeed(chunks, units) {
+  let left = Math.max(0, units);
+  while (left > 0) {
+    const step = Math.min(255, left);
+    chunks.push(Buffer.from([0x1b, 0x4a, step]));
+    left -= step;
+  }
+}
+
 function draftBuffer(text, lineCount, heightMm) {
   const slips = String(text || "").split("\f").map((item) => item.replace(/^\n+|\n+$/g, "")).filter((item) => /[A-Za-z0-9]/.test(item));
-  const init = draftPrimed
-    ? [0x1b, 0x4f, 0x1b, 0x6c, 0x00, 0x1b, 0x78, 0x00, 0x1b, 0x55, 0x00, 0x1b, 0x50, 0x12, 0x1b, 0x46]
-    : [0x1b, 0x40, 0x1b, 0x4f, 0x1b, 0x6c, 0x00, 0x1b, 0x78, 0x00, 0x1b, 0x55, 0x00, 0x1b, 0x50, 0x12, 0x1b, 0x46];
+  const init = [0x1b, 0x4f, 0x1b, 0x6c, 0x00, 0x1b, 0x78, 0x00, 0x1b, 0x55, 0x00, 0x1b, 0x50, 0x12, 0x1b, 0x46];
   const chunks = [Buffer.from(init)];
+  const quarter = quarterSheet(heightMm);
   let cursor = 0;
-    slips.forEach((slip, index) => {
+  slips.forEach((slip, index) => {
     const start = cursor;
     const end = bandEnd(index + 1, heightMm);
     const budget = Math.max(lineCount, end - start);
     const base = Math.floor(budget / lineCount);
     let rest = budget - base * lineCount;
+    const steps = [];
     let used = 0;
-    const rows = slip.split("\n");
     for (let row = 0; row < lineCount; row += 1) {
       let step = base + (rest > 0 ? 1 : 0);
       if (rest > 0) rest -= 1;
       if (row === lineCount - 1) step = Math.max(1, budget - used);
       step = Math.max(1, Math.min(255, step));
       used += step;
-      const line = asciiLine(rows[row] || "");
-      const wide = tokenWide(line);
-      const firm = Boolean(line && firmDraftLine(line));
-      if (firm) chunks.push(Buffer.from([0x1b, 0x45]));
-      chunks.push(Buffer.from([0x1b, 0x33, step]));
-      if (wide) {
-        chunks.push(Buffer.from(wide[1], "ascii"));
-        chunks.push(Buffer.from([0x1b, 0x57, 0x01]));
-        chunks.push(Buffer.from(wide[2], "ascii"));
-        chunks.push(Buffer.from([0x1b, 0x57, 0x00, 0x0d, 0x0a]));
-      } else {
-        chunks.push(Buffer.from(`${line}\r\n`, "ascii"));
-      }
-      if (firm) chunks.push(Buffer.from([0x1b, 0x46]));
+      steps.push(step);
+    }
+    const rows = [];
+    const source = slip.split("\n");
+    for (let row = 0; row < lineCount; row += 1) rows.push(asciiLine(source[row] || ""));
+    let first = rows.findIndex((line) => line);
+    if (first < 0) first = 0;
+    let last = lineCount - 1;
+    while (last > first && !rows[last]) last -= 1;
+    if (quarter) {
+      let lead = 0;
+      for (let row = 0; row < first; row += 1) lead += steps[row];
+      let tail = 0;
+      for (let row = last + 1; row < lineCount; row += 1) tail += steps[row];
+      const room = 255 - steps[first];
+      const taken = Math.min(room, lead);
+      steps[first] += taken;
+      lead -= taken;
+      const tailRoom = 255 - steps[last];
+      const tailTaken = Math.min(tailRoom, tail);
+      steps[last] += tailTaken;
+      tail -= tailTaken;
+      if (lead > 0) pushFeed(chunks, lead);
+      for (let row = first; row <= last; row += 1) writeDraftLine(chunks, rows[row], steps[row]);
+      if (tail > 0) pushFeed(chunks, tail);
+    } else {
+      for (let row = 0; row < lineCount; row += 1) writeDraftLine(chunks, rows[row], steps[row]);
     }
     cursor = used < budget ? start + used : end;
   });
   return Buffer.concat(chunks);
+}
+
+function writeDraftLine(chunks, line, step) {
+  const wide = tokenWide(line);
+  const firm = Boolean(line && firmDraftLine(line));
+  if (firm) chunks.push(Buffer.from([0x1b, 0x45]));
+  chunks.push(Buffer.from([0x1b, 0x33, step]));
+  if (wide) {
+    chunks.push(Buffer.from([0x1b, 0x57, 0x01]));
+    chunks.push(Buffer.from(wide[1], "ascii"));
+    chunks.push(Buffer.from([0x1b, 0x57, 0x00, 0x0d, 0x0a]));
+  } else {
+    chunks.push(Buffer.from(`${line}\r\n`, "ascii"));
+  }
+  if (firm) chunks.push(Buffer.from([0x1b, 0x46]));
 }
 
 let spooler = null;
