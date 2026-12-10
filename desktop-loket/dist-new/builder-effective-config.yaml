@@ -1,0 +1,37 @@
+directories:
+  output: dist-new
+  buildResources: build
+appId: id.giganusantara.mentari.loket
+productName: Mentari Nusantara
+executableName: MentariNusantara-Loket
+electronDist: node_modules/electron/dist
+files:
+  - filter:
+      - main.js
+      - preload.js
+      - raw-spool.ps1
+      - titlebar.html
+      - package.json
+      - build/icon.png
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.png
+  artifactName: MentariNusantara-Loket-Setup.${ext}
+nsis:
+  oneClick: true
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: Mentari Nusantara
+  uninstallDisplayName: Mentari Nusantara
+  include: build/installer.nsh
+publish:
+  provider: generic
+  url: https://mentarinusantara.giganusantara500.workers.dev/desktop/
+electronVersion: 45.4.1

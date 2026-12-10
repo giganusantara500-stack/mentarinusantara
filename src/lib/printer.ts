@@ -265,6 +265,53 @@ function pairFields(leftLabel: string, leftValue: string, rightLabel: string, ri
   return `${left}${right}`.slice(0, width);
 }
 
+function shrinkStand(value: string, room: number) {
+  let shown = value;
+  const parts = shown.split("-");
+  if (parts.length === 2) {
+    let [left, right] = parts;
+    const trimOne = () => {
+      if (/^0\d/.test(left) && left.length >= right.length) left = left.slice(1);
+      else if (/^0\d/.test(right)) right = right.slice(1);
+      else if (/^0\d/.test(left)) left = left.slice(1);
+      else return false;
+      return true;
+    };
+    while (`${left}-${right}`.length > room && trimOne()) { /* angka stand tetap utuh */ }
+    shown = `${left}-${right}`;
+  }
+  return clip(shown, Math.max(1, room));
+}
+
+function plnTopRows(width: number, idpel: string, month: string, tariff: string, stand: string) {
+  const id = (plain(idpel) || "-").toUpperCase();
+  const bl = (plain(month) || "-").toUpperCase();
+  let tf = (plain(tariff) || "-").toUpperCase().replace(/\s+/g, "");
+  let st = (plain(stand) || "-").toUpperCase().replace(/\s+/g, "");
+  const gutter = width >= 40 ? 1 : 0;
+  const tfLabel = "TARIF/DAYA: ";
+  const idLabel = "IDPEL: ";
+  const standLabel = "STAND METER: ";
+  const monthLabel = `${"BL/TH".padEnd(11)}: `;
+  const fixed = tfLabel.length + gutter + standLabel.length;
+  if (fixed + 4 < width && tf.length > width - fixed - 4) tf = clip(tf, Math.max(4, width - fixed - 4));
+  st = shrinkStand(st, Math.max(1, width - fixed - tf.length));
+  let leftW = tfLabel.length + tf.length + gutter;
+  const idNeed = idLabel.length + Math.min(id.length, 12);
+  if (leftW < idNeed && st.length > 4) {
+    const take = Math.min(idNeed - leftW, st.length - 4);
+    st = shrinkStand(st, st.length - take);
+    leftW = width - (standLabel.length + st.length);
+  }
+  const rightW = Math.max(1, width - leftW);
+  const row = (leftText: string, rightText: string) =>
+    `${leftText.padEnd(leftW).slice(0, leftW)}${rightText.padEnd(rightW).slice(0, rightW)}`.slice(0, width);
+  return [
+    row(`${idLabel}${clip(id, Math.max(1, leftW - idLabel.length))}`, `${monthLabel}${clip(bl, Math.max(1, rightW - monthLabel.length))}`),
+    row(`${tfLabel}${tf}`, `${standLabel}${clip(st, Math.max(1, rightW - standLabel.length))}`),
+  ];
+}
+
 function colonLines(label: string, value: string, width: number) {
   const head = `${clip(label.toUpperCase(), 11).padEnd(11)}: `;
   const room = Math.max(1, width - head.length);
@@ -344,17 +391,15 @@ function strukLines(bill: ReceiptBill, width: number) {
   if (kind === "pln-post" || kind === "pln-nontaglis") {
     const facts = plnFacts(bill);
     const rows = [
-      center("STRUK PEMBAYARAN", width),
-      center(kind === "pln-nontaglis" ? "NONTAGLIS" : "TAGIHAN LISTRIK", width),
-      pairFields("IDPEL", bill.id, "BL/TH", facts.month, width),
+      ...head,
+      ...plnTopRows(width, bill.id, facts.month, facts.tariff, facts.stand),
       field("NAMA", bill.name, 11, width),
-      ...colonLines("STAND METER", facts.stand, width),
-      ...colonLines("TARIF/DAYA", facts.tariff, width),
-      pairFields("RP TAG", rupiah(bill.tagihan), "ADMIN BANK", rupiah(bill.admin), width),
+      field("RP TAG", rupiah(bill.tagihan), 11, width),
+      field("ADMIN BANK", rupiah(bill.admin), 11, width),
     ];
-    if (bill.denda) rows.push(...colonLines("DENDA", rupiah(bill.denda), width));
-    rows.push(...colonLines("TOTAL BAYAR", rupiah(bill.total), width));
-    if (bill.ref) rows.push(...colonLines("SLS REF", bill.ref, width));
+    if (bill.denda) rows.push(field("DENDA", rupiah(bill.denda), 11, width));
+    rows.push(field("TOTAL BAYAR", rupiah(bill.total), 11, width));
+    rows.push(field("SLS REF", (bill.ref || "-").toUpperCase(), 11, width));
     rows.push(...officialFooter(kind, width, when));
     return rows;
   }
