@@ -112,6 +112,42 @@ function clean(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function specificPeriod(value: string) {
+  const text = clean(value).toLowerCase();
+  if (!text || text === "tagihan" || text === "lunas" || text === "-" || text === "memuat" || text === "belum dicek") return "";
+  return text;
+}
+
+function sameCustomerDigits(left: string, right: string) {
+  const a = left.replace(/\D/g, "");
+  const b = right.replace(/\D/g, "");
+  if (a.length < 5 || b.length < 5) return false;
+  if (a === b) return true;
+  const size = Math.min(12, a.length, b.length);
+  return size >= 8 && a.slice(-size) === b.slice(-size);
+}
+
+function periodMatches(recorded: string, asked: string) {
+  const left = specificPeriod(recorded);
+  const right = specificPeriod(asked);
+  if (!left || !right) return true;
+  return left.includes(right) || right.includes(left);
+}
+
+function settledSameBill(row: StoredDigiSale, input: PayInput) {
+  if (row.status !== "success") return false;
+  if (Math.round(Number(row.amount) || 0) < 1000) return false;
+  if (!sameCustomerDigits(String(input.customerNumber || ""), String(row.customer_number || ""))) return false;
+  return periodMatches(row.provider_response?.period || "", input.period || "");
+}
+
+function freshPayRef(clientKey: string, used: string, input: PayInput) {
+  const stamp = (specificPeriod(input.period || "") || "baru").replace(/[^a-z0-9]/gi, "").slice(0, 16) || "baru";
+  const preferred = clientKey && clientKey !== used ? clientKey : `${used}${stamp}`;
+  const nextKey = preferred.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 80);
+  return nextKey && nextKey !== used ? nextKey : `${used.slice(0, 62)}${stamp}`.slice(0, 80);
+}
+
 function inquiryCustomer(category: string, product: string, value: string) {
   const compact = value.replace(/\s+/g, "");
   const scientific = /^(\d+(\.\d+)?)e\+(\d+)$/i.exec(compact);
@@ -454,6 +490,7 @@ const h2hProvider: BillerProvider = {
       const hasMoney = bill.amount >= 1000 || bill.total >= 1000;
       const paidNote = paidBillMessage(quote.message);
       if ((paidNote || billIsPaid(quote.message)) && !/belum tersedia/i.test(quote.message)) {
+        if (!hasMoney) return { ...finish("not_found", paidNote || quote.message || "Tidak ada tagihan."), providerRef: quote.refId, buyerSkuCode: quote.sku || sku };
         return { ...finish("paid", paidNote || quote.message || "[0088] TAGIHAN SUDAH TERBAYAR"), providerRef: quote.refId, buyerSkuCode: quote.sku || sku, bill };
       }
       if (hasMoney) return { ...finish("found", quote.message || "Tagihan ditemukan."), providerRef: quote.refId, buyerSkuCode: quote.sku || sku, bill };
@@ -555,7 +592,7 @@ function plnToken(...parts: string[]) {
   return piece || "";
 }
 
-export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: BillerMode, input: PayInput) {
+export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: BillerMode, input: PayInput, allowFresh = true) {
   input = { ...input, adminFee: effectiveAdmin(input.category, input.product, input.adminFee) };
   if (mode === "simulation" || /^transfer\b/i.test(input.category)) {
     return {
@@ -573,9 +610,27 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
 
   const kind = productKind(input.category, input.product, clean(input.kind));
   const sku = await resolveBuyerSku(kind, input.category, input.product, clean(input.buyerSkuCode));
-  const refId = clean(input.providerRef) || input.clientRef;
-  const inquiry = input.providerRef
-    ? { status: "found" as const, message: "", providerRef: refId, bill: { customerName: input.customerName || "", period: input.period || "", amount: Number(input.tagihan) || Number(input.amount) || 0, denda: Number(input.denda) || 0, adminFee: input.adminFee, collfee: Number(input.collfee) || 0, total: Number(input.amount) || 0, providerCost: Number(input.providerCost) || 0, stand: clean(input.stand), tarif: clean(input.tarif), daya: clean(input.daya) } }
+  const providerKey = clean(input.providerRef);
+  const clientKey = clean(input.clientRef);
+  let refId = providerKey || clientKey;
+  let trustQuotedBill = Boolean(providerKey);
+  if (providerKey) {
+    try {
+      const prior = await findDigiflazzSale(env, providerKey, actorId);
+      if (prior && (prior.status === "success" || prior.status === "refunded" || prior.status === "simulated") && !settledSameBill(prior, input)) {
+        trustQuotedBill = false;
+        const stamp = (specificPeriod(input.period || "") || "baru").replace(/[^a-z0-9]/gi, "").slice(0, 16) || "baru";
+        const preferred = clientKey && clientKey !== providerKey ? clientKey : `${providerKey}${stamp}`;
+        const nextKey = preferred.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 80);
+        refId = nextKey && nextKey !== providerKey ? nextKey : `${providerKey.slice(0, 62)}${stamp}`.slice(0, 80);
+        console.log(`[bayar] tagihan baru, kunci lama tidak dipakai ref···${refId.slice(-6)}`);
+      }
+    } catch {
+      /* pencarian pembayaran lama gagal; kunci inquiry yang ada tetap dipakai */
+    }
+  }
+  const inquiry = trustQuotedBill
+    ? { status: "found" as const, message: "", providerRef: providerKey, bill: { customerName: input.customerName || "", period: input.period || "", amount: Number(input.tagihan) || Number(input.amount) || 0, denda: Number(input.denda) || 0, adminFee: input.adminFee, collfee: Number(input.collfee) || 0, total: Number(input.amount) || 0, providerCost: Number(input.providerCost) || 0, stand: clean(input.stand), tarif: clean(input.tarif), daya: clean(input.daya) } }
     : await h2hProvider.inquire({ ...input, refId, priority: true });
   if (inquiry.status !== "found" || !inquiry.bill || inquiry.bill.total < 1000) {
     const balance = await walletBalance(env, actorId);
@@ -636,6 +691,35 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
   if (pending.error || !pending.sale) return { ...pending, error: pending.error || "Transaksi tidak dapat dimulai.", paymentStatus: "failed" as PaymentStatus, mode };
   const already = pending.sale.status;
   if (already === "success" || already === "refunded" || already === "simulated") {
+    let recordedCustomer = String(pending.sale.customerNumber || "");
+    let recordedPeriodText = pending.sale.period || "";
+    let recordedAmount = Math.round(Number(pending.sale.amount) || 0);
+    if (!sameCustomerDigits(String(input.customerNumber || ""), recordedCustomer) || !specificPeriod(recordedPeriodText)) {
+      const storedBill = await findDigiflazzSale(env, refId, actorId);
+      if (storedBill) {
+        recordedCustomer = recordedCustomer || storedBill.customer_number || "";
+        recordedPeriodText = recordedPeriodText || storedBill.provider_response?.period || "";
+        if (recordedAmount < 1000) recordedAmount = Math.round(Number(storedBill.amount) || 0);
+      }
+    }
+    const sameCustomer = sameCustomerDigits(String(input.customerNumber || ""), recordedCustomer);
+    const samePeriod = periodMatches(recordedPeriodText, input.period || "");
+    const reusable = already === "success" && sameCustomer && samePeriod && recordedAmount >= 1000;
+    if (!reusable) {
+      const reason = !sameCustomer ? "pelanggan" : !samePeriod ? "periode" : already !== "success" ? already : "nominal";
+      if (!allowFresh) {
+        return {
+          error: reason === "periode" ? "Pembayaran lama untuk periode lain tidak dipakai. Saldo tidak berubah." : "Pembayaran lama tidak dipakai untuk pelanggan ini. Saldo tidak berubah.",
+          status: 409,
+          balance: pending.balance ?? await walletBalance(env, actorId),
+          paymentStatus: "failed" as PaymentStatus,
+          mode,
+        };
+      }
+      const freshRef = freshPayRef(clientKey, refId, input);
+      console.log(`[bayar] referensi lama bukan tagihan ini (${reason}), lanjut ke biller ref···${freshRef.slice(-6)}`);
+      return runBillerPayment(env, actorId, mode, { ...input, providerRef: "", clientRef: freshRef }, false);
+    }
     const stored = await findDigiflazzSale(env, refId, actorId);
     const sn = displayToken(stored?.provider_response?.sn || "", pending.sale.sn || "");
     return {
@@ -835,7 +919,11 @@ export async function handleBillerRequest(method: string, pathname: string, body
       const remembered = result.bill && !sentCustomerName(providerName) ? await directorySoon(env, actorId) : null;
       const bill = result.bill && remembered ? withRememberedName(result.bill, customerNumber, remembered) : result.bill;
       if (result.bill) noteInquiryName(customerNumber, providerName, bill?.customerName || "");
-      if (result.status === "paid") return { status: 200, body: { mode, statusText: "paid", message: result.message, bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode, provider: result.provider, billerUsed: result.provider } };
+      if (result.status === "paid") {
+        const due = Math.max(Number(bill?.amount) || 0, Number(bill?.total) || 0);
+        if (due < 1000) return { status: 404, body: { error: result.message || "Tidak ada tagihan. Tagihan Rp0 tidak ditandai lunas.", mode, statusText: "not_found", provider: result.provider, billerUsed: result.provider } };
+        return { status: 200, body: { mode, statusText: "paid", message: result.message, bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode, provider: result.provider, billerUsed: result.provider } };
+      }
       if (result.status !== "found") return { status: result.status === "not_found" ? 404 : 409, body: { error: result.message, mode, statusText: result.status, provider: result.provider, billerUsed: result.provider } };
       return { status: 200, body: { mode, statusText: "found", bill, providerRef: result.providerRef, buyerSkuCode: result.buyerSkuCode, provider: result.provider, billerUsed: result.provider } };
     } catch (error) {
@@ -875,12 +963,13 @@ export async function handleBillerRequest(method: string, pathname: string, body
         const providerName = result.bill?.customerName || "";
         const bill = result.bill && directory ? withRememberedName(result.bill, customerNumber, directory) : result.bill;
         if (result.bill) noteInquiryName(customerNumber, providerName, bill?.customerName || "");
+        const due = Math.max(Number(bill?.amount) || 0, Number(bill?.total) || 0);
         return {
           key,
           customerNumber,
           category: menu.category,
           product: menu.product,
-          statusText: result.status,
+          statusText: result.status === "paid" && due < 1000 ? "not_found" : result.status,
           message: result.message || "",
           bill,
           providerRef: result.providerRef,

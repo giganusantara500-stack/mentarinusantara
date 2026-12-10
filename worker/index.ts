@@ -257,6 +257,16 @@ function parseHttpResponse(raw: Uint8Array, kind: ProxyKind): Response {
     return incompleteAnswer(kind, `badan ${body.byteLength} byte, ${expected}, HTTP ${status}`);
   }
   if (status === 204 || status === 304) return new Response(null, { status, statusText, headers });
+  if (status >= 400 && !bodyIsJson(body)) {
+    const detail = new TextDecoder().decode(body).replace(/\s+/g, " ").trim().slice(0, 160);
+    return Response.json({
+      error: status === 404
+        ? "Permintaan kolektif tidak ditemukan di server. Saldo tidak diubah."
+        : "Server menolak permintaan. Saldo tidak diubah.",
+      statusText: "failed",
+      detail,
+    }, { status });
+  }
   headers.set("content-length", String(body.byteLength));
   return new Response(body, { status, statusText, headers });
 }

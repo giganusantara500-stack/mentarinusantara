@@ -544,11 +544,32 @@ export async function handleOpsRequest(
     if (pathname === "/api/kolektif" && method === "POST") {
       if (caller.role !== "loket" && !management(caller.role)) return { status: 403, body: { error: "Anda tidak dapat menyimpan kolektif." } };
       const name = typeof body.name === "string" ? body.name.trim() : "";
-      const existingId = typeof body.id === "string" ? body.id : "";
+      const postedId = typeof body.id === "string" ? body.id.trim() : "";
+      const existingId = postedId.includes(":") && /^[0-9a-f-]{36}$/i.test(postedId.slice(0, postedId.indexOf(":"))) ? postedId.slice(0, postedId.indexOf(":")) : postedId;
       if (existingId) {
         const located = caller.role === "loket" ? await groupsOf(caller.id) : await legacyScoped(env, caller);
         const row = located.find((item) => item.id === existingId);
-        if (!row) return { status: 404, body: { error: "Kelompok kolektif tidak ditemukan." } };
+        if (!row && body.action === "delete") return { status: 200, body: { row: { id: existingId }, missing: true } };
+        if (!row && !name) return { status: 404, body: { error: "Kelompok kolektif tidak ditemukan. Saldo tidak diubah." } };
+        if (!row) {
+          const requested = caller.role === "loket" ? caller.id : (typeof body.ownerId === "string" ? body.ownerId : caller.id);
+          const chain = await chainFor(env, requested);
+          if (!chain || !seesChain(caller, chain)) return { status: 403, body: { error: "Loket tujuan tidak ada di jaringan Anda. Saldo tidak diubah." } };
+          const brief = await profileBrief(env, chain.loketId);
+          const created = stampRow(normalizeCollective({
+            id: /^[0-9a-f-]{36}$/i.test(existingId) ? existingId : crypto.randomUUID(),
+            ownerId: chain.loketId,
+            ownerName: brief?.full_name || brief?.username || caller.username || "Loket",
+            loketCode: brief?.loket_code || (caller.role === "loket" ? await ensureLoketCode(env, caller.id) : ""),
+            name,
+            collector: typeof body.collector === "string" && body.collector.trim() ? body.collector.trim() : name,
+            category: typeof body.category === "string" ? body.category.trim() : "",
+            members: mapMembers(body) ?? [],
+            status: body.status === "nonaktif" ? "nonaktif" : "aktif",
+            createdAt: new Date().toISOString(),
+          }), chain);
+          return { status: 200, body: { row: await persist(created) } };
+        }
         const currentChain = await chainFor(env, row.loketId || row.ownerId);
         if (!currentChain || !seesChain(caller, currentChain)) return { status: 404, body: { error: "Kelompok kolektif tidak ditemukan." } };
         if (body.action === "delete") {
@@ -602,8 +623,10 @@ export async function handleOpsRequest(
     if (pathname === "/api/kolektif/bills" && method === "POST") {
       if (caller.role !== "loket") return { status: 403, body: { error: "Hanya Loket yang dapat memperbarui daftar tagihan." } };
       const owned = await groupsOf(caller.id);
-      const row = owned.find((item) => item.id === String(body.id ?? "") && (item.ownerId === caller.id || item.loketId === caller.id));
-      if (!row) return { status: 404, body: { error: "Kelompok kolektif tidak ditemukan." } };
+      const postedBillId = String(body.id ?? "").trim();
+      const billId = postedBillId.includes(":") && /^[0-9a-f-]{36}$/i.test(postedBillId.slice(0, postedBillId.indexOf(":"))) ? postedBillId.slice(0, postedBillId.indexOf(":")) : postedBillId;
+      const row = owned.find((item) => item.id === billId && (item.ownerId === caller.id || item.loketId === caller.id));
+      if (!row) return { status: 404, body: { error: "Kelompok kolektif tidak ditemukan. Status lunas di layar tetap, saldo tidak diubah." } };
       const chain = await chainFor(env, caller.id);
       if (!chain || !seesChain(caller, chain)) return { status: 404, body: { error: "Kelompok kolektif tidak ditemukan." } };
       const bills = Array.isArray(body.bills) ? body.bills as Bill[] : [];

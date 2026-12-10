@@ -11,6 +11,7 @@ import { BILLER_CATEGORIES, BILLER_CATALOG, collectiveProductChoices, collective
 import { PDAM_AREAS } from "@/lib/pdam";
 import { depositRequest } from "@/lib/depositApi";
 import { apiUrl, readApiJson } from "@/lib/apiBase";
+import { PENDING_HOLD_MS } from "@/lib/pendingWindow";
 import { isProductionSuccess } from "@/lib/saleWindow";
 import { moneyParts } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
@@ -169,10 +170,47 @@ function waitingBill(row: GroupBill) {
 
 type BillKind = "loading" | "paid" | "due" | "unavailable" | "failed";
 
+function settledBill(row: { tagihan?: number; total?: number }) {
+  return (row.tagihan || 0) >= 1000 || (row.total || 0) >= 1000;
+}
+
+function sameCustomerId(left: string, right: string) {
+  const a = left.replace(/\D/g, "");
+  const b = right.replace(/\D/g, "");
+  return a.length >= 5 && a === b;
+}
+
+function genericPeriod(value: string) {
+  const text = value.trim().toLowerCase();
+  return !text || text === "tagihan" || text === "lunas" || text === "-" || text === "memuat" || text === "belum dicek";
+}
+
+function periodAgrees(recorded: string, requested: string) {
+  const left = recorded.trim().toLowerCase();
+  const right = requested.trim().toLowerCase();
+  if (genericPeriod(left) || genericPeriod(right)) return true;
+  if (left.includes(right) || right.includes(left)) return true;
+  const months = ["januari", "februari", "maret", "april", "mei", "juni", "juli", "agustus", "september", "oktober", "november", "desember"];
+  const short = ["jan", "feb", "mar", "apr", "mei", "jun", "jul", "agu", "sep", "okt", "nov", "des"];
+  const monthOf = (value: string) => short.findIndex((label, index) => value.includes(months[index]) || new RegExp(`\\b${label}\\b`).test(value));
+  const found = monthOf(left);
+  return found >= 0 && found === monthOf(right);
+}
+
+function collectivePayRef(groupId: string, row: GroupBill) {
+  const stamp = `${row.period}|${row.tagihan || 0}|${row.total || 0}`;
+  let hash = 2166136261;
+  for (let index = 0; index < stamp.length; index += 1) hash = Math.imul(hash ^ stamp.charCodeAt(index), 16777619);
+  const token = (hash >>> 0).toString(36);
+  const id = groupId.replace(/[^a-z0-9]/gi, "").slice(0, 12);
+  const number = row.number.replace(/\W/g, "").slice(-12);
+  return `k${id}${number}${token}`.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 80);
+}
+
 function billKind(row: GroupBill): BillKind {
   if (row.period === "Memuat") return "loading";
   const note = row.note || "";
-  if (row.status === "LUNAS" || alreadyPaid(note)) return "paid";
+  if (row.status === "LUNAS") return settledBill(row) ? "paid" : "unavailable";
   if (billUnavailable(note)) return "unavailable";
   const principal = row.tagihan || 0;
   const payable = principal >= 1000 || ((row.total || 0) >= 1000 && principal >= 1000);
@@ -300,8 +338,10 @@ function billStatusDetail(row: GroupBill) {
 }
 
 function presentCollectiveBill(row: GroupBill): GroupBill {
+  if (row.status === "LUNAS" && !settledBill(row)) {
+    return { ...row, status: "LAINNYA", note: row.note && row.note !== "LUNAS" ? row.note : "Tagihan Rp0 tidak ditandai lunas." };
+  }
   const kind = billKind(row);
-  if (kind === "paid" && row.status !== "LUNAS") return { ...row, status: "LUNAS", tagihan: 0, denda: 0, adminFee: 0, total: 0 };
   if (kind === "unavailable") {
     if (row.status === "LAINNYA" && row.note === "BELUM TERSEDIA" && !row.tagihan && !row.denda && !row.adminFee && !row.total) return row;
     return { ...row, status: "LAINNYA", note: "BELUM TERSEDIA", tagihan: 0, denda: 0, adminFee: 0, total: 0 };
@@ -648,15 +688,22 @@ function shownCustomer(name: string) {
 }
 
 function normalizeBill(bill: Partial<GroupBill>): GroupBill {
-  const status = bill.status === "LUNAS" || bill.status === "LAINNYA" || bill.status === "BL LNS" ? bill.status : "BL LNS";
+  const tagihan = Number(bill.tagihan) || 0;
+  const total = Number(bill.total) || 0;
+  let status: GroupBill["status"] = bill.status === "LUNAS" || bill.status === "LAINNYA" || bill.status === "BL LNS" ? bill.status : "BL LNS";
+  let note = bill.note ? String(bill.note) : "";
+  if (status === "LUNAS" && tagihan < 1000 && total < 1000) {
+    status = "LAINNYA";
+    note = note && note !== "LUNAS" ? note : "Tagihan Rp0 tidak ditandai lunas.";
+  }
   return {
     number: String(bill.number ?? "").trim(),
     name: storedName(String(bill.name ?? "")),
     product: bill.product ? String(bill.product) : "",
     period: String(bill.period ?? ""),
-    total: Number(bill.total) || 0,
+    total,
     status,
-    note: bill.note ? String(bill.note) : "",
+    note,
     sku: bill.sku ? String(bill.sku) : "",
     providerRef: bill.providerRef ? String(bill.providerRef) : "",
     menuCategory: bill.menuCategory ? String(bill.menuCategory) : "",
@@ -764,6 +811,13 @@ function sameCategory(product: string | undefined, category: string) {
 
 function memberKey(member: { number: string; product?: string }) {
   return `${canonicalCategory(member.product)}:${member.number}`;
+}
+
+function storedGroupId(id: string) {
+  const cut = id.indexOf(":");
+  if (cut <= 0) return id;
+  const base = id.slice(0, cut);
+  return /^[0-9a-f-]{36}$/i.test(base) ? base : id;
 }
 
 function expandGroup(row: Group): Group[] {
@@ -1183,7 +1237,19 @@ export function LoketKolektifPage() {
       }
       let latest = rows;
       let changed = false;
+      const packed = new Map<string, Group>();
       for (const group of rows) {
+        const id = storedGroupId(group.id);
+        const current = packed.get(id);
+        if (!current) {
+          packed.set(id, { ...group, id, members: [...group.members], bills: [...group.bills] });
+          continue;
+        }
+        current.members = mergeMembers(current.members, group.members);
+        const seen = new Set(current.bills.map((bill) => memberKey(bill)));
+        current.bills = [...current.bills, ...group.bills.filter((bill) => !seen.has(memberKey(bill)))];
+      }
+      for (const group of packed.values()) {
         const saved = await readApi(await apiFetch("/api/kolektif", {
           method: "POST",
           headers: await authHeader(),
@@ -1191,6 +1257,7 @@ export function LoketKolektifPage() {
         }));
         if (revision.current !== rev) return;
         if (!saved.json || !saved.ok) {
+          tell(saved.body.error || "Daftar kolektif gagal disimpan. Saldo dan status pembayaran tidak diubah.");
           await keepLocal();
           return;
         }
@@ -1292,21 +1359,22 @@ export function LoketKolektifPage() {
     setNotice("");
     try {
     const next = active.bills.map((row) => ({ ...row }));
-    const queue = [...payable];
+    const queue = nextBatch.map((row) => ({ ...row }));
     const slips: { id: string; name: string; product: string; period: string; tagihan: number; admin: number; total: number; sn: string; ref: string; at: string; stand?: string; tarif?: string; daya?: string; denda?: number }[] = [];
+    const justPaid: GroupBill[] = [];
     let stopped = "";
+    let failedCount = 0;
     while (queue.length > 0) {
       const chunk = queue.splice(0, 10);
       let paidCount = 0;
       let paidTotal = 0;
       for (const row of chunk) {
-        const ref = row.providerRef && /^[A-Za-z0-9._:-]{6,80}$/.test(row.providerRef)
-          ? row.providerRef
-          : `kolektif${active.id.replace(/-/g, "").slice(0, 16)}${row.number.replace(/\W/g, "").slice(-12)}`.slice(0, 80);
+        const ref = collectivePayRef(active.id, row);
         const admin = row.adminFee || 0;
         const denda = row.denda || 0;
         const tagihan = row.tagihan && row.tagihan > 0 ? row.tagihan : Math.max(0, row.total - admin - denda);
         const total = tagihan + denda + admin;
+        if (total < 1000) continue;
         let response: Response | null = null;
         try {
           response = await apiFetch("/api/loket-sales", {
@@ -1315,7 +1383,7 @@ export function LoketKolektifPage() {
             body: JSON.stringify({
               channel: "digiflazz",
               clientRef: ref,
-              providerRef: row.providerRef || ref,
+              providerRef: row.providerRef || "",
               provider: row.provider || "",
               billerUsed: row.provider || "",
               buyerSkuCode: row.sku,
@@ -1340,68 +1408,93 @@ export function LoketKolektifPage() {
         }
         const parsed = response ? await readApi(response) : { ok: false, json: true, body: { error: "" } };
         let sale = (parsed.body as { sale?: Sale }).sale;
-        let statusText = String((parsed.body as { statusText?: string }).statusText || sale?.status || (response ? "" : "pending"));
-        if (sale?.status === "success") statusText = sale.status;
-        if (statusText === "pending" || !response) {
-          for (let attempt = 0; attempt < 4 && statusText === "pending"; attempt += 1) {
-            if (attempt > 0) await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        let statusText = String((parsed.body as { statusText?: string }).statusText || (sale?.status && sale.status !== "success" ? sale.status : "") || (response ? "" : "pending"));
+        const statusKeys = [...new Set([ref, row.providerRef || ""].filter((key) => key.length >= 6))];
+        const deadline = Date.now() + PENDING_HOLD_MS;
+        while ((statusText === "pending" || !response) && Date.now() < deadline) {
+          await new Promise((resolve) => window.setTimeout(resolve, 2000));
+          let advanced = false;
+          for (const key of statusKeys) {
             try {
               const checked = await apiFetch("/api/biller/status", {
                 method: "POST",
                 headers: await authHeader(),
-                body: JSON.stringify({ clientRef: ref }),
+                body: JSON.stringify({ clientRef: key }),
               }, 28_000);
               const body = await checked.json().catch(() => ({})) as { statusText?: string; error?: string; sale?: Sale };
-              if (body.sale) sale = { ...sale, ...body.sale, sn: body.sale.sn || sale?.sn || "" };
-              statusText = String(body.sale?.status === "success" ? body.sale.status : (body.statusText || body.sale?.status || statusText));
-              if (statusText === "failed" || statusText === "refunded") break;
+              if (body.sale && (!body.sale.customerNumber || sameCustomerId(body.sale.customerNumber, row.number))) {
+                sale = { ...sale, ...body.sale, sn: body.sale.sn || sale?.sn || "" };
+              }
+              const reported = String(body.statusText || "");
+              if (reported) statusText = reported;
               if (body.error && loketWalletBlocked(body.error) && statusText !== "success") {
                 stopped = body.error;
+                advanced = true;
+                break;
+              }
+              if (statusText === "success" || statusText === "failed" || statusText === "refunded") {
+                advanced = true;
                 break;
               }
             } catch {
-              /* status berikutnya tetap ditarik */
+              /* status berikutnya tetap ditunggu sampai batas waktu */
             }
           }
+          if (stopped || advanced) break;
         }
-        if (stopped) break;
-        if (statusText !== "success") {
-          stopped = parsed.body.error || (statusText === "pending"
-            ? "Pembayaran masih diproses. Tekan Sinkronkan di kasir. Saldo hanya terpotong bila Sukses."
-            : "Pembayaran kolektif gagal. Saldo tidak berubah.");
-          break;
+        if (stopped && loketWalletBlocked(stopped)) break;
+        const customerOk = !sale?.customerNumber || sameCustomerId(sale.customerNumber, row.number);
+        const paidSale = statusText === "success" && sale?.status === "success" && Number(sale.amount) >= 1000 && total >= 1000 && customerOk
+          ? sale
+          : undefined;
+        if (!paidSale) {
+          const mismatch = statusText === "success";
+          stopped = mismatch
+            ? `${shownCustomer(row.name)} tidak ditandai lunas karena jawaban pembayaran bukan milik pelanggan ini.`
+            : parsed.body.error || (statusText === "pending"
+              ? `${shownCustomer(row.name)} masih diproses. Saldo hanya terpotong bila status Sukses.`
+              : parsed.body.error || `${shownCustomer(row.name)} gagal dibayar. Saldo tidak berubah.`);
+          failedCount += 1;
+          if (loketWalletBlocked(stopped)) break;
+          continue;
         }
         const numbered = next.filter((item) => item.number === row.number);
         const target = numbered.find((item) => sameCategory(item.product, row.product || ""))
           ?? (numbered.length === 1 && !(numbered[0].product || "").trim() ? numbered[0] : undefined);
-        if (target) {
-          target.status = "LUNAS";
-          target.total = total;
-          target.adminFee = admin;
-          target.tagihan = tagihan || target.tagihan || 0;
-          target.note = "";
-          if (!(target.product || "").trim()) target.product = row.product || "";
+        if (!target) {
+          stopped = "Pembayaran pelanggan ini berhasil, tetapi barisnya tidak ada di daftar. Struk tidak dicetak agar tidak salah sasaran.";
+          break;
         }
+        target.status = "LUNAS";
+        target.total = Number(paidSale.amount) || total;
+        target.adminFee = Number(paidSale.adminFee) || admin;
+        target.tagihan = Number(paidSale.tagihan) || tagihan || target.tagihan || 0;
+        target.denda = Number(paidSale.denda) || target.denda || denda;
+        target.note = "";
+        target.period = row.period || paidSale.period || target.period;
+        if (!(target.product || "").trim()) target.product = row.product || "";
+        justPaid.push(target);
         slips.push({
-          id: sale?.customerNumber || row.number,
-          name: storedName(sale?.customerName || row.name) || shownCustomer(row.name),
-          product: sale?.product || row.menuProduct || row.product || "",
-          period: sale?.period || row.period,
-          tagihan: Number(sale?.tagihan) || tagihan,
-          admin: Number(sale?.adminFee) || admin,
-          total: Number(sale?.amount) || total,
-          sn: sale?.sn || "",
-          ref: sale?.clientRef || ref,
-          stand: sale?.stand || row.stand || "",
-          tarif: sale?.tarif || row.tarif || "",
-          daya: sale?.daya || row.daya || "",
-          at: sale?.createdAt || new Date().toISOString(),
+          id: row.number,
+          name: storedName(row.name) || storedName(paidSale.customerName) || shownCustomer(row.name),
+          product: row.menuProduct || row.product || paidSale.product || "",
+          period: row.period || paidSale.period || "",
+          tagihan: Number(paidSale.tagihan) || tagihan,
+          admin: Number(paidSale.adminFee) || admin,
+          denda: Number(paidSale.denda) || denda,
+          total: Number(paidSale.amount) || total,
+          sn: paidSale.sn || "",
+          ref: paidSale.clientRef || ref,
+          stand: paidSale.stand || row.stand || "",
+          tarif: paidSale.tarif || row.tarif || "",
+          daya: paidSale.daya || row.daya || "",
+          at: paidSale.createdAt || new Date().toISOString(),
         });
         paidCount += 1;
-        paidTotal += total;
+        paidTotal += Number(paidSale.amount) || total;
       }
       if (paidCount > 0) {
-        const paidRows = next.filter((bill) => bill.status === "LUNAS");
+        const paidRows = justPaid.splice(0, justPaid.length);
         const updated = groupsRef.current.map((group) => {
           if (group.id !== active.id) return group;
           const bills = group.bills.map((bill) => {
@@ -1418,7 +1511,7 @@ export function LoketKolektifPage() {
               denda: target.denda,
               note: "",
               product: bill.product || target.product,
-              period: bill.period === "Memuat" ? "Lunas" : bill.period,
+              period: target.period || (bill.period === "Memuat" ? "Lunas" : bill.period),
               checkedAt: Date.now(),
             };
           });
@@ -1427,7 +1520,6 @@ export function LoketKolektifPage() {
         revision.current += 1;
         groupsRef.current = updated;
         setGroups(updated);
-        cacheDirty.current = false;
         writeCollectiveCache(userId, updated, true);
         const job = jobRef.current;
         if (job?.groupId === active.id) {
@@ -1435,19 +1527,26 @@ export function LoketKolektifPage() {
           job.keys = job.keys.filter((key) => !paidKeys.has(key));
         }
         const savedBills = updated.find((group) => group.id === active.id)?.bills ?? next;
-        await apiFetch("/api/kolektif/bills", { method: "POST", headers: await authHeader(), body: JSON.stringify({ id: active.id, bills: savedBills, paid: true, paidCount, paidTotal }) }).catch(() => undefined);
+        cacheDirty.current = true;
+        const listed = await apiFetch("/api/kolektif/bills", { method: "POST", headers: await authHeader(), body: JSON.stringify({ id: storedGroupId(active.id), bills: savedBills, paid: true, paidCount, paidTotal }) }).catch(() => null);
+        if (listed && !listed.ok) {
+          const body = await listed.json().catch(() => ({})) as { error?: string };
+          stopped = stopped || body.error || "Daftar kolektif gagal diperbarui. Status lunas di layar tetap dan saldo tidak diubah oleh penyimpanan ini.";
+          failedCount += 1;
+        }
       }
-      if (stopped) break;
+      if (stopped && loketWalletBlocked(stopped)) break;
     }
     if (slips.length > 0) {
       printReceipts(loadPrinterSettings(loketCode), slips, identityLine(loketCode, loketName));
     }
     await apiFetch("/api/biller/sync", { method: "POST", headers: await authHeader(), body: "{}" }, 60_000).catch(() => undefined);
-    if (stopped) tell(stopped);
     setConfirmOpen(false);
     setPicked([]);
     requestRefresh();
     await load();
+    if (stopped && loketWalletBlocked(stopped)) tell(stopped);
+    else if (failedCount > 0) tell(slips.length > 0 ? `${slips.length} pelanggan lunas. ${stopped}` : stopped);
     } catch {
       tell("Pembayaran kolektif terputus. Cek status sebelum mengulang.");
     } finally {
@@ -1555,7 +1654,7 @@ export function LoketKolektifPage() {
   };
 
   const acceptAnswer = (previous: GroupBill | undefined, next: GroupBill, startedAt: number, force: boolean) => {
-    if (previous?.status === "LUNAS" && next.status !== "LUNAS" && (previous.checkedAt || 0) >= startedAt) return { bill: null as GroupBill | null, retry: false };
+    if (previous?.status === "LUNAS" && settledBill(previous) && next.status !== "LUNAS" && (previous.checkedAt || 0) >= startedAt) return { bill: null as GroupBill | null, retry: false };
     if (next.period === "Memuat") return { bill: null as GroupBill | null, retry: true };
     const soft = next.status !== "LUNAS" && (next.total || 0) < 1000 && transportInquiry(next.note || "");
     if (!force && soft && previous && previous.period !== "Memuat" && previous.period !== "Belum dicek" && ((previous.total || 0) >= 1000 || previous.status === "LUNAS" || (previous.tagihan || 0) >= 1000)) {
@@ -1627,24 +1726,24 @@ export function LoketKolektifPage() {
       const denda = money.denda;
       const admin = money.admin || (money.total >= 1000 ? chosenAdmin : 0);
       const principal = tagihan >= 1000 ? tagihan : 0;
-      const paid = alreadyPaid(message, statusText);
+      const remotePaid = alreadyPaid(message, statusText);
       const limited = /limitasi transaksi|membatasi cek transaksi|coba\s+\d+\s*menit/i.test(message);
       if (limited && inquiryPauseUntil.current < Date.now() + 20_000) inquiryPauseUntil.current = Date.now() + 60_000;
       const transport = transportInquiry(message) || (!ok && principal < 1000 && !message);
       const retry = limited || transport;
-      const unavailable = !transport && !paid && (billUnavailable(message) || (principal < 1000 && ok && !hardInquiryFailure(message)));
-      const due = !paid && !unavailable && principal >= 1000;
+      const unavailable = !transport && !remotePaid && (billUnavailable(message) || (principal < 1000 && ok && !hardInquiryFailure(message)));
+      const due = !remotePaid && !unavailable && principal >= 1000;
       const dueAdmin = due ? (admin || chosenAdmin) : 0;
       const dueTotal = due ? principal + denda + dueAdmin : 0;
       bill = {
         number: row.number,
         name: preferShownName(storedName(String(quote.customerName || "")), row.name),
         product: row.product || "",
-        period: retry ? "Memuat" : String(quote.period || (due ? "Tagihan" : paid ? "Lunas" : "-")),
+        period: retry ? "Memuat" : String(quote.period || (due ? "Tagihan" : "-")),
         ...keepMeter({ tarif: String(quote.tarif || ""), daya: String(quote.daya || ""), stand: String(quote.stand || "") }, meterReading(quote)),
         total: dueTotal,
-        status: paid ? "LUNAS" : due ? "BL LNS" : "LAINNYA",
-        note: retry ? message : paid ? "LUNAS" : due ? "" : unavailable ? "BELUM TERSEDIA" : inquiryFailure(message),
+        status: due ? "BL LNS" : "LAINNYA",
+        note: retry ? message : remotePaid ? "Sudah terbayar di biller. Saldo loket tidak dipotong." : due ? "" : unavailable ? "BELUM TERSEDIA" : inquiryFailure(message),
         sku: String(body.buyerSkuCode || catalog?.sku || ""),
         providerRef: String(body.providerRef || ""),
         provider: String(body.provider || body.billerUsed || ""),
@@ -1826,7 +1925,7 @@ export function LoketKolektifPage() {
       const key = memberKey(member);
       if (keys && !keys.has(key)) continue;
       const bill = findBill(active.bills, member, active.members);
-      if (bill?.status === "LUNAS" || alreadyPaid(bill?.note || "")) continue;
+      if (bill?.status === "LUNAS" && settledBill(bill)) continue;
       if (bill && billKind(priceBill(bill, plnAdmin)) === "due") continue;
       targets.push(key);
     }
