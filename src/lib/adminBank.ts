@@ -1,8 +1,8 @@
-import { collectiveTab, effectiveAdmin, foldLabel, lockedPrepaidAdmin } from "@/lib/billerCatalog";
+import { ADMIN_BANK_OPTIONS, collectiveTab, effectiveAdmin, foldLabel, lockedPrepaidAdmin } from "@/lib/billerCatalog";
 
 export { effectiveAdmin, lockedPrepaidAdmin };
 
-export const ADMIN_FEES = [4800, 4900, 5000, 5500, 6000, 6500, 7000, 7500, 8000, 8500, 9000, 10000, 11000, 12000, 13000, 14000, 15000];
+export const ADMIN_FEES: number[] = [...ADMIN_BANK_OPTIONS];
 
 export const BILLER_ADMIN: Record<string, number> = {
   Pulsa: 1500,

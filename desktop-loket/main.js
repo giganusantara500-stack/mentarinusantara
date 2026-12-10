@@ -264,35 +264,31 @@ function firmDraftLine(value) {
   return /TOTAL|RPTAG|RP TAG|NOMINAL|ADMIN BANK|TARIF\/DAYA|STAND METER|TAGIHAN LISTRIK|TOKEN LISTRIK|NONTAGLIS|SEGI PELUNASAN|SEGI PEMBELIAN|STRUK PEMBAYARAN|STRUK PEMBELIAN/.test(value) || /^\s*\d{4,10}-\d{4,10}\s*$/.test(value);
 }
 
-function draftPitch(lineCount, unit) {
-  const shortest = Math.floor(unit);
-  let spacing = 36;
-  if (lineCount * spacing > shortest - 8) spacing = Math.max(30, Math.floor((shortest - 8) / Math.max(1, lineCount)));
-  return spacing;
-}
-
 function draftBuffer(text, lineCount, heightMm) {
   const slips = String(text || "").split("\f").map((item) => item.replace(/^\n+|\n+$/g, "")).filter((item) => /[A-Za-z0-9]/.test(item));
   const unit = (heightMm * 216) / 25.4;
-  const spacing = draftPitch(lineCount, unit);
-  const chunks = [Buffer.from([0x1b, 0x40, 0x1b, 0x4f, 0x1b, 0x78, 0x00, 0x1b, 0x55, 0x00, 0x1b, 0x50, 0x12, 0x1b, 0x46, 0x1b, 0x33, spacing])];
+  const chunks = [Buffer.from([0x1b, 0x40, 0x1b, 0x4f, 0x1b, 0x6c, 0x00, 0x1b, 0x78, 0x00, 0x1b, 0x55, 0x00, 0x1b, 0x50, 0x12, 0x1b, 0x46])];
   let cursor = 0;
   slips.forEach((slip, index) => {
     const end = Math.round((index + 1) * unit);
-    let pad = Math.max(0, end - cursor - lineCount * spacing);
-    cursor = end;
+    const budget = Math.max(lineCount, end - cursor);
+    const base = Math.floor(budget / lineCount);
+    let rest = budget - base * lineCount;
+    let used = 0;
     const rows = slip.split("\n");
     for (let row = 0; row < lineCount; row += 1) {
+      let step = base + (rest > 0 ? 1 : 0);
+      if (rest > 0) rest -= 1;
+      if (row === lineCount - 1) step = Math.max(1, budget - used);
+      step = Math.max(1, Math.min(255, step));
+      used += step;
       const line = asciiLine(rows[row] || "");
       if (line && firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x45]));
-      chunks.push(Buffer.from(`${line}\r\n`, "ascii"));
+      chunks.push(Buffer.from(`${line}\r`, "ascii"));
       if (line && firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x46]));
-    }
-    while (pad > 0) {
-      const step = Math.min(255, pad);
       chunks.push(Buffer.from([0x1b, 0x4a, step]));
-      pad -= step;
     }
+    cursor = end;
   });
   return Buffer.concat(chunks);
 }

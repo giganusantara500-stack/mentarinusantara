@@ -218,12 +218,16 @@ function isPaid(status: string) {
 }
 
 function groupMoney(group: { amount: number; denda: number; admin: number; collfee: number; total: number }[]) {
+  const amount = group.reduce((sum, row) => sum + finiteNumber(row.total), 0);
+  const tagihan = group.reduce((sum, row) => sum + finiteNumber(row.amount), 0);
+  const denda = group.reduce((sum, row) => sum + finiteNumber(row.denda), 0);
+  const collfee = group.reduce((sum, row) => sum + finiteNumber(row.collfee), 0);
   return {
-    amount: group.reduce((sum, row) => sum + finiteNumber(row.total), 0),
-    tagihan: group.reduce((sum, row) => sum + finiteNumber(row.amount), 0),
-    denda: group.reduce((sum, row) => sum + finiteNumber(row.denda), 0),
-    admin: group.reduce((sum, row) => sum + finiteNumber(row.admin), 0),
-    collfee: group.reduce((sum, row) => sum + finiteNumber(row.collfee), 0),
+    amount,
+    tagihan,
+    denda,
+    admin: Math.max(0, amount - tagihan - denda),
+    collfee,
   };
 }
 

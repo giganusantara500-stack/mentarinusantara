@@ -71,20 +71,22 @@ function shortPeriod(token: string) {
   return `${label} ${match[1].slice(2)}`;
 }
 
-export const FEE_PER_SHEET_CAP = 8_000;
+export const FEE_PER_SHEET_CAP = 15_800;
 
 export function saneMentariFee(input: { amount: number; profit: number; providerCost: number; adminFee: number; sheets?: number }) {
   const sheets = Math.max(1, Math.round(input.sheets || 1) || 1);
-  const cap = FEE_PER_SHEET_CAP * sheets;
+  const ceiling = FEE_PER_SHEET_CAP * sheets;
   const amount = Math.max(0, Math.round(input.amount) || 0);
   const profit = Math.max(0, Math.round(input.profit) || 0);
   const cost = Math.max(0, Math.round(input.providerCost) || 0);
   const admin = Math.max(0, Math.round(input.adminFee) || 0);
-  const fromCost = cost > 0 && cost < amount ? amount - cost : 0;
-  const fits = (value: number) => value > 0 && value <= cap;
-  if (fits(profit)) return profit;
-  if (fits(fromCost)) return fromCost;
-  if (fits(admin)) return admin;
+  const charged = admin > 0 && admin <= ceiling ? admin : 0;
+  let spread = cost > 0 && cost < amount ? amount - cost : 0;
+  if (spread > ceiling) spread = 0;
+  if (charged > 0 && spread > charged) spread = charged;
+  if (spread > 0) return spread;
+  if (profit > 0 && profit <= ceiling && (charged === 0 || profit <= charged)) return profit;
+  if (charged > 0 && profit > ceiling) return charged;
   return 0;
 }
 
@@ -105,12 +107,13 @@ export function compactMonths(period: string) {
 }
 
 export function receiptSheets<T extends { period: string; tagihan: number; denda: number; admin: number; total: number }>(bill: T): T[] {
+  const admin = Math.max(0, Math.round(bill.admin) || 0);
   const slices = expandBillRows({
     period: bill.period,
     lines: [],
     amount: Math.round(bill.tagihan) || 0,
     denda: Math.round(bill.denda) || 0,
-    collfee: Math.round(bill.admin) || 0,
+    collfee: 0,
   });
   const labelOf = (period: string) => {
     const token = monthTokens(period)[0];
@@ -118,7 +121,7 @@ export function receiptSheets<T extends { period: string; tagihan: number; denda
   };
   if (slices.length <= 1) {
     const token = monthTokens(bill.period || "")[0];
-    return token ? [{ ...bill, period: shortPeriod(token) }] : [bill];
+    return token ? [{ ...bill, admin, period: shortPeriod(token) }] : [{ ...bill, admin }];
   }
   const totals = allocateExact(Math.round(bill.total) || 0, slices.length);
   const sheets = slices.map((slice, index) => ({
@@ -126,7 +129,7 @@ export function receiptSheets<T extends { period: string; tagihan: number; denda
     period: labelOf(slice.period),
     tagihan: slice.amount,
     denda: slice.denda,
-    admin: slice.collfee,
+    admin,
     total: totals[index],
   }));
   const live = sheets.filter((sheet) => sheet.total > 0 || sheet.tagihan > 0);
@@ -212,6 +215,6 @@ export function applyGroupAdmin<T extends { key: string; payKey?: string; provid
   }
   return rows.map((row) => {
     const adminShare = share.get(row.key) ?? admin;
-    return { ...row, admin: adminShare, total: row.amount + row.denda + adminShare };
+    return { ...row, admin, total: row.amount + row.denda + adminShare };
   });
 }

@@ -1,4 +1,4 @@
-import { saneMentariFee, sheetCount } from "../src/lib/billQueue";
+import { FEE_PER_SHEET_CAP, saneMentariFee, sheetCount } from "../src/lib/billQueue";
 import { displayToken } from "./digiflazz";
 import { syncOpenNetworkSales } from "./biller";
 import type { LedgerEnv } from "./ledger";
@@ -300,7 +300,7 @@ async function feeSheet(env: LedgerEnv, search: string) {
     const sheets = Number(row.sheets) || 0;
     const fee = Number(row.fee_total) || 0;
     const each = sheets > 0 ? fee / sheets : fee;
-    if (each <= 8000) return row;
+    if (each <= FEE_PER_SHEET_CAP) return row;
     return { ...row, fee_total: 0, fee_each: 0 };
   });
   return {

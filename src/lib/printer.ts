@@ -507,7 +507,7 @@ function slipCss(spec: SheetSpec) {
   const quarter = spec.paper === "210mm 74mm";
   const font = quarter ? 11 : spec.pair ? 8 : spec.width <= 32 ? 11 : 12;
   const charMm = (font * 0.6 * 25.4) / 72;
-  const lineMm = quarter ? (36 / 216) * 25.4 : spec.bandMm / spec.lines;
+  const lineMm = spec.bandMm / spec.lines;
   const line = `${lineMm.toFixed(3)}mm`;
   const slack = quarter ? 0.1 : 0.3;
   const segiW = `${((spec.segi || SEGI_W) * charMm + slack).toFixed(2)}mm`;
@@ -603,7 +603,7 @@ function draftText(rendered: RenderedReceipts, spec: SheetSpec) {
     for (let index = 0; index < spec.lines; index += 1) {
       const segi = (left[index] || "").padEnd(spec.segi).slice(0, spec.segi);
       const struk = (right[index] || "").padEnd(spec.width).slice(0, spec.width);
-      rows.push(`${segi}${" ".repeat(gap)}${struk}`.trimEnd());
+      rows.push(`${segi}${" ".repeat(gap)}${struk}`.slice(0, spec.segi + gap + spec.width));
     }
     return rows.join("\n");
   }).filter(Boolean).join("\f");

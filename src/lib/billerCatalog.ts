@@ -198,6 +198,7 @@ export function faceValue(label: string) {
   return 0;
 }
 
+export const ADMIN_BANK_OPTIONS = [4800, 5800, 6800, 7800, 8800, 9800, 10800, 15800] as const;
 export const LOCKED_PREPAID_ADMIN = 15000;
 const LOCKED_PREPAID_FACES = new Set([10_000_000, 50_000_000]);
 
@@ -215,11 +216,18 @@ export function lockedPrepaidAdmin(label: string) {
   return LOCKED_PREPAID_FACES.has(plnTokenFace(label)) ? LOCKED_PREPAID_ADMIN : null;
 }
 
+function usesPlnAdminList(category: string, product: string) {
+  const key = foldLabel(`${category} ${product}`);
+  if (/\b(pdam|bpjs|telkom|halo|indihome|internet|pertagas)\b/.test(key)) return false;
+  return /\bpln\b/.test(key) || /\blistrik\b/.test(key);
+}
+
 export function effectiveAdmin(category: string, product: string, chosen: number) {
   const locked = lockedPrepaidAdmin(`${category} ${product}`);
   if (locked != null) return locked;
   const fee = Math.round(Number(chosen) || 0);
-  return fee > 0 ? fee : 0;
+  if (!usesPlnAdminList(category, product)) return fee > 0 ? fee : 0;
+  return (ADMIN_BANK_OPTIONS as readonly number[]).includes(fee) ? fee : ADMIN_BANK_OPTIONS[0];
 }
 
 export function productsFor(category: string) {

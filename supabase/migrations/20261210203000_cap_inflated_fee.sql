@@ -1,7 +1,7 @@
--- Fee sukses yang lebih besar dari Rp8.000 per lembar dianggap rusak.
--- Nilai tagihan tidak boleh tercatat sebagai fee. Sisa yang sah memakai
--- admin bank bila admin itu sendiri masih dalam batas. Kelebihan ditarik
--- dari akun fee. Aman dijalankan dua kali.
+-- Fee sah adalah selisih harga jual dan biaya H2H, paling besar admin
+-- yang ditagihkan loket. Admin loket paling tinggi Rp15.800 per lembar.
+-- Nilai tagihan yang tersimpan sebagai laba diturunkan. Kelebihannya
+-- ditarik dari akun fee. Aman dijalankan dua kali. Saldo loket tidak dipotong.
 
 CREATE OR REPLACE FUNCTION public.ledger_cap_inflated_fee(p_actor uuid, p_sale uuid)
 RETURNS jsonb
@@ -15,6 +15,7 @@ DECLARE
   sheets integer := 1;
   limit_fee bigint;
   admin_fee bigint := 0;
+  spread bigint := 0;
   new_profit bigint;
   excess bigint;
   take bigint;
@@ -31,13 +32,23 @@ BEGIN
     sheets := public.bill_sheets(COALESCE(sale.period, ''), sale.amount, sale.status);
   END IF;
   IF sheets < 1 THEN sheets := 1; END IF;
-  limit_fee := 8000 * sheets;
-  IF COALESCE(sale.profit, 0) <= limit_fee THEN
-    RETURN jsonb_build_object('released', 0, 'reason', 'within-cap', 'profit', sale.profit);
-  END IF;
+  limit_fee := 15800 * sheets;
   admin_fee := COALESCE((to_jsonb(sale)->>'admin_fee')::bigint, 0);
   IF admin_fee < 0 OR admin_fee > limit_fee THEN admin_fee := 0; END IF;
-  new_profit := admin_fee;
+  IF COALESCE(sale.cost_price, 0) > 0 AND sale.cost_price < sale.amount THEN
+    spread := sale.amount - sale.cost_price;
+  END IF;
+  IF spread > limit_fee THEN spread := 0; END IF;
+  IF admin_fee > 0 AND spread > admin_fee THEN spread := admin_fee; END IF;
+  IF spread = 0 AND admin_fee > 0 AND COALESCE(sale.profit, 0) > admin_fee THEN
+    spread := admin_fee;
+  ELSIF spread = 0 AND COALESCE(sale.profit, 0) > 0 AND sale.profit <= limit_fee AND (admin_fee = 0 OR sale.profit <= admin_fee) THEN
+    spread := sale.profit;
+  END IF;
+  new_profit := spread;
+  IF new_profit >= COALESCE(sale.profit, 0) THEN
+    RETURN jsonb_build_object('released', 0, 'reason', 'kept', 'profit', sale.profit);
+  END IF;
   excess := sale.profit - new_profit;
 
   FOR entry IN
@@ -66,7 +77,7 @@ BEGIN
         sale.user_id::text,
         'produksi',
         'fee',
-        'Pengembalian fee yang melebihi admin wajar ' || COALESCE(sale.invoice_code, sale.id::text),
+        'Pengembalian fee di atas admin loket ' || COALESCE(sale.invoice_code, sale.id::text),
         COALESCE(entry.idempotency_key, entry.id::text) || ':cap'
       );
       released := released + take;
@@ -96,9 +107,8 @@ BEGIN
     SELECT id, user_id
     FROM public.transactions
     WHERE status = 'success'
-      AND COALESCE(channel, 'production') <> 'simulation'
       AND COALESCE(amount, 0) >= 1000
-      AND COALESCE(profit, 0) > 8000
+      AND COALESCE(profit, 0) > 15800
   LOOP
     PERFORM public.ledger_cap_inflated_fee(row.user_id, row.id);
   END LOOP;

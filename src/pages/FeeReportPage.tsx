@@ -232,13 +232,16 @@ export function FeeReportPage() {
   } catch {
     bounds = { from: "", to: "" };
   }
-  const book = lines.map((line) => (
-    line.sheets > 0 && line.fee / line.sheets > 8000
-      ? { ...line, fee: 0, feeEach: 0, note: line.note || "Fee tersimpan melebihi Rp8.000 per lembar dan tidak dihitung." }
-      : line
-  ));
+  const book = lines;
   const totals = sumFee(book);
   const tree = buildFeeTree(book);
+  const mitraShares = tree.map((mitra) => ({ name: mitra.name, sheets: mitra.sheets, fee: mitra.fee }));
+  const subShares = tree.flatMap((mitra) => mitra.subs.map((sub) => ({
+    mitra: mitra.name,
+    name: sub.name,
+    sheets: sub.sheets,
+    fee: sub.fee,
+  })));
   const origins = tree
     .flatMap((mitra) => mitra.subs.flatMap((sub) => sub.lokets.map((loket) => ({
       mitra: mitra.name,
@@ -254,7 +257,7 @@ export function FeeReportPage() {
   const cards = [
     ["Total Lembar", String(totals.sheets), "Transaksi Sukses"],
     ["Total Bruto", formatRupiah(totals.gross), "Nilai jual Sukses"],
-    ["Total Fee", formatRupiah(totals.fee), "Fee terealisasi"],
+    ["Total Fee", formatRupiah(totals.fee), "Selisih admin dan H2H, untuk dibagikan"],
     ["Total OS", formatRupiah(totals.os), "Pending, belum fee"],
   ];
 
@@ -324,9 +327,50 @@ export function FeeReportPage() {
         ))}
       </div>
 
+      <Card className="mb-4 p-4">
+        <h2 className="text-sm font-bold text-stone-950">Bagian jenjang {monthLabel(month)}</h2>
+        <p className="mt-1 text-xs leading-5 text-stone-600">
+          Fee terbentuk dari selisih admin yang dipilih loket dan biaya H2H, dihitung pada lembar sukses.
+          Angka Mitra dan Sub Mitra adalah jumlah jaringan di bawahnya, bukan potongan tambahan.
+          Total yang dibagikan di awal bulan adalah satu angka: {formatRupiah(totals.fee)}. Kas fee ada di Super Admin.
+        </p>
+        <div className="mt-3 grid gap-3 lg:grid-cols-2">
+          <div className="overflow-hidden rounded-lg border border-amber-100">
+            <div className="bg-stone-950 px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-amber-100">Mitra</div>
+            <table className="w-full text-left text-sm">
+              <tbody>
+                {mitraShares.length === 0 && <tr><td className="px-3 py-4 text-slate-500">Belum ada fee sukses.</td></tr>}
+                {mitraShares.map((row) => (
+                  <tr key={row.name} className="border-t border-amber-100">
+                    <td className="px-3 py-2 font-semibold text-stone-950">{row.name}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{row.sheets} lembar</td>
+                    <td className="px-3 py-2 text-right font-semibold tabular-nums text-amber-800">{formatRupiah(row.fee)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="overflow-hidden rounded-lg border border-amber-100">
+            <div className="bg-stone-950 px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-amber-100">Sub Mitra</div>
+            <table className="w-full text-left text-sm">
+              <tbody>
+                {subShares.length === 0 && <tr><td className="px-3 py-4 text-slate-500">Belum ada fee sukses.</td></tr>}
+                {subShares.map((row) => (
+                  <tr key={`${row.mitra}-${row.name}`} className="border-t border-amber-100">
+                    <td className="px-3 py-2 text-stone-950"><span className="font-semibold">{row.name}</span><div className="text-[11px] text-stone-500">{row.mitra}</div></td>
+                    <td className="px-3 py-2 text-right tabular-nums">{row.sheets} lembar</td>
+                    <td className="px-3 py-2 text-right font-semibold tabular-nums text-amber-800">{formatRupiah(row.fee)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </Card>
+
       <Card className="mb-4 overflow-hidden">
         <div className="border-b border-amber-100 bg-amber-50 px-4 py-3">
-          <h2 className="text-sm font-bold text-stone-950">Asal fee {monthLabel(month)}</h2>
+          <h2 className="text-sm font-bold text-stone-950">Asal fee per loket {monthLabel(month)}</h2>
           <p className="text-xs text-stone-600">Total fee masuk {formatRupiah(totals.fee)} dari {totals.sheets} lembar sukses. Tiap baris adalah satu loket beserta mitra dan sub mitranya.</p>
         </div>
         <div className="max-h-80 overflow-auto">
