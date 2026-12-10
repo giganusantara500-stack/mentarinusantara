@@ -624,7 +624,6 @@ function reportPrintProblem(quiet: boolean, detail: string | { message?: string;
 function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, silent: boolean, plain = "", lazyMarkup?: () => string, quiet = false) {
   const desktop = window.loketDesktop;
   if (!desktop) return false;
-  const quarter = spec.paper === "210mm 74mm";
   if (!printerName.trim()) {
     reportPrintProblem(quiet, "Printer belum dipilih. Buka menu Setting, pilih printer, lalu ulangi Cetak Ulang.");
     return false;
@@ -646,10 +645,14 @@ function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, si
   };
   void (async () => {
     try {
-      if (silent && quarter && plain.trim() && desktop.printRaw) {
+      if (silent && plain.trim() && desktop.printRaw) {
         try {
           const raw = await desktop.printRaw(payload);
           if (raw?.ok) return;
+          if (printerName.trim()) {
+            const fallback = await desktop.printRaw({ ...payload, deviceName: "" });
+            if (fallback?.ok) return;
+          }
         } catch {
           /* Jalur RAW gagal; lanjut ke pengirim struk yang sama. */
         }

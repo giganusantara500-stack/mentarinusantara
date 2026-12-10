@@ -282,7 +282,8 @@ export async function rajabillerSkuCall(input: {
   const response = await postRajabiller(input.action, body, timeout);
   const bill = billFromRajabiller(response.json, input.product, input.customerNumber, input.sellAdmin, response.httpStatus, input.paying);
   bill.sku = input.produk;
-  if (!bill.ref) bill.ref = input.ref;
+  if (input.ref) bill.ref = input.ref;
+  else if (!bill.ref) bill.ref = input.ref;
   const tail = input.ref.replace(/[^a-z0-9]/gi, "").slice(-6) || "------";
   console.log(`[h2h] rajabiller ${input.action} ${input.produk} id···${input.customerNumber.slice(-4)} ref···${tail} trxid=${bill.serial || "-"} rc=${bill.rc || "-"} ${bill.phase} token=${bill.token ? "ada" : "kosong"}`);
   return bill;

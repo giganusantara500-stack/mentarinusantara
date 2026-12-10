@@ -299,7 +299,7 @@ function draftBuffer(text, lineCount, heightMm) {
       const line = asciiLine(rows[row] || "");
       if (line && firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x45]));
       chunks.push(Buffer.from([0x1b, 0x33, step]));
-      chunks.push(Buffer.from(`${line}\n`, "ascii"));
+      chunks.push(Buffer.from(`${line}\r\n`, "ascii"));
       if (line && firmDraftLine(line)) chunks.push(Buffer.from([0x1b, 0x46]));
     }
     cursor = end;
@@ -641,11 +641,17 @@ async function sendDraftJob(page, job) {
   const printers = await printerList(page);
   const device = matchPrinter(printers, wanted);
   const deviceName = device && device.name ? device.name : "";
-  if (deviceName && deviceName !== firstName) {
-    const sent = await sendRawDraft(deviceName, buffer);
+  const fallbackNames = [];
+  if (deviceName && deviceName !== firstName) fallbackNames.push(deviceName);
+  const epson = printers.find((item) => /epson|lx-?300|lx-?310|lq-?310/i.test(`${item.name || ""} ${item.displayName || ""}`));
+  if (epson && epson.name && epson.name !== firstName && epson.name !== deviceName) fallbackNames.push(epson.name);
+  const fallback = printers.find((item) => item.isDefault);
+  if (fallback && fallback.name && fallback.name !== firstName && fallback.name !== deviceName && (!epson || fallback.name !== epson.name)) fallbackNames.push(fallback.name);
+  for (const name of fallbackNames) {
+    const sent = await sendRawDraft(name, buffer);
     if (sent.ok) {
-      draftPrinterAlias.set(wanted, deviceName);
-      return { ok: true, printer: deviceName, reason: sent.reason };
+      if (wanted) draftPrinterAlias.set(wanted, name);
+      return { ok: true, printer: name, reason: sent.reason };
     }
     reason = sent.reason || reason;
   }
@@ -669,13 +675,12 @@ async function printRawJob(event, raw) {
   const page = pageContents();
   if (!page || !fromLoketPage(event)) return { ok: false, reason: "Klik Tes Print tidak sampai ke pengirim RAW." };
   const text = raw && typeof raw.text === "string" ? raw.text : "";
-  const widthMm = Number(raw && raw.widthMm);
   const heightMm = Number(raw && raw.heightMm);
   const deviceName = raw && typeof raw.deviceName === "string" ? raw.deviceName.trim().slice(0, 120) : "";
   const lines = Math.max(8, Math.min(40, Number(raw && raw.lines) || 16));
   if (!/[A-Za-z0-9]/.test(text)) return { ok: false, reason: "Data struk kosong, tidak dikirim ke printer." };
-  if (!(Math.abs(widthMm - 210) < 0.2 && Math.abs(heightMm - 74) < 0.2)) return { ok: false, reason: "Ukuran struk bukan 210mm x 74mm, tidak dikirim ke spooler RAW." };
-  return sendDraftJob(page, { text, lines, heightMm, deviceName });
+  const height = Number.isFinite(heightMm) && heightMm >= 20 && heightMm <= 400 ? heightMm : 74;
+  return sendDraftJob(page, { text, lines, heightMm: height, deviceName });
 }
 
 let printQueue = Promise.resolve();

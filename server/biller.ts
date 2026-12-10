@@ -123,6 +123,9 @@ function sameCustomerDigits(left: string, right: string) {
   const b = right.replace(/\D/g, "");
   if (a.length < 5 || b.length < 5) return false;
   if (a === b) return true;
+  const short = a.length <= b.length ? a : b;
+  const long = a.length <= b.length ? b : a;
+  if (short.length >= 6 && (long.endsWith(short) || long.includes(short))) return true;
   const size = Math.min(12, a.length, b.length);
   return size >= 8 && a.slice(-size) === b.slice(-size);
 }
@@ -141,11 +144,11 @@ function settledSameBill(row: StoredDigiSale, input: PayInput) {
   return periodMatches(row.provider_response?.period || "", input.period || "");
 }
 
-function freshPayRef(clientKey: string, used: string, input: PayInput) {
-  const stamp = (specificPeriod(input.period || "") || "baru").replace(/[^a-z0-9]/gi, "").slice(0, 16) || "baru";
-  const preferred = clientKey && clientKey !== used ? clientKey : `${used}${stamp}`;
-  const nextKey = preferred.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 80);
-  return nextKey && nextKey !== used ? nextKey : `${used.slice(0, 62)}${stamp}`.slice(0, 80);
+function uniquePayRef(used: string) {
+  const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const base = String(used || "pay").replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 46);
+  const next = `${base}n${stamp}`.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 80);
+  return next && next !== used ? next : `payn${stamp}`.slice(0, 80);
 }
 
 function inquiryCustomer(category: string, product: string, value: string) {
@@ -618,11 +621,7 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
     try {
       const prior = await findDigiflazzSale(env, providerKey, actorId);
       if (prior && (prior.status === "success" || prior.status === "refunded" || prior.status === "simulated") && !settledSameBill(prior, input)) {
-        trustQuotedBill = false;
-        const stamp = (specificPeriod(input.period || "") || "baru").replace(/[^a-z0-9]/gi, "").slice(0, 16) || "baru";
-        const preferred = clientKey && clientKey !== providerKey ? clientKey : `${providerKey}${stamp}`;
-        const nextKey = preferred.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 80);
-        refId = nextKey && nextKey !== providerKey ? nextKey : `${providerKey.slice(0, 62)}${stamp}`.slice(0, 80);
+        refId = uniquePayRef(providerKey || clientKey);
         console.log(`[bayar] tagihan baru, kunci lama tidak dipakai ref···${refId.slice(-6)}`);
       }
     } catch {
@@ -708,15 +707,16 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
     if (!reusable) {
       const reason = !sameCustomer ? "pelanggan" : !samePeriod ? "periode" : already !== "success" ? already : "nominal";
       if (!allowFresh) {
+        console.log(`[bayar] referensi lama bukan tagihan ini (${reason}), saldo tidak diubah`);
         return {
-          error: reason === "periode" ? "Pembayaran lama untuk periode lain tidak dipakai. Saldo tidak berubah." : "Pembayaran lama tidak dipakai untuk pelanggan ini. Saldo tidak berubah.",
+          error: "Pembayaran belum tercatat. Cek status sebelum mengulang. Saldo tidak berubah.",
           status: 409,
           balance: pending.balance ?? await walletBalance(env, actorId),
           paymentStatus: "failed" as PaymentStatus,
           mode,
         };
       }
-      const freshRef = freshPayRef(clientKey, refId, input);
+      const freshRef = uniquePayRef(refId || clientKey);
       console.log(`[bayar] referensi lama bukan tagihan ini (${reason}), lanjut ke biller ref···${freshRef.slice(-6)}`);
       return runBillerPayment(env, actorId, mode, { ...input, providerRef: "", clientRef: freshRef }, false);
     }
