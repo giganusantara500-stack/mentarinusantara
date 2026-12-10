@@ -278,10 +278,15 @@ function firmDraftLine(value) {
   return /TOTAL|RPTAG|RP TAG|NOMINAL|ADMIN BANK|TARIF\/DAYA|STAND METER|IDPEL|TAGIHAN LISTRIK|TOKEN LISTRIK|NONTAGLIS|SEGI PELUNASAN|SEGI PEMBELIAN|STRUK PEMBAYARAN|STRUK PEMBELIAN/.test(value) || /^\s*\d{4,10}-\d{4,10}\s*$/.test(value);
 }
 
+let draftPrimed = false;
+
 function draftBuffer(text, lineCount, heightMm) {
   const slips = String(text || "").split("\f").map((item) => item.replace(/^\n+|\n+$/g, "")).filter((item) => /[A-Za-z0-9]/.test(item));
   const unit = (heightMm * 216) / 25.4;
-  const chunks = [Buffer.from([0x1b, 0x40, 0x1b, 0x4f, 0x1b, 0x6c, 0x00, 0x1b, 0x78, 0x00, 0x1b, 0x55, 0x00, 0x1b, 0x50, 0x12, 0x1b, 0x46])];
+  const init = draftPrimed
+    ? [0x1b, 0x4f, 0x1b, 0x6c, 0x00, 0x1b, 0x78, 0x00, 0x1b, 0x55, 0x00, 0x1b, 0x50, 0x12, 0x1b, 0x46]
+    : [0x1b, 0x40, 0x1b, 0x4f, 0x1b, 0x6c, 0x00, 0x1b, 0x78, 0x00, 0x1b, 0x55, 0x00, 0x1b, 0x50, 0x12, 0x1b, 0x46];
+  const chunks = [Buffer.from(init)];
   let cursor = 0;
   slips.forEach((slip, index) => {
     const end = Math.round((index + 1) * unit);
@@ -326,7 +331,7 @@ function explainSpool(line, printerName) {
 function spoolScriptFile() {
   const dir = path.join(app.getPath("userData"), "print");
   fs.mkdirSync(dir, { recursive: true });
-  const dest = path.join(dir, "raw-spool-v4.ps1");
+  const dest = path.join(dir, "raw-spool-v5.ps1");
   fs.copyFileSync(path.join(__dirname, "raw-spool.ps1"), dest);
   return dest;
 }
@@ -432,14 +437,14 @@ async function sendRawDraft(printerName, buffer) {
       const text = String(line).trim();
       if (text.startsWith("OK PORT")) {
         const bytes = text.split(/\s+/)[2] || String(buffer.length);
-        return { ok: true, reason: `Masuk port Windows: ${printerName}. ${bytes} byte.` };
+        return { ok: true, printer: printerName, reason: `Masuk port Windows: ${printerName}. ${bytes} byte.` };
       }
       const split = text.slice(2).split("|");
       const head = (split[0] || "").trim().split(/\s+/);
       const actual = (split[1] || printerName).trim() || printerName;
       const jobId = head[0] || "-";
       const bytes = head[1] || String(buffer.length);
-      return { ok: true, reason: `Masuk spooler Windows: ${actual}. Antrian job ${jobId}, ${bytes} byte.` };
+      return { ok: true, printer: actual, reason: `Masuk spooler Windows: ${actual}. Antrian job ${jobId}, ${bytes} byte.` };
     }
     return { ok: false, reason: explainSpool(line, printerName) };
   } catch (error) {
@@ -630,9 +635,14 @@ async function sendDraftJob(_page, job) {
   const target = (wanted && draftPrinterAlias.get(wanted)) || wanted;
   if (!target) return { ok: false, reason: "Printer belum dipilih.", printer: "" };
   const sent = await sendRawDraft(target, buffer);
-  if (sent.ok && wanted) draftPrinterAlias.set(wanted, target);
-  if (!sent.ok) logPrint("draft langsung gagal", { printer: target, reason: sent.reason });
-  return sent.ok ? { ok: true, printer: target, reason: sent.reason } : { ok: false, reason: sent.reason, printer: target };
+  if (sent.ok) {
+    draftPrimed = true;
+    const actual = sent.printer || target;
+    if (wanted) draftPrinterAlias.set(wanted, actual);
+    return { ok: true, printer: actual, reason: sent.reason };
+  }
+  logPrint("draft langsung gagal", { printer: target, reason: sent.reason });
+  return { ok: false, reason: sent.reason, printer: target };
 }
 
 async function printSlipJob(event, raw) {

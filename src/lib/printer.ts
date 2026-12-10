@@ -283,7 +283,7 @@ function shrinkStand(value: string, room: number) {
   return clip(shown, Math.max(1, room));
 }
 
-function plnTopRows(width: number, idpel: string, month: string, tariff: string, stand: string, denda = "") {
+function plnTopRows(width: number, idpel: string, month: string, tariff: string, stand: string, denda = "", name = "") {
   const id = (plain(idpel) || "-").toUpperCase();
   const bl = (plain(month) || "-").toUpperCase();
   let tf = (plain(tariff) || "-").toUpperCase().replace(/\s+/g, "");
@@ -313,7 +313,9 @@ function plnTopRows(width: number, idpel: string, month: string, tariff: string,
   const rows = [idRow, standRow];
   const fine = plain(denda);
   if (fine && fine !== "0" && fine !== "-" && fine !== "Rp0") {
-    rows.push(`${" ".repeat(start)}${right("DENDA: ", fine)}`.padEnd(width).slice(0, width));
+    const namaLine = field("NAMA", name, 11, width);
+    const dendaText = right("DENDA: ", fine);
+    rows.push(`${namaLine.slice(0, start)}${dendaText}`.padEnd(width).slice(0, width));
   }
   return rows;
 }
@@ -409,10 +411,11 @@ function strukLines(bill: ReceiptBill, width: number) {
   if (kind === "pln-post" || kind === "pln-nontaglis") {
     const facts = plnFacts(bill);
     const money = plnAmounts(bill);
+    const fineText = money.denda > 0 ? rupiah(money.denda) : "";
     const rows = [
       ...head,
-      ...plnTopRows(width, bill.id, facts.month, facts.tariff, facts.stand, money.denda > 0 ? rupiah(money.denda) : ""),
-      field("NAMA", bill.name, 11, width),
+      ...plnTopRows(width, bill.id, facts.month, facts.tariff, facts.stand, fineText, fineText ? bill.name : ""),
+      ...(fineText ? [] : [field("NAMA", bill.name, 11, width)]),
       field("RP TAG", rupiah(money.tagihan), 11, width),
       field("ADMIN BANK", rupiah(money.admin), 11, width),
       field("TOTAL BAYAR", rupiah(money.total), 11, width),

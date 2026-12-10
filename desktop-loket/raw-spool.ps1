@@ -196,6 +196,35 @@ public class MentariRawSend {
       Marshal.FreeHGlobal(info);
     }
   }
+  static IntPtr sessionHandle = IntPtr.Zero;
+  static string sessionPrinter = "";
+  static void releaseSession() {
+    if (sessionHandle == IntPtr.Zero) return;
+    ClosePrinter(sessionHandle);
+    sessionHandle = IntPtr.Zero;
+    sessionPrinter = "";
+  }
+  static string writeDoc(IntPtr handle, string exact, string port, byte[] data, out int startCode) {
+    startCode = 0;
+    int startError;
+    int job = startRawDoc(handle, out startError);
+    if (job == 0) {
+      startCode = startError;
+      return "START GetLastError " + win32(startCode) + " name=" + exact + " port=" + port + " datatype=RAW";
+    }
+    if (!StartPagePrinter(handle)) {
+      int code = Marshal.GetLastWin32Error();
+      EndDocPrinter(handle);
+      return "PAGE " + win32(code) + " name=" + exact;
+    }
+    int written;
+    bool ok = WritePrinter(handle, data, data.Length, out written);
+    int writeCode = ok ? 0 : Marshal.GetLastWin32Error();
+    EndPagePrinter(handle);
+    EndDocPrinter(handle);
+    if (!ok || written != data.Length) return "WRITE " + written + "/" + data.Length + " " + win32(writeCode) + " name=" + exact;
+    return "OK " + job + " " + written + " | " + exact;
+  }
   static string sendOne(string exact, string port, byte[] data, out int startCode) {
     startCode = 0;
     IntPtr handle;
@@ -204,30 +233,24 @@ public class MentariRawSend {
       string rawOpen = tryOpen(exact, true, out handle);
       if (rawOpen != null) return "OPEN " + plainOpen + " name=" + exact + " port=" + port;
     }
-    try {
-      int startError;
-      int job = startRawDoc(handle, out startError);
-      if (job == 0) {
-        startCode = startError;
-        return "START GetLastError " + win32(startCode) + " name=" + exact + " port=" + port + " datatype=RAW";
-      }
-      if (!StartPagePrinter(handle)) {
-        int code = Marshal.GetLastWin32Error();
-        EndDocPrinter(handle);
-        return "PAGE " + win32(code) + " name=" + exact;
-      }
-      int written;
-      bool ok = WritePrinter(handle, data, data.Length, out written);
-      int writeCode = ok ? 0 : Marshal.GetLastWin32Error();
-      EndPagePrinter(handle);
-      EndDocPrinter(handle);
-      if (!ok || written != data.Length) return "WRITE " + written + "/" + data.Length + " " + win32(writeCode) + " name=" + exact;
-      return "OK " + job + " " + written + " | " + exact;
-    } finally {
-      if (handle != IntPtr.Zero) ClosePrinter(handle);
+    string sent = writeDoc(handle, exact, port, data, out startCode);
+    if (sent.StartsWith("OK")) {
+      releaseSession();
+      sessionHandle = handle;
+      sessionPrinter = exact;
+      return sent;
     }
+    if (handle != IntPtr.Zero) ClosePrinter(handle);
+    return sent;
   }
   public static string Deliver(string printer, byte[] data) {
+    if (sessionHandle != IntPtr.Zero && !string.Equals(sessionPrinter, printer ?? "", StringComparison.OrdinalIgnoreCase)) releaseSession();
+    if (sessionHandle != IntPtr.Zero) {
+      int heldCode;
+      string again = writeDoc(sessionHandle, sessionPrinter, "", data, out heldCode);
+      if (again.StartsWith("OK")) return again;
+      releaseSession();
+    }
     if (!string.IsNullOrEmpty(printer)) {
       int directCode;
       string direct = sendOne(printer, "", data, out directCode);
