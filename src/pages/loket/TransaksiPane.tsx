@@ -34,6 +34,12 @@ interface Sale {
   stand?: string;
   tarif?: string;
   daya?: string;
+  idpel?: string;
+  meterNumber?: string;
+  meterSerial?: string;
+  kwh?: string;
+  detail?: string;
+  rawResponse?: string;
   sn?: string;
   clientRef?: string;
   profit?: number;
@@ -250,6 +256,11 @@ function asSale(value: unknown, fallback: { category: string; product: string; c
     collfee: finiteNumber(row.collfee, fallback.collfee),
     period: String(row.period || fallback.period || ""),
     ...keepMeter(meterReading(row), { tarif: fallback.tarif, daya: fallback.daya, stand: fallback.stand }),
+    idpel: String(row.idpel || ""),
+    meterNumber: String(row.meterNumber || row.meterSerial || ""),
+    meterSerial: String(row.meterSerial || ""),
+    kwh: String(row.kwh || ""),
+    detail: String(row.detail || row.rawResponse || ""),
     sn: String(row.sn || ""),
     clientRef: String(row.clientRef || fallback.payKey),
     profit: finiteNumber(row.profit, 0),
@@ -266,6 +277,10 @@ function receiptOf(sale: Sale, name: string): ReceiptBill {
   const meter = keepMeter({ tarif: sale.tarif, daya: sale.daya, stand: sale.stand }, meterReading(sale));
   return {
     id: sale.customerNumber,
+    idpel: sale.idpel || "",
+    meter: sale.meterNumber || sale.meterSerial || "",
+    kwh: sale.kwh || "",
+    detail: [sale.detail, sale.rawResponse].filter(Boolean).join("\n"),
     name: name && name !== "—" ? name : (sale.customerName || "—"),
     product: sale.product,
     period: sale.period || "",
@@ -566,26 +581,8 @@ export function LoketTransaksiPage() {
     }));
   };
   const printSale = (sale: Sale) => {
-    const admin = Number(sale.adminFee ?? 0);
-    const denda = Number(sale.denda ?? 0);
-    const collfee = Number(sale.collfee ?? 0);
     const printer = loadPrinterSettings(loketCode);
-    printReceipts(printer, [{
-      id: sale.customerNumber,
-      name: customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)),
-      product: `${sale.category ? `${sale.category} ` : ""}${sale.product}`.trim(),
-      period: sale.period || "",
-      tarif: sale.tarif || "",
-      daya: sale.daya || "",
-      stand: sale.stand || "",
-      tagihan: Number(sale.tagihan) || Math.max(0, Number(sale.amount) - admin - denda - collfee),
-      admin,
-      denda,
-      total: Number(sale.amount),
-      sn: sale.sn || "",
-      ref: sale.clientRef || sale.id,
-      at: sale.createdAt,
-    }], `${loketCode} - ${loketName}`);
+    printReceipts(printer, [receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)))], `${loketCode} - ${loketName}`);
   };
 
   const lookup = async () => {

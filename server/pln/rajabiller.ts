@@ -189,15 +189,21 @@ export function billFromRajabiller(payload: unknown, product: PlnProduct, custom
   const tokenParts = tokenFields(payload);
   const idpel = text(pick(payload, ["idpel", "id_pel", "customer_number"])) || customerNumber;
   const meter = meterReading(payload);
+  const nomorMeter = text(pick(payload, ["nomor_meter", "no_meter", "nometer", "msn", "meter_number"]))
+    || /NOMOR\s*METER\s*[:：]\s*(\d{6,16})/i.exec(receipt)?.[1]
+    || "";
+  const kwhText = text(pick(payload, ["kwh", "jumlah_kwh", "jmlkwh"]))
+    || /(?:JML\.?\s*)?KWH\s*[:：]\s*([0-9]+(?:[.,][0-9]+)?)/i.exec(receipt)?.[1]
+    || "";
   return {
     ...emptyBill(product, idpel, phase, statusText || "Rajabiller tidak mengirim keterangan.", rc),
-    meterNumber: standField || meter.stand || receiptStand,
+    meterNumber: nomorMeter || standField || meter.stand || receiptStand,
     customerName: text(pick(payload, ["nama", "name"])),
     tariff: tariff || meter.tarif || receiptTariff,
     power: power || meter.daya,
     period: text(pick(payload, ["blth", "periode", "period"])) || [tariff, power].filter(Boolean).join(" "),
     token: plnTokenText(...tokenParts, receipt, statusText),
-    kwh: text(pick(payload, ["kwh", "jumlah_kwh", "jmlkwh"])),
+    kwh: kwhText,
     ...money,
     ref: text(pick(payload, ["ref1", "ref", "refid", "trxid"])) || "",
     serial: text(pick(payload, ["trxid", "refid", "ref"])),

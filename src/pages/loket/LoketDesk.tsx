@@ -52,6 +52,12 @@ interface Sale {
   stand?: string;
   tarif?: string;
   daya?: string;
+  idpel?: string;
+  meterNumber?: string;
+  meterSerial?: string;
+  kwh?: string;
+  detail?: string;
+  rawResponse?: string;
   loketCode?: string;
   loketName?: string;
   status: string;
@@ -2066,8 +2072,12 @@ export function LoketKolektifPage() {
     const period = new Date(Number(historyApplied.year), Number(historyApplied.month) - 1, 1).toLocaleDateString("id-ID", { month: "long", year: "numeric" });
     printReceipts(loadPrinterSettings(loketCode), historySelected.map((sale) => ({
       id: sale.customerNumber,
+      idpel: sale.idpel || "",
+      meter: sale.meterNumber || sale.meterSerial || "",
+      kwh: sale.kwh || "",
+      detail: [sale.detail, sale.rawResponse].filter(Boolean).join("\n"),
       name: sale.customerName,
-      product: sale.product,
+      product: `${sale.category ? `${sale.category} ` : ""}${sale.product}`.trim(),
       period: sale.period || period,
       ...keepMeter({ tarif: sale.tarif, daya: sale.daya, stand: sale.stand }, meterReading(sale)),
       tagihan: Number(sale.tagihan) || Math.max(0, Number(sale.amount) - Number(sale.adminFee ?? 0) - Number(sale.denda ?? 0)),
@@ -2450,6 +2460,10 @@ function receiptOf(sale: Sale) {
   const meter = keepMeter({ tarif: sale.tarif, daya: sale.daya, stand: sale.stand }, meterReading(sale));
   return {
     id: sale.customerNumber,
+    idpel: sale.idpel || "",
+    meter: sale.meterNumber || sale.meterSerial || "",
+    kwh: sale.kwh || "",
+    detail: [sale.detail, sale.rawResponse].filter(Boolean).join("\n"),
     name: sale.customerName || "Pelanggan",
     product: `${sale.category ? `${sale.category} ` : ""}${sale.product}`.trim(),
     period: sale.period || formatWaktu(sale.createdAt),
@@ -3002,7 +3016,7 @@ export function LoketSettingPage() {
                 ))}
               </div>
             </Field>
-            <Field label="Format struk" className="max-w-xl" hint="STRUK/4 = 210mm × 74mm, satu bagian dari empat pada lembar A4.">
+            <Field label="Format struk" className="max-w-xl" hint="Printer dot matrix memakai A4/4: 210mm × 74,25mm, seperempat lembar A4.">
               <Select value={printerForm.format} onChange={(event) => setPrinterForm((form) => ({ ...form, format: event.target.value as PrinterSettings["format"] }))}>
                 {PRINT_FORMATS.map((item) => <option key={item}>{item}</option>)}
               </Select>

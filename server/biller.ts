@@ -31,6 +31,8 @@ export interface BillQuote {
   billerUsed?: string;
   token?: string;
   meterNumber?: string;
+  idpel?: string;
+  kwh?: string;
   rc?: string;
   receipt?: string;
   serial?: string;
@@ -101,6 +103,8 @@ function billFromPln(row: PlnBill): BillQuote {
     billerUsed: row.billerUsed,
     token: row.token,
     meterNumber: row.meterNumber,
+    idpel: row.customerNumber,
+    kwh: row.kwh,
     rc: row.rc,
     receipt: row.receipt,
     serial: row.serial,
@@ -667,6 +671,10 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
         stand: inquiry.bill.stand || meter.stand || clean(input.stand),
         tarif: inquiry.bill.tarif || meter.tarif || clean(input.tarif),
         daya: inquiry.bill.daya || meter.daya || clean(input.daya),
+        idpel: clean(inquiry.bill.idpel) || input.customerNumber,
+        meterNumber: clean(inquiry.bill.meterNumber),
+        kwh: clean(inquiry.bill.kwh),
+        receipt: clean(inquiry.bill.receipt).slice(0, 2000),
       };
     })(),
     providerCost: priced.providerCost,
@@ -1073,6 +1081,11 @@ interface DigiMeta {
   stand?: string;
   tarif?: string;
   daya?: string;
+  idpel?: string;
+  meterNumber?: string;
+  meterSerial?: string;
+  kwh?: string;
+  receipt?: string;
   providerCost?: number;
   providerAdmin?: number;
   customerName?: string;
@@ -1172,6 +1185,15 @@ function storedMeter(meta: DigiMeta, sale?: { stand?: string; tarif?: string; da
   return { stand, tarif, daya };
 }
 
+function detailText(meta: DigiMeta) {
+  const bag: string[] = [];
+  for (const [key, value] of Object.entries(meta)) {
+    if (typeof value !== "string" || !value.trim()) continue;
+    if (/receipt|struk|idpel|meter|kwh|tarif|daya|nama|token|nomor/i.test(key) || /IDPEL|NOMOR\s*METER|KWH|TARIF/i.test(value)) bag.push(value.trim());
+  }
+  return bag.join("\n").slice(0, 4000);
+}
+
 function saleFromRow(row: StoredDigiSale) {
   const meta = row.provider_response ?? {};
   const meter = storedMeter(meta);
@@ -1191,6 +1213,10 @@ function saleFromRow(row: StoredDigiSale) {
     stand: meter.stand,
     tarif: meter.tarif,
     daya: meter.daya,
+    idpel: clean(meta.idpel),
+    meterNumber: clean(meta.meterNumber) || clean(meta.meterSerial),
+    kwh: clean(meta.kwh),
+    detail: detailText(meta),
     providerCost: Number(meta.providerCost) || 0,
     sn,
     clientRef: saleRef(row),
@@ -2123,6 +2149,10 @@ export async function attachSaleReceipts(env: LedgerEnv, sales: LoketSale[]) {
       collfee: Number(sale.collfee) || Number(meta.collfee) || 0,
       period: sale.period || meta.period || "",
       ...storedMeter(meta, sale),
+      idpel: clean(meta.idpel),
+      meterNumber: clean(meta.meterNumber) || clean(meta.meterSerial),
+      kwh: clean(meta.kwh),
+      detail: detailText(meta),
       sn: displayToken(meta.sn || "", row.provider_reference || "") || meta.sn || "",
       clientRef: saleRef(row) || meta.refId || "",
       providerReference: row.provider_reference || meta.sn || meta.refId || "",
