@@ -46,6 +46,18 @@ interface ProviderCard {
   balance: number | null;
 }
 
+function servesEntity(loketId: string, target: string, profiles: { id: string; parent_id: string | null; mitra_id: string | null }[]) {
+  const byId = new Map(profiles.map((row) => [row.id, row]));
+  const seen = new Set<string>();
+  let current = byId.get(loketId);
+  while (current && !seen.has(current.id)) {
+    if (current.id === target || current.parent_id === target || current.mitra_id === target) return true;
+    seen.add(current.id);
+    current = current.parent_id ? byId.get(current.parent_id) : undefined;
+  }
+  return false;
+}
+
 function circulatingOf(body: { loket?: number; submitra?: number; mitra?: number; network?: number } | null): Circulating | null {
   if (!body || body.network == null) return null;
   return {
@@ -135,7 +147,9 @@ export function OpsDashboardPage() {
   const [cmsReady, setCmsReady] = useState(false);
   const [mainBalance, setMainBalance] = useState<number | null>(null);
   const [providerBalance, setProviderBalance] = useState<number | null>(null);
-  const [feeBalance, setFeeBalance] = useState(0);
+  const [feeReport, setFeeReport] = useState<{ count: number; fee: number; lokets: { id: string; name: string; code: string; count: number; fee: number }[] } | null>(null);
+  const [wallets, setWallets] = useState<Record<string, number>>({});
+  const [focusId, setFocusId] = useState("");
   const [reconciledGap, setReconciledGap] = useState<number | null>(null);
   const [circulating, setCirculating] = useState<Circulating | null>(null);
   const [providers, setProviders] = useState<ProviderCard[]>([]);
@@ -183,8 +197,29 @@ export function OpsDashboardPage() {
       const response = await fetch(apiUrl("/api/fee-report"), { headers: { Authorization: `Bearer ${session.data.session?.access_token ?? ""}` } });
       const body = await response.json().catch(() => null);
       if (stop || !response.ok || !Array.isArray(body?.days)) return;
-      setFeeChart(buildThreeMonthSums((body.days as { date: string; mentari?: number; total: number }[]).map((day) => ({ at: day.date, amount: Number(day.mentari ?? day.total) || 0 }))));
+      const days = body.days as { date: string; mentari?: number; total: number }[];
+      setFeeChart(buildThreeMonthSums(days.map((day) => ({ at: day.date, amount: Number(day.mentari ?? day.total) || 0 }))));
+      const lokets = Array.isArray(body.lokets) ? body.lokets as { id?: string; name?: string; code?: string; count?: number; mentari?: number }[] : [];
+      setFeeReport({
+        count: Number(body.totals?.count) || 0,
+        fee: Number(body.totals?.mentari) || 0,
+        lokets: lokets.map((row) => ({ id: String(row.id || ""), name: String(row.name || ""), code: String(row.code || ""), count: Number(row.count) || 0, fee: Number(row.mentari) || 0 })),
+      });
     })();
+    return () => { stop = true; };
+  }, [role]);
+  useEffect(() => {
+    if (role !== "superadmin") return;
+    let stop = false;
+    void supabase.from("wallets").select("user_id,balance,status").then(({ data }) => {
+      if (stop || !Array.isArray(data)) return;
+      const next: Record<string, number> = {};
+      for (const row of data as { user_id?: string; balance?: number; status?: string }[]) {
+        if (!row.user_id || row.status === "frozen") continue;
+        next[row.user_id] = Math.round(Number(row.balance) || 0);
+      }
+      setWallets(next);
+    });
     return () => { stop = true; };
   }, [role]);
   const scopedTickets = useMemo(() => {
@@ -211,7 +246,6 @@ export function OpsDashboardPage() {
       if (money != null) setMainBalance(money);
       const h2h = reconcile?.h2h ?? wallet?.providerBalance;
       setProviderBalance(h2h == null ? null : Number(h2h));
-      setFeeBalance(Number(wallet?.feeBalance) || 0);
       setReconciledGap(reconcile?.gap ?? (wallet?.reconciledGap == null ? null : Number(wallet.reconciledGap)));
       setCirculating(circulatingOf(reconcile));
       setProviders(Array.isArray(reconcile?.providers) ? reconcile.providers : (Array.isArray(wallet?.providers) ? wallet.providers : []));
@@ -234,7 +268,6 @@ export function OpsDashboardPage() {
           const wallet = await walletRes.json();
           const money = wallet.balanceUnavailable ? null : knownMoney(wallet.mainBalance ?? wallet.balance);
           if (money != null) setMainBalance(money);
-          setFeeBalance(Number(wallet?.feeBalance) || 0);
           if (!reconcileRes.ok) {
             setProviderBalance(wallet?.providerBalance == null ? null : Number(wallet.providerBalance));
             setReconciledGap(wallet?.reconciledGap == null ? null : Number(wallet.reconciledGap));
@@ -277,6 +310,23 @@ export function OpsDashboardPage() {
   const pendingAmount = loading && rollup ? rollup.pending.amount : outstanding;
   const pendingCount = loading && rollup ? rollup.pending.count : outstandingRows.length;
   const cmsWaiting = !cmsReady || (networkView && profilesLoading);
+  const focusAccounts = role === "superadmin"
+    ? profiles.filter((row) => row.role === "mitra" || row.role === "submitra" || row.role === "loket")
+    : [];
+  const focusRows = !focusId || !feeReport
+    ? []
+    : feeReport.lokets.filter((row) => servesEntity(row.id, focusId, profiles));
+  const focus = role !== "superadmin" ? null : focusId
+    ? {
+      saldo: Object.prototype.hasOwnProperty.call(wallets, focusId) ? wallets[focusId] : null,
+      lembar: focusRows.reduce((sum, row) => sum + row.count, 0),
+      fee: focusRows.reduce((sum, row) => sum + row.fee, 0),
+    }
+    : {
+      saldo: circulating ? circulating.network : null,
+      lembar: feeReport ? feeReport.count : null,
+      fee: feeReport ? feeReport.fee : null,
+    };
   const cards = networkView
     ? [
         { label: "Transaksi Hari Ini", value: txWaiting ? "—" : formatRupiah(todayAmount), hint: `${todayCount} transaksi jaringan`, href: "/transaksi", icon: Activity, tone: "from-sky-500 to-cyan-600" },
@@ -286,21 +336,21 @@ export function OpsDashboardPage() {
         { label: "Total Outstanding", value: txWaiting ? "—" : formatRupiah(pendingAmount), hint: txWaiting ? "Transaksi pending jaringan" : `${pendingCount} transaksi pending. Hilang dari OS saat sukses atau gagal.`, href: "/outstanding", icon: BadgeAlert, tone: "from-rose-500 to-pink-600" },
       ]
     : [
-        { label: "Saldo Penyedia H2H", value: providerBalance == null ? "Belum terbaca" : formatRupiah(providerBalance), hint: providers.length ? providers.map((item) => `${item.name}${item.role ? ` ${item.role}` : ""} ${item.balance == null ? "belum terbaca" : formatRupiah(item.balance)}`).join(" · ") : "RajaBiller jalur utama + DigiFlazz cadangan", href: "/setoran", icon: Landmark, tone: "from-sky-500 to-cyan-600" },
-        { label: "Total Saldo Beredar", value: circulating ? formatRupiah(circulating.network) : "—", hint: circulating ? `Saldo aktif Mitra ${formatRupiah(circulating.mitra)} + Sub Mitra ${formatRupiah(circulating.submitra)} + Loket ${formatRupiah(circulating.loket)}. Bukan Saldo Utama.` : "Saldo aktif Mitra + Sub Mitra + Loket. Bukan Saldo Utama.", href: "/setoran", icon: Wallet, tone: "from-violet-600 to-purple-700" },
-        { label: "Saldo Utama · Akumulasi Fee", value: mainBalance == null ? "—" : formatRupiah(mainBalance + feeBalance), hint: "Khusus akumulasi fee/profit transaksi sukses. Bukan saldo loket.", href: "/laporan-fee", icon: Activity, tone: "from-amber-500 to-orange-600" },
-        { label: "Transaksi & Pending", value: txWaiting ? "—" : formatRupiah(todayAmount), hint: txWaiting ? "Memuat ringkasan transaksi" : `Hari ini ${todayCount} transaksi · bulan ini ${formatRupiah(monthAmount)} · OS ${pendingCount} pending ${formatRupiah(pendingAmount)}`, href: "/outstanding", icon: BadgeAlert, tone: "from-emerald-500 to-teal-600" },
+        { label: "Saldo Penyedia H2H", value: providerBalance == null ? "Belum terbaca" : formatRupiah(providerBalance), hint: providers.length ? providers.map((item) => `${item.name}${item.role ? ` ${item.role}` : ""} ${item.balance == null ? "belum terbaca" : formatRupiah(item.balance)}`).join(" · ") : "RajaBiller jalur utama + DigiFlazz cadangan", href: "/setoran", icon: Landmark, tone: "from-emerald-700 to-emerald-900" },
+        { label: "Total Saldo Beredar", value: circulating ? formatRupiah(circulating.network) : "—", hint: circulating ? `Saldo aktif Mitra ${formatRupiah(circulating.mitra)} + Sub Mitra ${formatRupiah(circulating.submitra)} + Loket ${formatRupiah(circulating.loket)}. Bukan Saldo Utama.` : "Saldo aktif Mitra + Sub Mitra + Loket. Bukan Saldo Utama.", href: "/setoran", icon: Wallet, tone: "from-teal-700 to-emerald-800" },
+        { label: "Akumulasi Fee", value: feeReport ? formatRupiah(feeReport.fee) : "—", hint: "Hanya profit transaksi sukses 3 bulan. Gagal, pending, refund, dan Rp0 tidak masuk.", href: "/laporan-fee", icon: Activity, tone: "from-amber-500 to-yellow-600" },
+        { label: "Transaksi & Pending", value: txWaiting ? "—" : formatRupiah(todayAmount), hint: txWaiting ? "Memuat ringkasan transaksi" : `Hari ini ${todayCount} transaksi sukses · bulan ini ${formatRupiah(monthAmount)} · OS ${pendingCount} pending ${formatRupiah(pendingAmount)}`, href: "/outstanding", icon: BadgeAlert, tone: "from-emerald-800 to-teal-900" },
       ];
   return (
-    <PageContainer className="flex h-full min-h-0 flex-1 flex-col">
-      <div className="mb-3 flex shrink-0 items-center gap-3 rounded-xl border border-slate-200 bg-slate-950 px-3.5 py-2 text-white">
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-400 text-slate-950">
+    <PageContainer className={`flex h-full min-h-0 flex-1 flex-col ${role === "superadmin" ? "rounded-xl bg-emerald-50/80" : ""}`}>
+      <div className={`mb-3 flex shrink-0 items-center gap-3 rounded-xl border px-3.5 py-2 text-white ${role === "superadmin" ? "border-emerald-800 bg-emerald-950" : "border-slate-200 bg-slate-950"}`}>
+        <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${role === "superadmin" ? "bg-lime-300 text-emerald-950" : "bg-amber-400 text-slate-950"}`}>
           <Wallet size={16} />
         </span>
         <div className="min-w-0">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-200">{role === "submitra" ? "Saldo" : role === "superadmin" ? "Saldo Utama · Akumulasi Fee" : "Saldo Utama"}</div>
+          <div className={`text-[11px] font-semibold uppercase tracking-wide ${role === "superadmin" ? "text-lime-200" : "text-amber-200"}`}>{role === "submitra" ? "Saldo" : "Saldo Utama"}</div>
           <div className="text-lg font-bold leading-none tabular-nums">{mainBalance === null ? "—" : formatRupiah(mainBalance)}</div>
-          {role === "superadmin" && <div className="mt-1 text-[11px] text-amber-100/80">Khusus akumulasi fee/profit. Bukan saldo loket dan bukan Total Saldo Beredar.{reconciledGap == null ? "" : reconciledGap < 0 ? ` Posisi H2H: Perlu Top-Up ${formatRupiah(-reconciledGap)}.` : " Posisi H2H: Aman."}</div>}
+          {role === "superadmin" && <div className="mt-1 text-[11px] text-lime-100/80">Saldo platform. Fee sukses ada di kartu terpisah, bukan ditambahkan ke angka ini.{reconciledGap == null ? "" : reconciledGap < 0 ? ` Posisi H2H: Perlu Top-Up ${formatRupiah(-reconciledGap)}.` : " Posisi H2H: Aman."}</div>}
         </div>
         {role === "mitra" && tickets.some((ticket) => ticket.loketId === profile.id) && (
           <button type="button" onClick={() => { window.location.hash = "/deposit"; }} className="hidden rounded-lg bg-white/10 px-3 py-1 text-left text-[11px] leading-snug sm:block">
@@ -313,7 +363,7 @@ export function OpsDashboardPage() {
         )}
         {role === "superadmin" && (
           <div className="ml-auto flex items-center gap-2">
-            <button type="button" onClick={() => { window.location.hash = "/laporan-fee"; }} className="rounded-lg bg-white/10 px-3 py-1 text-[11px] font-bold">Laporan Fee</button>
+            <button type="button" onClick={() => { window.location.hash = "/laporan-fee"; }} className="rounded-lg bg-lime-300 px-3 py-1 text-[11px] font-bold text-emerald-950">Laporan Fee</button>
           </div>
         )}
       </div>
@@ -350,12 +400,35 @@ export function OpsDashboardPage() {
           if (money != null) setMainBalance(money);
           const h2h = reconcile?.h2h ?? wallet?.providerBalance;
           setProviderBalance(h2h == null ? null : Number(h2h));
-          setFeeBalance(Number(wallet?.feeBalance) || 0);
           setReconciledGap(reconcile?.gap ?? (wallet?.reconciledGap == null ? null : Number(wallet.reconciledGap)));
           setCirculating(circulatingOf(reconcile));
           setProviders(Array.isArray(reconcile?.providers) ? reconcile.providers : (Array.isArray(wallet?.providers) ? wallet.providers : []));
         })();
       }} />}
+      {role === "superadmin" && focus && (
+        <section className="mt-3 shrink-0 rounded-xl border border-emerald-200 bg-white px-3 py-2.5 shadow-sm">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <label className="min-w-[16rem] text-xs font-semibold text-emerald-950">
+              Pantau
+              <select value={focusId} onChange={(event) => setFocusId(event.target.value)} className="mt-1 block h-9 w-full rounded-md border border-emerald-200 bg-emerald-50 px-2 text-sm font-semibold text-emerald-950">
+                <option value="">Ringkasan jaringan</option>
+                {(["mitra", "submitra", "loket"] as const).map((kind) => (
+                  <optgroup key={kind} label={kind === "mitra" ? "Mitra" : kind === "submitra" ? "Sub Mitra" : "Loket"}>
+                    {focusAccounts.filter((row) => row.role === kind).map((row) => (
+                      <option key={row.id} value={row.id}>{row.loket_code ? `${row.loket_code} · ` : ""}{row.full_name || row.username || "Tanpa nama"}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+            <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+              <div><div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">Saldo</div><div className="font-bold tabular-nums text-emerald-950">{focus.saldo == null ? "—" : formatRupiah(focus.saldo)}</div></div>
+              <div><div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">Lembar sukses</div><div className="font-bold tabular-nums text-emerald-950">{focus.lembar == null ? "—" : focus.lembar}</div></div>
+              <div><div className="text-[11px] font-semibold uppercase tracking-wide text-amber-700">Fee sukses</div><div className="font-bold tabular-nums text-amber-800">{focus.fee == null ? "—" : formatRupiah(focus.fee)}</div></div>
+            </div>
+          </div>
+        </section>
+      )}
       {role === "superadmin" ? (
         <div className="mt-3 grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
           <div className="relative flex min-h-[220px] flex-col">
@@ -375,7 +448,7 @@ export function OpsDashboardPage() {
               labels={feeChart.labels}
               series={feeChart.series}
               emptyText="Kurva fee menunggu transaksi sukses."
-              caption="Selisih admin, 3 bulan berjalan"
+              caption="Fee transaksi sukses, 3 bulan berjalan"
               formatValue={(value) => formatRupiah(value)}
               axisFormat={(value) => new Intl.NumberFormat("id-ID", { notation: "compact", maximumFractionDigits: 1 }).format(value)}
               integerScale={false}

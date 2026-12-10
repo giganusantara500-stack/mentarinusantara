@@ -100,7 +100,7 @@ export function useSuperAdminDashboard(start: string, end: string, root: string 
         return day >= start && day <= end;
       });
       const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
-      const todayTx = scopedTx.filter((tx) => String(tx.created_at).slice(0, 10) === today && tx.status === "success");
+      const todayTx = scopedTx.filter((tx) => String(tx.created_at).slice(0, 10) === today && tx.status === "success" && Number(tx.amount) >= 1000);
 
       const session = await supabase.auth.getSession();
       const depositResponse = await fetch("/api/deposits", {
@@ -112,15 +112,13 @@ export function useSuperAdminDashboard(start: string, end: string, root: string 
       const depositByLoket = new Map<string, number>();
       approved.forEach((ticket) => depositByLoket.set(ticket.loketId, (depositByLoket.get(ticket.loketId) ?? 0) + Number(ticket.amount)));
 
-      const sum = (rows: typeof inRange, field: "amount" | "profit") =>
-        rows.filter((tx) => tx.status === "success").reduce((total, tx) => total + Number(tx[field] ?? 0), 0);
-
+      const earned = (tx: { status?: string; amount?: number | null; profit?: number | null }) => tx.status === "success" && Number(tx.amount) >= 1000;
       const dailyMap = new Map<string, { count: number; volume: number; profit: number }>();
       inRange.forEach((tx) => {
         const date = String(tx.created_at).slice(0, 10);
         const current = dailyMap.get(date) ?? { count: 0, volume: 0, profit: 0 };
-        current.count += 1;
-        if (tx.status === "success") {
+        if (earned(tx)) {
+          current.count += 1;
           current.volume += Number(tx.amount ?? 0);
           current.profit += Number(tx.profit ?? 0);
         }
@@ -132,8 +130,8 @@ export function useSuperAdminDashboard(start: string, end: string, root: string 
       scopedTx.forEach((tx) => {
         const month = monthKey(String(tx.created_at));
         const current = monthlyMap.get(month) ?? { count: 0, volume: 0, profit: 0 };
-        current.count += 1;
-        if (tx.status === "success") {
+        if (earned(tx)) {
+          current.count += 1;
           current.volume += Number(tx.amount ?? 0);
           current.profit += Number(tx.profit ?? 0);
         }
@@ -150,11 +148,11 @@ export function useSuperAdminDashboard(start: string, end: string, root: string 
       const result: SuperAdminDashboardData = {
         summary: {
           total_tx: inRange.length,
-          success_tx: inRange.filter((tx) => tx.status === "success").length,
+          success_tx: inRange.filter((tx) => earned(tx)).length,
           failed_tx: inRange.filter((tx) => tx.status === "failed").length,
           pending_tx: inRange.filter((tx) => tx.status === "pending").length,
-          volume: sum(inRange, "amount"),
-          profit: sum(inRange, "profit"),
+          volume: inRange.filter((tx) => earned(tx)).reduce((total, tx) => total + Number(tx.amount ?? 0), 0),
+          profit: inRange.filter((tx) => earned(tx)).reduce((total, tx) => total + Number(tx.profit ?? 0), 0),
           deposit_total: approved.reduce((total, ticket) => total + Number(ticket.amount), 0),
           total_balance: [...depositByLoket.values()].reduce((total, value) => total + value, 0),
           active_accounts: visible.filter((account) => account.active).length,
@@ -185,9 +183,9 @@ export function useSuperAdminDashboard(start: string, end: string, root: string 
           name: account.name,
           parent_name: null,
           status: account.active ? "active" : "suspended",
-          tx_count: scopedTx.filter((tx) => tx.user_id === account.id).length,
-          volume: scopedTx.filter((tx) => tx.user_id === account.id && tx.status === "success").reduce((total, tx) => total + Number(tx.amount ?? 0), 0),
-          cms: scopedTx.filter((tx) => tx.user_id === account.id && tx.status === "success").reduce((total, tx) => total + Number(tx.profit ?? 0), 0),
+          tx_count: scopedTx.filter((tx) => tx.user_id === account.id && earned(tx)).length,
+          volume: scopedTx.filter((tx) => tx.user_id === account.id && earned(tx)).reduce((total, tx) => total + Number(tx.amount ?? 0), 0),
+          cms: scopedTx.filter((tx) => tx.user_id === account.id && earned(tx)).reduce((total, tx) => total + Number(tx.profit ?? 0), 0),
           deposit: depositByLoket.get(account.id) ?? 0,
           balance: depositByLoket.get(account.id) ?? 0,
         })),

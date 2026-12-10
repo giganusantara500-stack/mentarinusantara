@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { apiUrl } from "@/lib/apiBase";
 import { supabase } from "@/lib/supabase";
 import { networkOwners, profileLabel } from "@/lib/network";
+import { sheetCount } from "@/lib/billQueue";
 import type { Profile } from "@/lib/supabase";
 
 export interface ReportLine {
@@ -95,13 +96,14 @@ export interface RecapGroup {
   total: number;
 }
 
-export function moneyParts(input: { amount?: number; total?: number; tagihan?: number; admin?: number; denda?: number }) {
+export function moneyParts(input: { amount?: number; total?: number; tagihan?: number; admin?: number; denda?: number; period?: string; status?: string }) {
   const total = Math.round(Number(input.total ?? input.amount) || 0);
   const admin = Math.max(0, Math.round(Number(input.admin) || 0));
   const denda = Math.max(0, Math.round(Number(input.denda) || 0));
   const given = Math.round(Number(input.tagihan) || 0);
   const tagihan = given > 0 ? given : Math.max(0, total - admin - denda);
-  return { lembar: 1, tagihan, harga: tagihan, admin, denda, total, gap: tagihan + admin + denda - total };
+  const lembar = sheetCount(input.period || "", total, input.status || "success");
+  return { lembar, tagihan, harga: tagihan, admin, denda, total, gap: tagihan + admin + denda - total };
 }
 
 export function jakartaDay(iso: string) {
@@ -130,6 +132,8 @@ export function normalizeLine(raw: Record<string, unknown>): ReportLine {
     tagihan: Number(raw.tagihan) || 0,
     admin: Number(raw.admin ?? raw.adminFee) || 0,
     denda: Number(raw.denda) || 0,
+    period: text(raw.period),
+    status: text(raw.status) || "success",
   });
   const productName = text(raw.productName || raw.product);
   const category = text(raw.category);

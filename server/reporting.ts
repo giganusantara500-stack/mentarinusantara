@@ -1,3 +1,4 @@
+import { sheetCount } from "../src/lib/billQueue";
 import type { LedgerEnv } from "./ledger";
 
 interface Caller {
@@ -118,11 +119,11 @@ function metaOf(row: Record<string, unknown>) {
   return raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
 }
 
-function moneyOf(total: number, tagihan: number, admin: number, denda: number) {
+function moneyOf(total: number, tagihan: number, admin: number, denda: number, period: string, status: string) {
   const bill = tagihan > 0 ? tagihan : Math.max(0, total - admin - denda);
   const bank = admin > 0 ? admin : (tagihan > 0 ? Math.max(0, total - bill - denda) : 0);
   const priced = tagihan > 0 ? tagihan : Math.max(0, total - bank - denda);
-  return { lembar: 1, tagihan: priced, harga: priced, admin: bank, denda, total, gap: priced + bank + denda - total };
+  return { lembar: sheetCount(period, total, status), tagihan: priced, harga: priced, admin: bank, denda, total, gap: priced + bank + denda - total };
 }
 
 function tokenText(value: string) {
@@ -153,7 +154,8 @@ export function lineFromTransaction(row: Record<string, unknown>, people: Map<st
   const tagihan = num(row.tagihan) || num(meta.tagihan);
   const storedFee = num(row.profit) || num(meta.profit);
   const cost = num(row.cost_price) || num(meta.providerCost) || num(meta.costPrice);
-  const fee = storedFee > 0 ? storedFee : (cost > 0 && total >= cost ? total - cost : 0);
+  const counted = text(row.status) === "success" && total >= 1000 && text(row.channel) !== "simulation";
+  const fee = counted ? (storedFee > 0 ? storedFee : (cost > 0 && total >= cost ? total - cost : 0)) : 0;
   return {
     id: text(row.id),
     at: text(row.created_at),
@@ -179,7 +181,7 @@ export function lineFromTransaction(row: Record<string, unknown>, people: Map<st
     period: text(row.period) || text(meta.period),
     token: tokenText(text(meta.sn) || text(meta.token) || ""),
     fee,
-    ...moneyOf(total, tagihan, admin, denda),
+    ...moneyOf(total, tagihan, admin, denda, text(row.period) || text(meta.period), text(row.status)),
   };
 }
 

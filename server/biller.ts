@@ -1,7 +1,7 @@
 import { effectiveAdmin, faceValue, foldLabel, resolveCollectiveProduct } from "../src/lib/billerCatalog";
 import { meterReading } from "../src/lib/meterReading";
 import { billIsPaid, callbackKeys, digiflazzReady, displayToken, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, providerDepositExplanation, providerDepositShort, quoteFrom, resolveBuyerSku, sameSecret, statusDigiflazz, type DigiKind, type DigiQuote } from "./digiflazz";
-import { balancePayload, listNetworkSales, readNetworkSales, recordLoketSale, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
+import { balancePayload, listNetworkSales, readNetworkSales, recordLoketSale, releaseFailedFee, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
 import { stampSaleBook } from "./reporting";
 import { ownerCollectives } from "./ops";
 import { inquirePln, payPln, plnPublicConfig, statusPln } from "./pln/router";
@@ -1449,6 +1449,9 @@ async function confirmRecorded(env: LedgerEnv, actorId: string, sale: Parameters
   }
   if (outcome === "success" && recorded !== "success" && !settled.error) {
     settled = { ...settled, error: `Pembukuan masih ${recorded || "tertahan"}. Saldo loket tidak berubah.` };
+  }
+  if ((outcome === "failed" || outcome === "refund") && id && recorded !== "success") {
+    await releaseFailedFee(env, actorId, id);
   }
   return { settled, recorded };
 }

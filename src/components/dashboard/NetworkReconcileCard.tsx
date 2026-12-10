@@ -90,7 +90,7 @@ export function NetworkReconcileCard() {
           <div className="rounded-xl border border-slate-200 px-3 py-3">
             <div className="text-xs text-slate-500">Saldo Utama Super Admin</div>
             <div className="text-2xl font-black text-slate-950">{data ? formatRupiah(data.utama) : "—"}</div>
-            <p className="mt-1 text-xs text-slate-500">Khusus akumulasi fee/profit. Bukan saldo loket.</p>
+            <p className="mt-1 text-xs text-slate-500">Saldo platform. Fee hanya bertambah dari transaksi sukses.</p>
           </div>
           <div className="rounded-xl border border-slate-200 px-3 py-3">
             <div className="text-xs text-slate-500">Total Saldo Penyedia H2H</div>

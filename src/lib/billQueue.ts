@@ -12,9 +12,14 @@ export interface QueueSlice {
 }
 
 const MONTH_NAMES = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+const SHORT_LABELS = ["JAN", "FEB", "MAR", "APR", "MEI", "JUN", "JUL", "AGU", "SEP", "OKT", "NOV", "DES"];
 const MONTH_INDEX: Record<string, string> = {
   januari: "01", februari: "02", maret: "03", april: "04", mei: "05", juni: "06",
   juli: "07", agustus: "08", september: "09", oktober: "10", november: "11", desember: "12",
+};
+const SHORT_INDEX: Record<string, string> = {
+  jan: "01", feb: "02", mar: "03", apr: "04", mei: "05", jun: "06",
+  jul: "07", agu: "08", ags: "08", sep: "09", okt: "10", nov: "11", des: "12",
 };
 
 export function allocateExact(total: number, count: number): number[] {
@@ -37,15 +42,78 @@ export function scaleTo(values: number[], target: number): number[] {
   return raw;
 }
 
+function pushMonth(found: string[], token: string) {
+  if (/^20\d{2}(?:0[1-9]|1[0-2])$/.test(token) && !found.includes(token)) found.push(token);
+}
+
 function monthTokens(text: string): string[] {
-  const named: string[] = [];
-  const pattern = /(januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)\s+(20\d{2})/gi;
-  for (const match of text.matchAll(pattern)) {
+  const found: string[] = [];
+  const full = /(januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)\s+(20\d{2})/gi;
+  for (const match of text.matchAll(full)) {
     const month = MONTH_INDEX[match[1].toLowerCase()];
-    if (month) named.push(`${match[2]}${month}`);
+    if (month) pushMonth(found, `${match[2]}${month}`);
   }
-  if (named.length > 0) return named;
-  return text.replace(/\D/g, "").match(/20\d{2}(?:0[1-9]|1[0-2])/g) ?? [];
+  const short = /(?<![a-z])(jan|feb|mar|apr|mei|jun|jul|agu|ags|sep|okt|nov|des)\.?\s*'?(\d{2})(?!\d)/gi;
+  for (const match of text.matchAll(short)) {
+    const month = SHORT_INDEX[match[1].toLowerCase()];
+    if (!month) continue;
+    const year = Number(match[2]) >= 70 ? 1900 + Number(match[2]) : 2000 + Number(match[2]);
+    pushMonth(found, `${year}${month}`);
+  }
+  for (const match of text.matchAll(/\b(20\d{2})(0[1-9]|1[0-2])\b/g)) pushMonth(found, `${match[1]}${match[2]}`);
+  return found;
+}
+
+function shortPeriod(token: string) {
+  const match = /^(20\d{2})(\d{2})$/.exec(token);
+  if (!match) return titledMonth(token);
+  const label = SHORT_LABELS[Number(match[2]) - 1] || match[2];
+  return `${label} ${match[1].slice(2)}`;
+}
+
+export function sheetCount(period: string, amount = 1000, status = "success") {
+  if (status !== "success") return 0;
+  const total = Math.round(Number(amount) || 0);
+  if (total < 1000) return 0;
+  const labeled = lembarCount(period || "");
+  const months = monthTokens(period || "").length;
+  if (months === 0 && labeled === 0) return 1;
+  return Math.max(months, labeled > 24 ? months : labeled, 1);
+}
+
+export function compactMonths(period: string) {
+  const tokens = monthTokens(period || "");
+  if (tokens.length === 0) return (period || "").replace(/\s+/g, " ").trim();
+  return tokens.map(shortPeriod).join(", ");
+}
+
+export function receiptSheets<T extends { period: string; tagihan: number; denda: number; admin: number; total: number }>(bill: T): T[] {
+  const slices = expandBillRows({
+    period: bill.period,
+    lines: [],
+    amount: Math.round(bill.tagihan) || 0,
+    denda: Math.round(bill.denda) || 0,
+    collfee: Math.round(bill.admin) || 0,
+  });
+  const labelOf = (period: string) => {
+    const token = monthTokens(period)[0];
+    return token ? shortPeriod(token) : period;
+  };
+  if (slices.length <= 1) {
+    const token = monthTokens(bill.period || "")[0];
+    return token ? [{ ...bill, period: shortPeriod(token) }] : [bill];
+  }
+  const totals = allocateExact(Math.round(bill.total) || 0, slices.length);
+  const sheets = slices.map((slice, index) => ({
+    ...bill,
+    period: labelOf(slice.period),
+    tagihan: slice.amount,
+    denda: slice.denda,
+    admin: slice.collfee,
+    total: totals[index],
+  }));
+  const live = sheets.filter((sheet) => sheet.total > 0 || sheet.tagihan > 0);
+  return live.length > 0 ? live : sheets;
 }
 
 function lembarCount(text: string): number {

@@ -1,3 +1,4 @@
+import { sheetCount } from "../src/lib/billQueue";
 import { displayToken } from "./digiflazz";
 import { syncOpenNetworkSales } from "./biller";
 import type { LedgerEnv } from "./ledger";
@@ -20,6 +21,7 @@ interface StoredRow {
   profit: number;
   status: string;
   created_at: string;
+  period?: string | null;
   provider_response?: {
     sn?: string;
     tagihan?: number;
@@ -27,6 +29,7 @@ interface StoredRow {
     providerCost?: number;
     providerAdmin?: number;
     adminFee?: number;
+    period?: string;
   } | null;
 }
 
@@ -158,7 +161,7 @@ async function loadSuccessWindow(env: LedgerEnv, start: string, end: string) {
   let capped = false;
   for (let offset = 0; offset < 8000; offset += page) {
     const params = new URLSearchParams();
-    params.set("select", "id,user_id,product_name_snapshot,category_slug_snapshot,customer_number,customer_name,amount,cost_price,sell_price,profit,status,created_at,provider_response");
+    params.set("select", "id,user_id,product_name_snapshot,category_slug_snapshot,customer_number,customer_name,amount,cost_price,sell_price,profit,status,created_at,period,provider_response");
     params.set("channel", "eq.production");
     params.set("status", "eq.success");
     params.set("created_at", `gte.${start}`);
@@ -184,8 +187,10 @@ async function feeReport(env: LedgerEnv) {
   const byLoket = new Map<string, { id: string; name: string; code: string; h2h: number; mentari: number; count: number; months: Record<string, { h2h: number; mentari: number; count: number }> }>();
   for (const row of stored.rows) {
     const meta = row.provider_response ?? {};
+    const amount = Number(row.amount) || 0;
+    if (amount < 1000) continue;
     const parts = splitFee({
-      amount: Number(row.amount) || 0,
+      amount,
       tagihan: Number(meta.tagihan) || 0,
       denda: Number(meta.denda) || 0,
       providerCost: Number(meta.providerCost) || Number(row.cost_price) || 0,
@@ -194,22 +199,23 @@ async function feeReport(env: LedgerEnv) {
       profit: Number(row.profit) || 0,
       status: row.status,
     });
+    const sheets = sheetCount(String(row.period || meta.period || ""), amount, row.status);
     const date = jakartaDay(row.created_at);
     const month = date.slice(0, 7);
     const bucket = daily.get(date) ?? { h2h: 0, mentari: 0, count: 0 };
     bucket.h2h += parts.h2hFee;
     bucket.mentari += parts.mentariFee;
-    bucket.count += 1;
+    bucket.count += sheets;
     daily.set(date, bucket);
     const loket = names.get(row.user_id);
     const entry = byLoket.get(row.user_id) ?? { id: row.user_id, name: loket?.name || "Loket", code: loket?.code || "", h2h: 0, mentari: 0, count: 0, months: {} };
     entry.h2h += parts.h2hFee;
     entry.mentari += parts.mentariFee;
-    entry.count += 1;
+    entry.count += sheets;
     const monthEntry = entry.months[month] ?? { h2h: 0, mentari: 0, count: 0 };
     monthEntry.h2h += parts.h2hFee;
     monthEntry.mentari += parts.mentariFee;
-    monthEntry.count += 1;
+    monthEntry.count += sheets;
     entry.months[month] = monthEntry;
     byLoket.set(row.user_id, entry);
   }
@@ -316,7 +322,7 @@ export async function handleFeeAudit(method: string, pathname: string, search: s
   const product = (query.get("product") || "").trim().slice(0, 80);
   const loketId = (query.get("loket") || "").trim();
   const params = new URLSearchParams();
-  params.set("select", "id,user_id,product_name_snapshot,category_slug_snapshot,customer_number,customer_name,amount,cost_price,sell_price,profit,status,created_at,provider_response");
+  params.set("select", "id,user_id,product_name_snapshot,category_slug_snapshot,customer_number,customer_name,amount,cost_price,sell_price,profit,status,created_at,period,provider_response");
   params.set("channel", "eq.production");
   params.set("created_at", `gte.${window.start}`);
   params.append("created_at", `lt.${window.end}`);
@@ -353,12 +359,13 @@ export async function handleFeeAudit(method: string, pathname: string, search: s
       customerName: row.customer_name || "",
       status: row.status,
       sn: displayToken(meta.sn || "") || meta.sn || "",
+      sheets: sheetCount(String(row.period || meta.period || ""), Number(row.amount) || 0, row.status),
       ...parts,
     };
   });
-  const settled = rows.filter((row) => row.status === "success");
+  const settled = rows.filter((row) => row.status === "success" && row.amount >= 1000);
   const totals = settled.reduce((sum, row) => ({
-    count: sum.count + 1,
+    count: sum.count + row.sheets,
     nominal: sum.nominal + row.nominal,
     modal: sum.modal + row.modal,
     h2hFee: sum.h2hFee + row.h2hFee,

@@ -142,7 +142,7 @@ export function FeeAuditPage() {
     : rows;
 
   const cards = [
-    ["Transaksi sukses", String(totals.count)],
+    ["Lembar sukses", String(totals.count)],
     ["Nominal", formatRupiah(totals.nominal)],
     ["Modal", formatRupiah(totals.modal)],
     ["Selisih admin", formatRupiah(totals.mentariFee)],

@@ -350,6 +350,30 @@ export async function moneySnapshot(env: LedgerEnv, actorId: string) {
   }
 }
 
+export async function releaseFailedFee(env: LedgerEnv, actorId: string, saleId: string) {
+  if (!env.supabaseUrl || !env.serviceRoleKey || !saleId) return;
+  try {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/rpc/ledger_release_failed_fee`, {
+      method: "POST",
+      headers: {
+        apikey: env.serviceRoleKey,
+        Authorization: `Bearer ${env.serviceRoleKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ p_actor: actorId, p_sale: saleId }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      if (!/ledger_release_failed_fee|schema cache|PGRST202/i.test(text)) {
+        console.log(`[bayar] fee transaksi tidak sukses belum dilepas ${response.status}`);
+      }
+    }
+  } catch {
+    /* pembayaran tetap gagal tanpa menambah fee bila fungsi database belum terpasang */
+  }
+}
+
 export async function syncProviderDeposit(env: LedgerEnv, actorId: string, deposit: number) {
   if (!env.supabaseUrl || !env.serviceRoleKey) {
     return { error: "Konfigurasi database belum lengkap.", status: 500 };

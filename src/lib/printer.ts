@@ -1,3 +1,4 @@
+import { receiptSheets } from "./billQueue";
 import { keepMeter, meterReading } from "./meterReading";
 
 export const PRINT_FORMATS = ["INKJET", "INKJET-SUMMARY", "TERMAL", "STRUK/4", "STRUK/3", "STRUK/3T-HALF", "STRUK/2", "STRUK/2T", "STRUK/2T-HALF"] as const;
@@ -192,12 +193,19 @@ type SlipKind = "pln-post" | "pln-token" | "pln-nontaglis" | "pdam" | "prepaid" 
 
 function slipKind(product: string): SlipKind {
   const name = product.toUpperCase();
+  const postpaid = /\bPOST\s?PAID\b|\bPASCABAYAR\b/.test(name);
   if (/NON\s?TAGLIS/.test(name)) return "pln-nontaglis";
-  if (/TOKEN|PRABAYAR|PREPAID/.test(name) && /PLN|LISTRIK|TOKEN/.test(name) && !/PULSA|PDAM/.test(name)) return "pln-token";
+  if (!postpaid && /\bTOKEN\b|PRABAYAR|\bPREPAID\b/.test(name) && /PLN|LISTRIK|\bTOKEN\b/.test(name) && !/PULSA|PDAM/.test(name)) return "pln-token";
   if (/PDAM|\bAIR\b/.test(name)) return "pdam";
-  if (/PULSA|PAKET DATA|VOUCHER|E-?MONEY|E-?WALLET|GOPAY|DANA|OVO|SHOPEE|LINK.?AJA|\bGAME\b/.test(name)) return "prepaid";
-  if (/PLN|LISTRIK/.test(name)) return "pln-post";
+  if (!postpaid && /PULSA|PAKET DATA|VOUCHER|E-?MONEY|E-?WALLET|GOPAY|DANA|OVO|SHOPEE|LINK.?AJA|\bGAME\b/.test(name)) return "prepaid";
+  if (/PLN|LISTRIK/.test(name) || (postpaid && !/TELKOM|INDOSAT|\bXL\b|THREE|SMARTFREN|TELCO|HALO|BPJS|\bGAS\b|PBB|INTERNET|\bTV\b/.test(name))) return "pln-post";
   return "bill";
+}
+
+function billForSlip(bill: ReceiptBill): ReceiptBill {
+  const kind = slipKind(bill.product);
+  if (kind === "pln-token" || kind === "prepaid") return bill;
+  return { ...bill, sn: "" };
 }
 
 function titleOf(kind: SlipKind, product: string) {
@@ -313,6 +321,7 @@ function officialFooter(kind: SlipKind, width: number, when: string) {
 }
 
 function strukLines(bill: ReceiptBill, width: number) {
+  bill = billForSlip(bill);
   const kind = slipKind(bill.product);
   const when = clock(bill.at);
   const head = headLines(kind, bill.product, width);
@@ -354,7 +363,6 @@ function strukLines(bill: ReceiptBill, width: number) {
     field("BL/TH", bill.period || "-", 11, width),
     ...(bill.stand ? [field("STAND METER", bill.stand, 11, width)] : []),
     ...(bill.ref ? [field("SLS REF", bill.ref, 11, width)] : []),
-    ...(bill.sn ? tokenLines(bill.sn, width) : []),
     field("TAGIHAN", rupiah(bill.tagihan), 11, width),
     field("ADM. BANK", rupiah(bill.admin), 11, width),
     ...(bill.denda ? [field("DENDA", rupiah(bill.denda), 11, width)] : []),
@@ -365,6 +373,7 @@ function strukLines(bill: ReceiptBill, width: number) {
 }
 
 function segiLines(bill: ReceiptBill, width: number) {
+  bill = billForSlip(bill);
   const kind = slipKind(bill.product);
   const when = clock(bill.at);
   const product = clip(bill.product.toUpperCase(), width);
@@ -674,9 +683,10 @@ function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, si
 }
 
 export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], loket = "") {
-  if (bills.length === 0) return false;
+  const sheets = bills.flatMap((bill) => receiptSheets(bill));
+  if (sheets.length === 0) return false;
   const stored = settingsForPrint(settings);
-  const rendered = renderReceipts(stored, bills, loket);
+  const rendered = renderReceipts(stored, sheets, loket);
   if (rendered.pages.length === 0) return false;
   const spec = sheetSpec(stored.format);
   const silent = printsDirect(stored);

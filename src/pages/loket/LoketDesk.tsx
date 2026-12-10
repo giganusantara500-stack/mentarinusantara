@@ -13,6 +13,7 @@ import { depositRequest } from "@/lib/depositApi";
 import { apiUrl, readApiJson } from "@/lib/apiBase";
 import { PENDING_HOLD_MS } from "@/lib/pendingWindow";
 import { isProductionSuccess } from "@/lib/saleWindow";
+import { compactMonths } from "@/lib/billQueue";
 import { moneyParts } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
 import { keepMeter, meterReading } from "@/lib/meterReading";
@@ -223,26 +224,10 @@ function monthOf(period: string) {
   return parts.join(", ") || period;
 }
 
-const SHORT_MONTHS = ["JAN", "FEB", "MAR", "APR", "MEI", "JUN", "JUL", "AGU", "SEP", "OKT", "NOV", "DES"];
-const MONTH_INDEX: Record<string, number> = {
-  januari: 0, februari: 1, maret: 2, april: 3, mei: 4, juni: 5,
-  juli: 6, agustus: 7, september: 8, oktober: 9, november: 10, desember: 11,
-};
-
 function compactPeriod(period: string) {
   const full = monthOf(period);
   if (!full || full === "Memuat" || full === "Belum dicek" || full === "-" || full === "Tagihan") return full;
-  const found: string[] = [];
-  const push = (label: string) => { if (label && !found.includes(label)) found.push(label); };
-  for (const match of full.matchAll(/(januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)\s+(20\d{2})/gi)) {
-    const index = MONTH_INDEX[match[1].toLowerCase()];
-    if (index != null) push(`${SHORT_MONTHS[index]}${match[2].slice(2)}`);
-  }
-  if (found.length === 0) {
-    for (const match of full.matchAll(/(20\d{2})(0[1-9]|1[0-2])/g)) push(`${SHORT_MONTHS[Number(match[2]) - 1]}${match[1].slice(2)}`);
-  }
-  if (found.length > 0) return found.join(", ");
-  return full.length > 14 ? full.slice(0, 14) : full;
+  return compactMonths(full) || full;
 }
 
 function menuForMember(product: string, groupCategory: string) {
@@ -443,7 +428,7 @@ const CollectiveBillRow = memo(function CollectiveBillRow({
       <td className="h-10 max-h-10 truncate px-1 py-0.5 font-mono" title={row.number}>{row.number}</td>
       <td className="h-10 max-h-10 truncate px-1 py-0.5" title={ready ? shownCustomer(priced.name) : ""}>{ready ? shownCustomer(priced.name) : "—"}</td>
       <td className="h-10 max-h-10 min-w-[7.5rem] truncate px-1 py-0.5" title={ready ? (priced.menuProduct || priced.product || "") : ""}>{ready ? (priced.menuProduct || priced.product || canonicalCategory(priced.product)) : "—"}</td>
-      <td className="h-10 max-h-10 truncate px-1 py-0.5" title={ready ? monthOf(priced.period) : ""}>{ready ? compactPeriod(priced.period) : "—"}</td>
+      <td className="h-10 max-h-10 whitespace-normal px-1 py-0.5 leading-4" title={ready ? monthOf(priced.period) : ""}>{ready ? compactPeriod(priced.period) : "—"}</td>
       <td className="h-10 max-h-10 whitespace-nowrap px-1 py-0.5 text-right tabular-nums">{!ready || loading ? "—" : formatRupiah(priced.tagihan || 0)}</td>
       <td className="h-10 max-h-10 whitespace-nowrap px-1 py-0.5 text-right tabular-nums">{!ready || loading ? "—" : formatRupiah(priced.adminFee || 0)}</td>
       <td className="h-10 max-h-10 min-w-[11rem] whitespace-nowrap px-1 py-0.5 text-right font-semibold tabular-nums">{!ready || loading ? "—" : formatRupiah(priced.total)}</td>
@@ -2221,7 +2206,7 @@ export function LoketKolektifPage() {
               <col className="w-[7.25rem]" />
               <col />
               <col className="w-[7.5rem]" />
-              <col className="w-[6.5rem]" />
+              <col className="w-[9.5rem]" />
               <col className="w-[6.5rem]" />
               <col className="w-[5.75rem]" />
               <col className="w-[7.5rem]" />
@@ -2770,7 +2755,7 @@ export function LoketReportPage() {
     if (kind === "rekap") {
       const map = new Map<string, { count: number; tagihan: number; admin: number; denda: number; total: number }>();
       filtered.forEach((sale) => {
-        const money = moneyParts({ amount: Number(sale.amount), tagihan: sale.tagihan, admin: sale.adminFee, denda: sale.denda });
+        const money = moneyParts({ amount: Number(sale.amount), tagihan: sale.tagihan, admin: sale.adminFee, denda: sale.denda, period: sale.period, status: sale.status });
         const current = map.get(sale.category) ?? { count: 0, tagihan: 0, admin: 0, denda: 0, total: 0 };
         current.count += money.lembar;
         current.tagihan += money.tagihan;
@@ -2781,7 +2766,7 @@ export function LoketReportPage() {
       });
       const lines = [...header, ""];
       map.forEach((value, name) => lines.push(`${name}  ${value.count} lembar  tagihan ${formatRupiah(value.tagihan)}  admin ${formatRupiah(value.admin)}  denda ${formatRupiah(value.denda)}  total ${formatRupiah(value.total)}`));
-      lines.push("", `TOTAL ${formatRupiah(filtered.reduce((sum, sale) => sum + moneyParts({ amount: Number(sale.amount), tagihan: sale.tagihan, admin: sale.adminFee, denda: sale.denda }).total, 0))}`);
+      lines.push("", `TOTAL ${formatRupiah(filtered.reduce((sum, sale) => sum + moneyParts({ amount: Number(sale.amount), tagihan: sale.tagihan, admin: sale.adminFee, denda: sale.denda, period: sale.period, status: sale.status }).total, 0))}`);
       setPreview(lines.join("\n"));
       return;
     }

@@ -284,7 +284,6 @@ export async function networkReconcile(env: Env, fresh = false) {
   const h2hTotal = providers.every((item) => item.balance != null)
     ? providers.reduce((sum, item) => sum + (item.balance || 0), 0)
     : null;
-  const feePool = utama + fee;
   const gap = h2hTotal == null ? null : h2hTotal - users;
   const safety = h2hTotal == null ? "unknown" : h2hTotal >= users ? "aman" : "topup";
   const h2hError = providers.map((item) => item.error).filter(Boolean).join(" ");
@@ -292,7 +291,7 @@ export async function networkReconcile(env: Env, fresh = false) {
     loket: tiers.loket,
     submitra: tiers.submitra,
     mitra: tiers.mitra,
-    utama: feePool,
+    utama,
     fee,
     users,
     network: users,
