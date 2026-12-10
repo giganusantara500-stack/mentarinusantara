@@ -228,6 +228,11 @@ public class MentariRawSend {
     }
   }
   public static string Deliver(string printer, byte[] data) {
+    if (!string.IsNullOrEmpty(printer)) {
+      int directCode;
+      string direct = sendOne(printer, "", data, out directCode);
+      if (direct.StartsWith("OK")) return direct;
+    }
     var names = new List<string>();
     var ports = new List<string>();
     collect(printer, names, ports);

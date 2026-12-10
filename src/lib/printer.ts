@@ -344,10 +344,12 @@ function strukLines(bill: ReceiptBill, width: number) {
   if (kind === "pln-post" || kind === "pln-nontaglis") {
     const facts = plnFacts(bill);
     const rows = [
-      ...head,
+      center("STRUK PEMBAYARAN", width),
+      center(kind === "pln-nontaglis" ? "NONTAGLIS" : "TAGIHAN LISTRIK", width),
       pairFields("IDPEL", bill.id, "BL/TH", facts.month, width),
-      pairFields("NAMA", bill.name, "TARIF/DAYA", facts.tariff, width),
+      field("NAMA", bill.name, 11, width),
       ...colonLines("STAND METER", facts.stand, width),
+      ...colonLines("TARIF/DAYA", facts.tariff, width),
       pairFields("RP TAG", rupiah(bill.tagihan), "ADMIN BANK", rupiah(bill.admin), width),
     ];
     if (bill.denda) rows.push(...colonLines("DENDA", rupiah(bill.denda), width));
@@ -648,13 +650,15 @@ function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, si
       if (silent && plain.trim() && desktop.printRaw) {
         try {
           const raw = await desktop.printRaw(payload);
-          if (raw?.ok) return;
-          if (printerName.trim()) {
-            const fallback = await desktop.printRaw({ ...payload, deviceName: "" });
-            if (fallback?.ok) return;
+          if (raw?.ok || printerName.trim()) {
+            if (!raw?.ok) fail(raw);
+            return;
           }
-        } catch {
-          /* Jalur RAW gagal; lanjut ke pengirim struk yang sama. */
+        } catch (error) {
+          if (printerName.trim()) {
+            fail(undefined, error);
+            return;
+          }
         }
       }
       const printSlip = desktop.printSlip;

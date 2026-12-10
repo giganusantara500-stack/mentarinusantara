@@ -624,39 +624,15 @@ async function printPrepared(page, job) {
 
 const draftPrinterAlias = new Map();
 
-async function sendDraftJob(page, job) {
+async function sendDraftJob(_page, job) {
   const buffer = draftBuffer(job.text, job.lines, job.heightMm);
   const wanted = job.deviceName || "";
-  const cached = printerCache.list.length ? matchPrinter(printerCache.list, wanted) : null;
-  const firstName = draftPrinterAlias.get(wanted) || (cached && cached.name) || wanted;
-  let reason = "Printer tidak menerima struk.";
-  if (firstName) {
-    const sent = await sendRawDraft(firstName, buffer);
-    if (sent.ok) {
-      draftPrinterAlias.set(wanted, firstName);
-      return { ok: true, printer: firstName, reason: sent.reason };
-    }
-    reason = sent.reason || reason;
-  }
-  const printers = await printerList(page);
-  const device = matchPrinter(printers, wanted);
-  const deviceName = device && device.name ? device.name : "";
-  const fallbackNames = [];
-  if (deviceName && deviceName !== firstName) fallbackNames.push(deviceName);
-  const epson = printers.find((item) => /epson|lx-?300|lx-?310|lq-?310/i.test(`${item.name || ""} ${item.displayName || ""}`));
-  if (epson && epson.name && epson.name !== firstName && epson.name !== deviceName) fallbackNames.push(epson.name);
-  const fallback = printers.find((item) => item.isDefault);
-  if (fallback && fallback.name && fallback.name !== firstName && fallback.name !== deviceName && (!epson || fallback.name !== epson.name)) fallbackNames.push(fallback.name);
-  for (const name of fallbackNames) {
-    const sent = await sendRawDraft(name, buffer);
-    if (sent.ok) {
-      if (wanted) draftPrinterAlias.set(wanted, name);
-      return { ok: true, printer: name, reason: sent.reason };
-    }
-    reason = sent.reason || reason;
-  }
-  logPrint("draft langsung gagal", { printer: deviceName || firstName, reason });
-  return { ok: false, reason, printer: deviceName || firstName || wanted };
+  const target = (wanted && draftPrinterAlias.get(wanted)) || wanted;
+  if (!target) return { ok: false, reason: "Printer belum dipilih.", printer: "" };
+  const sent = await sendRawDraft(target, buffer);
+  if (sent.ok && wanted) draftPrinterAlias.set(wanted, target);
+  if (!sent.ok) logPrint("draft langsung gagal", { printer: target, reason: sent.reason });
+  return sent.ok ? { ok: true, printer: target, reason: sent.reason } : { ok: false, reason: sent.reason, printer: target };
 }
 
 async function printSlipJob(event, raw) {
