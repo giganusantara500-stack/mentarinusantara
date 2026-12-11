@@ -6,7 +6,7 @@ import { stampSaleBook } from "./reporting";
 import { ownerCollectives } from "./ops";
 import { inquirePln, payPln, plnPublicConfig, statusPln } from "./pln/router";
 import { rajabillerReady, rajabillerSkuCall } from "./pln/rajabiller";
-import { plnProductOf, type PlnBill } from "./pln/schema";
+import { formatKwh, plnProductOf, type PlnBill } from "./pln/schema";
 import { rajaRoute, type RajaRoute } from "./rajabillerProducts";
 
 export type BillerMode = "simulation" | "h2h";
@@ -672,8 +672,8 @@ export async function runBillerPayment(env: LedgerEnv, actorId: string, mode: Bi
         tarif: inquiry.bill.tarif || meter.tarif || clean(input.tarif),
         daya: inquiry.bill.daya || meter.daya || clean(input.daya),
         idpel: clean(inquiry.bill.idpel) || input.customerNumber,
-        meterNumber: clean(inquiry.bill.meterNumber),
-        kwh: clean(inquiry.bill.kwh),
+        meterNumber: clean(inquiry.bill.meterNumber) === (clean(inquiry.bill.idpel) || input.customerNumber) ? "" : clean(inquiry.bill.meterNumber),
+        kwh: formatKwh(inquiry.bill.kwh),
         receipt: clean(inquiry.bill.receipt).slice(0, 2000),
       };
     })(),

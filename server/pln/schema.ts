@@ -71,16 +71,54 @@ export function mapRajabillerPhase(rc: string, statusText: string, httpStatus: n
   return paying ? "pending" : "unavailable";
 }
 
+export function formatKwh(value: unknown) {
+  const raw = String(value ?? "").trim().replace(/kwh/i, "").replace(/\s+/g, "");
+  if (!raw || raw === "-") return "";
+  const normalized = raw.replace(",", ".");
+  if (!/^\d+(?:\.\d+)?$/.test(normalized)) return "";
+  const amount = Number(normalized);
+  if (!(amount > 0 && amount < 100000)) return "";
+  if (Number.isInteger(amount)) return String(amount);
+  return amount.toFixed(2).replace(".", ",");
+}
+
 export function extractKwh(...parts: unknown[]) {
   const text = parts.map((part) => String(part ?? "")).join("\n");
-  const labeled = /(?:JML\.?\s*|JUMLAH\s+|TOTAL\s+)?KWH\s*[:：.]?\s*([0-9]+(?:[.,][0-9]+)?)/i.exec(text);
-  if (labeled) return labeled[1];
+  const labeled = /(?:JML\.?\s*|JUMLAH\s+|TOTAL\s+)?KWH\s*[:：.=]?\s*([0-9]+(?:[.,][0-9]+)?)/i.exec(text);
+  if (labeled) return formatKwh(labeled[1]);
   const trail = /\b([0-9]+(?:[.,][0-9]+)?)\s*KWH\b/i.exec(text);
-  if (trail) return trail[1];
+  if (trail) return formatKwh(trail[1]);
   const slash = /\d{16,24}\s*\/\s*([0-9]+(?:[.,][0-9]{1,2})?)\b/.exec(text);
-  if (!slash) return "";
-  const amount = Number(slash[1].replace(",", "."));
-  return amount > 0 && amount < 100000 ? slash[1] : "";
+  return slash ? formatKwh(slash[1]) : "";
+}
+
+function prepaidDigits(value: unknown) {
+  const digits = String(value ?? "").replace(/\D/g, "");
+  return digits.length >= 10 && digits.length <= 13 ? digits : "";
+}
+
+export function splitPrepaidIdentity(input: { idpel?: unknown; meter?: unknown; typed?: unknown; text?: unknown }) {
+  const blob = String(input.text ?? "");
+  const labeledId = prepaidDigits(/IDPEL\s*[:：]\s*(\d{10,13})/i.exec(blob)?.[1] || "");
+  const fieldId = prepaidDigits(input.idpel);
+  const labeledMeter = prepaidDigits(/NOMOR\s*METER\s*[:：]\s*(\d{10,13})/i.exec(blob)?.[1]
+    || /NO\.?\s*METER\s*[:：]\s*(\d{10,13})/i.exec(blob)?.[1]
+    || "");
+  const fieldMeter = prepaidDigits(input.meter);
+  const pool = new Set<string>();
+  const source = `${blob}\n${input.idpel ?? ""}\n${input.meter ?? ""}\n${input.typed ?? ""}`;
+  for (const match of source.matchAll(/(?<!\d)(\d{10,13})(?!\d)/g)) pool.add(match[1]);
+  let idpel = labeledId || (fieldId.length === 12 ? fieldId : "");
+  let meter = labeledMeter || (fieldMeter.length === 11 ? fieldMeter : "");
+  if (!idpel) idpel = [...pool].find((item) => item.length === 12) || "";
+  if (!meter || meter === idpel) meter = [...pool].find((item) => item.length === 11 && item !== idpel) || "";
+  if (!idpel) {
+    const typed = prepaidDigits(input.typed);
+    if (typed.length === 12 && typed !== meter) idpel = typed;
+    else if (!meter && typed.length === 11) meter = typed;
+  }
+  if (idpel && meter === idpel) meter = "";
+  return { idpel, meter };
 }
 
 export function rupiah(value: unknown) {

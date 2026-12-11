@@ -7,6 +7,7 @@ import { digiflazzDeposit } from "./digiflazz";
 import { rajabillerBalance } from "./pln/rajabiller";
 import { balancePayload, cancelOwnTicket, claimTicket, createTicket, decideTicket, distributeBalance, listMutations, moneySnapshot, PUSAT_ACCOUNT, readNetworkSales, readTickets, readWalletBalance, syncProviderDeposit, walletBalance, type DepositTicket, type LoketSale } from "./ledger";
 import { loketCodeFor } from "./loketCode";
+import { recentNetworkSales } from "./reporting";
 import { releaseJwtCollectives } from "./ops";
 import { verifyAccessToken } from "./sessionToken";
 
@@ -413,11 +414,14 @@ export async function handleDepositRequest(method: string, pathname: string, bod
     }
     const sync = new URLSearchParams(search).get("sync") === "1";
     if (sync && caller.role === "loket") void syncPendingSales(env, caller.id).catch(() => undefined);
-    const [listed, balanceRead] = await Promise.all([
+    const [listed, balanceRead, extra] = await Promise.all([
       readNetworkSales(env, caller.id),
       readWalletBalance(env, caller.id),
+      recentNetworkSales(env, caller).catch(() => []),
     ]);
-    const rows = listed.sales;
+    const combined = new Map((listed.sales ?? []).map((sale) => [sale.id, sale]));
+    for (const sale of extra) if (sale.id && !combined.has(sale.id)) combined.set(sale.id, sale);
+    const rows = listed.sales || extra.length > 0 ? [...combined.values()] : null;
     if (!rows && balanceRead.unavailable) {
       return { status: 503, body: { error: "Transaksi dan saldo belum terbaca. Angka OS, transaksi hari ini, dan saldo tidak diubah menjadi Rp0.", balanceUnavailable: true, salesUnavailable: true, retryable: true } };
     }

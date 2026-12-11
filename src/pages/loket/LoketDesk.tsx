@@ -15,7 +15,7 @@ import { PENDING_HOLD_MS } from "@/lib/pendingWindow";
 import { isProductionSuccess } from "@/lib/saleWindow";
 import { loketSalesFresh, peekLoketSales, rememberLoketSales } from "@/lib/loketSalesCache";
 import { compactMonths } from "@/lib/billQueue";
-import { moneyParts } from "@/lib/reporting";
+import { jakartaDay, moneyParts, todayLocal } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
 import { keepMeter, meterReading } from "@/lib/meterReading";
 import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, formatForKind, loadPrinterSettings, printReceipts, renderReceipts, sampleBill, savePrinterSettings, type PrinterSettings } from "@/lib/printer";
@@ -2151,8 +2151,8 @@ export function LoketKolektifPage() {
             </button>
           ))}
         </div>
-        <div className="flex shrink-0 items-center px-1.5 py-1">
-          <button onClick={() => setManageOpen(true)} className="h-7 w-full rounded-md border border-slate-200 bg-slate-50 px-2 text-[11px] font-semibold text-slate-700">Kelola Kolektif</button>
+        <div className="shrink-0 border-t border-slate-200 p-1.5">
+          <button type="button" onClick={() => setManageOpen(true)} className="h-10 w-full rounded-md border border-slate-300 bg-slate-50 px-2 text-xs font-black text-slate-800">Kelola Kolektif</button>
         </div>
       </aside>
       <section className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden rounded-md border border-slate-300 bg-white">
@@ -2255,9 +2255,9 @@ export function LoketKolektifPage() {
             </tbody>
           </table>
         </div>
-        <div className="flex shrink-0 items-center justify-between gap-2 bg-slate-800 px-2 py-1 text-white">
-          <div className="min-w-0 truncate text-xs text-slate-200">Total: {tableRows.length} pelanggan · Total bayar: {formatRupiah(listTotal)}</div>
-          <button type="button" onClick={() => nextBatch.length && setConfirmOpen(true)} disabled={nextBatch.length === 0 || paying} className="h-8 shrink-0 whitespace-nowrap rounded-md bg-amber-500 px-3 text-xs font-black text-slate-950 disabled:opacity-40">{paying ? "Memproses" : `Bayar ${nextBatch.length} Lembar`}</button>
+        <div className="flex h-[60px] shrink-0 items-center justify-between gap-3 bg-slate-800 px-4 text-white">
+          <div className="min-w-0 truncate text-sm font-black">{tableRows.length} pelanggan · Total tagihan {formatRupiah(listTotal)}</div>
+          <button type="button" onClick={() => nextBatch.length && setConfirmOpen(true)} disabled={nextBatch.length === 0 || paying} className="h-10 shrink-0 whitespace-nowrap rounded-md bg-amber-500 px-4 text-sm font-black text-slate-950 disabled:opacity-50">{paying ? "Memproses..." : `BAYAR ${formatRupiah(nextBatchTotal)}`}</button>
         </div>
       </section>
     </div>
@@ -2565,7 +2565,7 @@ export function LoketStatusPage() {
       const product = manualApplied.product.trim().toLowerCase();
       if (!id && !manualApplied.date && !product) return false;
       if (id && !`${sale.customerNumber} ${sale.clientRef || ""} ${sale.id}`.toLowerCase().includes(id)) return false;
-      if (manualApplied.date && !sale.createdAt.slice(0, 10).startsWith(manualApplied.date)) return false;
+      if (manualApplied.date && jakartaDay(sale.createdAt) !== manualApplied.date) return false;
       if (product && !`${sale.category} ${sale.product}`.toLowerCase().includes(product)) return false;
       return true;
     }
@@ -2723,6 +2723,31 @@ export function LoketStatusPage() {
   );
 }
 
+function saleFromReportLine(raw: Record<string, unknown>): Sale | null {
+  const status = String(raw.status || "");
+  const id = String(raw.id || "");
+  const createdAt = String(raw.at || raw.createdAt || "");
+  if (!id || !createdAt || !isProductionSuccess(status)) return null;
+  return {
+    id,
+    category: String(raw.category || ""),
+    product: String(raw.productName || raw.product || ""),
+    customerNumber: String(raw.customerNumber || ""),
+    customerName: String(raw.customerName || ""),
+    amount: Number(raw.total ?? raw.amount) || 0,
+    tagihan: Number(raw.tagihan) || 0,
+    denda: Number(raw.denda) || 0,
+    adminFee: Number(raw.admin ?? raw.adminFee) || 0,
+    period: String(raw.period || ""),
+    status,
+    sn: String(raw.token || ""),
+    clientRef: String(raw.referenceNo || ""),
+    loketCode: String(raw.loketCode || ""),
+    loketName: String(raw.loketName || ""),
+    createdAt,
+  };
+}
+
 export function LoketReportPage() {
   const { profile } = useAuth();
   const { tick, loketCode, beginProcess, endProcess } = useLoketRefresh();
@@ -2731,8 +2756,8 @@ export function LoketReportPage() {
   const [tickets, setTickets] = useState<{ id: string; amount: number; bank: string; status: string; transferAt: string; uniqueCode?: string; transferAmount?: number }[]>([]);
   const [biller, setBiller] = useState("semua");
   const [product, setProduct] = useState("semua");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+  const [from, setFrom] = useState(todayLocal);
+  const [to, setTo] = useState(todayLocal);
   const [kind, setKind] = useState<"rekap" | "detil">("rekap");
   const [preview, setPreview] = useState("");
   const [loadError, setLoadError] = useState("");
@@ -2750,19 +2775,46 @@ export function LoketReportPage() {
       try {
         const session = await supabase.auth.getSession();
         const token = session.data.session?.access_token ?? "";
-        const [salesRes, depositRes] = await Promise.all([
+        const reportParams = new URLSearchParams({ status: "success" });
+        if (from) reportParams.set("from", from);
+        if (to) reportParams.set("to", to);
+        const [salesRes, reportRes, depositRes] = await Promise.all([
           fetch(apiUrl("/api/loket-sales"), { headers: { Authorization: `Bearer ${token}` } }),
+          fetch(apiUrl(`/api/reporting?${reportParams.toString()}`), { headers: { Authorization: `Bearer ${token}` } }),
           depositRequest("/api/deposits", "GET", token),
         ]);
         if (!active) return;
+        const merged = new Map<string, Sale>();
         const salesParsed = await readApiJson<{ sales?: Sale[]; salesUnavailable?: boolean; error?: string }>(salesRes);
         if (salesParsed.ok && salesParsed.body && salesParsed.body.salesUnavailable !== true && Array.isArray(salesParsed.body.sales)) {
-          setSales(salesParsed.body.sales.filter((sale) => isProductionSuccess(sale.status)));
+          for (const sale of salesParsed.body.sales) {
+            if (sale?.id && isProductionSuccess(sale.status)) merged.set(sale.id, sale);
+          }
           rememberLoketSales(salesParsed.body.sales);
         }
+        const reportBody = await reportRes.json().catch(() => null) as { lines?: Record<string, unknown>[]; error?: string } | null;
+        if (reportRes.ok && Array.isArray(reportBody?.lines)) {
+          for (const raw of reportBody.lines) {
+            const sale = saleFromReportLine(raw);
+            if (!sale) continue;
+            const previous = merged.get(sale.id);
+            merged.set(sale.id, previous ? {
+              ...previous,
+              ...sale,
+              sn: sale.sn || previous.sn,
+              customerName: sale.customerName || previous.customerName,
+              clientRef: sale.clientRef || previous.clientRef,
+              period: sale.period || previous.period,
+              product: sale.product || previous.product,
+              category: sale.category || previous.category,
+            } : sale);
+          }
+        }
         if (depositRes.ok && Array.isArray(depositRes.body.tickets)) setTickets(depositRes.body.tickets as typeof tickets);
-        if (!salesParsed.ok || !salesParsed.body) {
-          setLoadError(salesParsed.error || "Laporan belum terbaca dari server. Coba lagi.");
+        setSales([...merged.values()]);
+        const salesReady = merged.size > 0 || (salesParsed.ok && salesParsed.body?.salesUnavailable !== true) || (reportRes.ok && Array.isArray(reportBody?.lines));
+        if (!salesReady) {
+          setLoadError(salesParsed.error || reportBody?.error || "Laporan belum terbaca dari server. Coba lagi.");
           return;
         }
         if (!depositRes.ok) {
@@ -2778,7 +2830,7 @@ export function LoketReportPage() {
       }
     })();
     return () => { active = false; endProcess(gen); };
-  }, [tick, reportAttempt]);
+  }, [tick, reportAttempt, from, to]);
 
   const reportCategories = [...new Set([...CATEGORIES, ...BILLER_CATEGORIES])];
   const products = biller === "semua"
@@ -2786,9 +2838,10 @@ export function LoketReportPage() {
     : (PRODUCTS[biller] ?? productsFor(biller));
   const filtered = useMemo(() => sales.filter((sale) => {
     if (!isProductionSuccess(sale.status)) return false;
-    if (biller !== "semua" && sale.category !== biller) return false;
-    if (product !== "semua" && !sale.product.toLowerCase().includes(product.toLowerCase())) return false;
-    const day = sale.createdAt.slice(0, 10);
+    const label = `${sale.category} ${sale.product}`.toLowerCase();
+    if (biller !== "semua" && !label.includes(biller.toLowerCase())) return false;
+    if (product !== "semua" && !label.includes(product.toLowerCase())) return false;
+    const day = jakartaDay(sale.createdAt || "");
     if (from && day < from) return false;
     if (to && day > to) return false;
     return true;
@@ -2840,29 +2893,54 @@ export function LoketReportPage() {
       {menu === "rekap" && (
         <section className="space-y-2 rounded-md border border-slate-300 bg-white p-3">
           <h1 className="text-lg font-black">Rekap / Detil Laporan</h1>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Biller">
-              <Select value={biller} onChange={(event) => { setBiller(event.target.value); setProduct("semua"); }}>
+          <div className="grid w-fit max-w-full grid-cols-2 items-end gap-x-3 gap-y-2">
+            <Field label="Biller" className="w-60">
+              <Select value={biller} onChange={(event) => { setBiller(event.target.value); setProduct("semua"); }} className="box-border h-10 py-0 text-sm">
                 <option value="semua">Semua biller</option>
                 {reportCategories.map((item) => <option key={item}>{item}</option>)}
               </Select>
             </Field>
-            <Field label="Produk">
-              <Select value={product} onChange={(event) => setProduct(event.target.value)}>
+            <Field label="Produk" className="w-60">
+              <Select value={product} onChange={(event) => setProduct(event.target.value)} className="box-border h-10 py-0 text-sm">
                 <option value="semua">Semua produk</option>
                 {products.map((item) => <option key={item}>{item}</option>)}
               </Select>
             </Field>
-            <Field label="Tanggal dari"><Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></Field>
-            <Field label="Tanggal sampai"><Input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></Field>
-            <Field label="Jenis laporan">
-              <Select value={kind} onChange={(event) => setKind(event.target.value as "rekap" | "detil")}>
+            <Field label="Tanggal dari" className="w-60"><Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="box-border h-10 py-0 text-sm" /></Field>
+            <Field label="Tanggal sampai" className="w-60"><Input type="date" value={to} onChange={(event) => setTo(event.target.value)} className="box-border h-10 py-0 text-sm" /></Field>
+            <Field label="Jenis laporan" className="w-60">
+              <Select value={kind} onChange={(event) => setKind(event.target.value as "rekap" | "detil")} className="box-border h-10 py-0 text-sm">
                 <option value="rekap">Rekap</option>
                 <option value="detil">Detil</option>
               </Select>
             </Field>
+            <div className="w-60">
+              <Button onClick={buildPreview} className="box-border h-10 w-full justify-center px-4 py-0 text-sm font-semibold">Preview Laporan</Button>
+            </div>
           </div>
-          <Button onClick={buildPreview}>Preview Laporan</Button>
+          <div className="max-h-80 overflow-auto rounded-md border border-slate-200">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 bg-slate-100 text-slate-500">
+                <tr>{["Waktu", "Produk", "ID Pelanggan", "Tagihan", "Admin", "Total"].map((head) => <th key={head} className="px-2 py-1.5 font-semibold">{head}</th>)}</tr>
+              </thead>
+              <tbody>
+                {filtered.length === 0 && <tr><td colSpan={6} className="px-2 py-6 text-center text-slate-500">Belum ada transaksi sukses pada tanggal ini.</td></tr>}
+                {filtered.map((sale) => {
+                  const money = moneyParts({ amount: Number(sale.amount), tagihan: sale.tagihan, admin: sale.adminFee, denda: sale.denda, period: sale.period, status: sale.status });
+                  return (
+                    <tr key={sale.id} className="border-t border-slate-100">
+                      <td className="whitespace-nowrap px-2 py-1.5">{formatWaktu(sale.createdAt)}</td>
+                      <td className="px-2 py-1.5">{sale.product}</td>
+                      <td className="px-2 py-1.5 font-mono">{sale.customerNumber}</td>
+                      <td className="px-2 py-1.5">{formatRupiah(money.tagihan)}</td>
+                      <td className="px-2 py-1.5">{formatRupiah(money.admin)}</td>
+                      <td className="px-2 py-1.5 font-semibold">{formatRupiah(money.total)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
           {preview && (
             <div>
               <pre className="overflow-auto rounded-xl bg-slate-50 p-3 font-mono text-xs">{preview}</pre>

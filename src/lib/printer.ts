@@ -225,29 +225,42 @@ function digitId(value: string) {
   return /^\d{10,16}$/.test(raw) ? raw : "";
 }
 
+function formatKwh(value: string) {
+  const raw = plain(value).replace(/kwh/i, "").replace(/\s+/g, "");
+  if (!raw || raw === "-") return "";
+  const normalized = raw.replace(",", ".");
+  if (!/^\d+(?:\.\d+)?$/.test(normalized)) return "";
+  const amount = Number(normalized);
+  if (!(amount > 0 && amount < 100000)) return "";
+  return Number.isInteger(amount) ? String(amount) : amount.toFixed(2).replace(".", ",");
+}
+
 function enrichReceipt(bill: ReceiptBill): ReceiptBill {
   if (slipKind(bill.product, bill.sn) !== "pln-token") return bill;
   const text = [bill.detail, bill.product, bill.period, bill.stand, bill.tarif, bill.daya, bill.kwh, bill.meter, bill.idpel, bill.id].filter(Boolean).join("\n");
-  const labeledId = /IDPEL\s*[:：]\s*(\d{10,16})/i.exec(text)?.[1] || "";
-  const labeledMeter = /NOMOR\s*METER\s*[:：]\s*(\d{6,16})/i.exec(text)?.[1]
-    || /NO\.?\s*METER\s*[:：]\s*(\d{6,16})/i.exec(text)?.[1]
-    || "";
-  const labeledKwh = /(?:JML\.?\s*)?KWH\s*[:：]\s*([0-9]+(?:[.,][0-9]+)?)/i.exec(text)?.[1] || "";
+  const labeledId = digitId(/IDPEL\s*[:：]\s*(\d{10,13})/i.exec(text)?.[1] || "");
+  const fieldId = digitId(bill.idpel || "");
+  const labeledMeter = digitId(/NOMOR\s*METER\s*[:：]\s*(\d{10,13})/i.exec(text)?.[1] || /NO\.?\s*METER\s*[:：]\s*(\d{10,13})/i.exec(text)?.[1] || "");
+  const pool = new Set<string>();
+  for (const match of `${text}\n${bill.sn || ""}`.matchAll(/(?<!\d)(\d{10,13})(?!\d)/g)) pool.add(match[1]);
+  let idpel = labeledId || (fieldId.length === 12 ? fieldId : "");
+  let meter = labeledMeter || (digitId(bill.meter || "").length === 11 ? digitId(bill.meter || "") : "") || (digitId(bill.stand || "").length === 11 ? digitId(bill.stand || "") : "");
+  if (!idpel) idpel = [...pool].find((item) => item.length === 12) || "";
+  if (!meter || meter === idpel) meter = [...pool].find((item) => item.length === 11 && item !== idpel) || "";
+  if (!idpel) {
+    const typed = digitId(bill.id || "");
+    if (typed.length === 12 && typed !== meter) idpel = typed;
+    else if (!meter && typed.length === 11) meter = typed;
+  }
+  if (idpel && meter === idpel) meter = "";
+  if (idpel === meter) meter = "";
+  const labeledKwh = /(?:JML\.?\s*|JUMLAH\s+|TOTAL\s+)?KWH\s*[:：.=]?\s*([0-9]+(?:[.,][0-9]+)?)/i.exec(text)?.[1] || "";
   const labeledPower = /TARIF\s*\/?\s*DAYA\s*[:：]\s*([^\r\n]+)/i.exec(text)?.[1] || "";
-  let idpel = digitId(bill.idpel || "") || labeledId;
-  let meter = digitId(bill.meter || "") || labeledMeter;
-  const stand = digitId(bill.stand || "");
-  const typed = digitId(bill.id || "");
-  if (!meter && stand) meter = stand;
-  if (!idpel && typed) idpel = typed;
-  if (!meter && typed) meter = typed;
-  if (!idpel && meter) idpel = meter;
-  if (!meter && idpel) meter = idpel;
-  const kwh = plain(bill.kwh || "").replace(/kwh/i, "").trim() || labeledKwh || kwhFromText(text, bill.sn || "");
+  const kwh = formatKwh(bill.kwh || "") || formatKwh(labeledKwh) || formatKwh(kwhFromText(text, bill.sn || ""));
   const power = labeledPower ? formatTariff(labeledPower, "") : "";
   return {
     ...bill,
-    id: idpel || typed || bill.id,
+    id: idpel || bill.id,
     idpel: idpel || undefined,
     meter: meter || undefined,
     kwh: kwh || undefined,
@@ -391,7 +404,7 @@ function sideBySide(left: string, right: string, start: number, width: number) {
 
 function kwhFromText(text: string, sn = "") {
   const blob = `${text}\n${sn}`;
-  const labeled = /(?:JML\.?\s*|JUMLAH\s+|TOTAL\s+)?KWH\s*[:：.]?\s*([0-9]+(?:[.,][0-9]+)?)/i.exec(blob);
+  const labeled = /(?:JML\.?\s*|JUMLAH\s+|TOTAL\s+)?KWH\s*[:：.=]?\s*([0-9]+(?:[.,][0-9]+)?)/i.exec(blob);
   if (labeled) return labeled[1];
   const trail = /\b([0-9]+(?:[.,][0-9]+)?)\s*KWH\b/i.exec(blob);
   if (trail) return trail[1];
@@ -402,18 +415,14 @@ function kwhFromText(text: string, sn = "") {
 }
 
 function prepaidMeter(bill: ReceiptBill) {
-  const explicit = plain(bill.meter || "").replace(/\s+/g, "");
-  if (/^\d{6,16}$/.test(explicit)) return explicit;
-  const stand = plain(bill.stand || "").replace(/\s+/g, "");
-  if (/^\d{6,16}$/.test(stand)) return stand;
-  const idpel = digitId(bill.idpel || bill.id || "");
-  return idpel || "-";
+  const explicit = digitId(bill.meter || "");
+  const idpel = digitId(bill.idpel || "");
+  if (explicit && explicit !== idpel) return explicit;
+  return "-";
 }
 
 function prepaidKwh(bill: ReceiptBill) {
-  const direct = plain(bill.kwh || "").replace(/kwh/i, "").trim();
-  if (direct) return direct;
-  return kwhFromText(`${bill.detail || ""}\n${bill.period || ""}\n${bill.product || ""}`, bill.sn || "") || "-";
+  return formatKwh(bill.kwh || "") || formatKwh(kwhFromText(`${bill.detail || ""}\n${bill.period || ""}\n${bill.product || ""}`, bill.sn || "")) || "-";
 }
 
 function tokenDigitLine(sn: string, width: number) {
@@ -490,7 +499,7 @@ function strukLines(bill: ReceiptBill, width: number) {
   if (kind === "pln-token") {
     const money = plnAmounts(bill);
     const facts = plnFacts(bill);
-    const idpel = (plain(bill.idpel || bill.id || bill.meter) || "-").toUpperCase();
+    const idpel = (plain(bill.idpel || "") || "-").toUpperCase();
     const meter = prepaidMeter(bill);
     const kwh = prepaidKwh(bill);
     const start = Math.min(29, Math.max(22, width - 21));
@@ -651,6 +660,16 @@ export function sampleBill(): ReceiptBill {
 export interface RenderedSlip { customer: string; loket: string }
 export interface RenderedReceipts { pair: boolean; rows: number; pages: RenderedSlip[][] }
 
+function quarterBand(spec: SheetSpec) {
+  return Math.abs(spec.bandMm - A4_QUARTER_MM) <= 0.3;
+}
+
+function fitSlip(lines: string[], spec: SheetSpec, width: number) {
+  if (!quarterBand(spec)) return squeeze(lines, spec.lines, width);
+  const body = Math.max(8, spec.lines - 2);
+  return fit(squeeze(lines, body, width), spec.lines, width);
+}
+
 export function renderReceipts(settings: PrinterSettings, bills: ReceiptBill[], _loket = ""): RenderedReceipts {
   const spec = sheetSpec(settings.format);
   const source = bills.length ? bills : [sampleBill()];
@@ -661,12 +680,12 @@ export function renderReceipts(settings: PrinterSettings, bills: ReceiptBill[], 
     return {
       pair: false,
       rows: 1,
-      pages: source.map((bill) => [{ customer: squeeze(strukLines(bill, spec.width), spec.lines, spec.width).join("\n"), loket: "" }]),
+      pages: source.map((bill) => [{ customer: fitSlip(strukLines(bill, spec.width), spec, spec.width).join("\n"), loket: "" }]),
     };
   }
   const pages = source.map((bill) => [{
-    loket: squeeze(segiLines(bill, spec.segi), spec.lines, spec.segi).join("\n"),
-    customer: squeeze(strukLines(bill, spec.width), spec.lines, spec.width).join("\n"),
+    loket: fitSlip(segiLines(bill, spec.segi), spec, spec.segi).join("\n"),
+    customer: fitSlip(strukLines(bill, spec.width), spec, spec.width).join("\n"),
   }]);
   return { pair: true, rows: 1, pages };
 }

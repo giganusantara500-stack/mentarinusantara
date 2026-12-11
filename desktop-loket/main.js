@@ -335,25 +335,17 @@ function draftBuffer(text, lineCount, heightMm) {
     let last = lineCount - 1;
     while (last > first && !rows[last]) last -= 1;
     if (quarter) {
-      let lead = 0;
-      for (let row = 0; row < first; row += 1) lead += steps[row];
-      let tail = 0;
-      for (let row = last + 1; row < lineCount; row += 1) tail += steps[row];
-      const room = 255 - steps[first];
-      const taken = Math.min(room, lead);
-      steps[first] += taken;
-      lead -= taken;
-      const tailRoom = 255 - steps[last];
-      const tailTaken = Math.min(tailRoom, tail);
-      steps[last] += tailTaken;
-      tail -= tailTaken;
-      if (lead > 0) pushFeed(chunks, lead);
-      for (let row = first; row <= last; row += 1) writeDraftLine(chunks, rows[row], steps[row]);
-      if (tail > 0) pushFeed(chunks, tail);
+      let sent = 0;
+      for (let row = first; row <= last; row += 1) {
+        writeDraftLine(chunks, rows[row], steps[row]);
+        sent += steps[row];
+      }
+      if (budget > sent) pushFeed(chunks, budget - sent);
+      cursor = end;
     } else {
       for (let row = 0; row < lineCount; row += 1) writeDraftLine(chunks, rows[row], steps[row]);
+      cursor = used < budget ? start + used : end;
     }
-    cursor = used < budget ? start + used : end;
   });
   return Buffer.concat(chunks);
 }

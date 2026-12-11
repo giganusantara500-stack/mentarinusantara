@@ -1,5 +1,5 @@
 import { saneMentariFee, sheetCount } from "../src/lib/billQueue";
-import type { LedgerEnv } from "./ledger";
+import type { LedgerEnv, LoketSale } from "./ledger";
 
 interface Caller {
   id: string;
@@ -186,11 +186,11 @@ export function lineFromTransaction(row: Record<string, unknown>, people: Map<st
   };
 }
 
-function visible(caller: Caller, line: { loketId: string; operatorId: string; submitraId: string | null; mitraId: string | null }) {
+function visible(caller: Caller, line: { loketId: string; operatorId: string; submitraId: string | null; mitraId: string | null }, network?: { loket: Set<string>; submitra: Set<string> }) {
   if (caller.role === "super_admin") return true;
   if (caller.role === "loket") return line.loketId === caller.id || line.operatorId === caller.id;
-  if (caller.role === "submitra") return line.submitraId === caller.id;
-  if (caller.role === "mitra") return line.mitraId === caller.id;
+  if (caller.role === "submitra") return line.submitraId === caller.id || Boolean(network?.loket.has(line.loketId) || network?.loket.has(line.operatorId));
+  if (caller.role === "mitra") return line.mitraId === caller.id || Boolean(network?.loket.has(line.loketId) || network?.loket.has(line.operatorId) || (line.submitraId && network?.submitra.has(line.submitraId)));
   return false;
 }
 
@@ -215,6 +215,52 @@ async function peopleByIds(env: LedgerEnv, ids: string[]) {
     }
   }
   return people;
+}
+
+async function peopleReach(env: LedgerEnv, ids: string[]) {
+  const people = await peopleByIds(env, ids);
+  for (let step = 0; step < 5; step += 1) {
+    const more = [...people.values()].flatMap((person) => [person.parent_id, person.created_by, person.mitra_id]).filter((id) => id && !people.has(id));
+    if (more.length === 0) break;
+    const extra = await peopleByIds(env, more);
+    for (const [id, person] of extra) people.set(id, person);
+  }
+  return people;
+}
+
+async function loadProfiles(env: LedgerEnv, filter: string) {
+  const selects = ["id,role,parent_id,created_by,mitra_id", "id,role,parent_id,mitra_id", "id,role,parent_id"];
+  for (const select of selects) {
+    const loaded = await readRows(env, `profiles?select=${select}&${filter}&limit=200`);
+    if (!loaded.error) return loaded.rows.map(personFrom).filter((person) => person.id);
+  }
+  return [] as Person[];
+}
+
+async function downline(env: LedgerEnv, caller: Caller) {
+  const loket = new Set<string>();
+  const submitra = new Set<string>();
+  if (caller.role === "submitra") {
+    const rows = await loadProfiles(env, `or=(parent_id.eq.${caller.id},created_by.eq.${caller.id})`);
+    for (const row of rows) if (row.role === "loket") loket.add(row.id);
+  }
+  if (caller.role === "mitra") {
+    const rows = await loadProfiles(env, `or=(parent_id.eq.${caller.id},created_by.eq.${caller.id},mitra_id.eq.${caller.id})`);
+    const submitraIds: string[] = [];
+    for (const row of rows) {
+      if (row.role === "submitra") {
+        submitra.add(row.id);
+        submitraIds.push(row.id);
+      }
+      if (row.role === "loket") loket.add(row.id);
+    }
+    const childIds = submitraIds.slice(0, 40);
+    if (childIds.length > 0) {
+      const children = await loadProfiles(env, `or=(parent_id.in.(${childIds.join(",")}),created_by.in.(${childIds.join(",")}))`);
+      for (const row of children) if (row.role === "loket") loket.add(row.id);
+    }
+  }
+  return { loket, submitra };
 }
 
 function rowActorIds(row: Record<string, unknown>) {
@@ -287,13 +333,98 @@ export async function stampSaleBook(env: LedgerEnv, id: string, meta: MoneyMeta)
   if (/qris/i.test(`${meta.kind || ""} ${meta.buyerSkuCode || ""}`) && (meta.refId || meta.sn)) {
     facts.qris_reference = meta.refId || meta.sn;
   }
-  if (Object.keys(facts).length === 0) return;
+  if (Object.keys(facts).length > 0) {
+    await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=eq.${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { ...headers(env), "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify(facts),
+      signal: AbortSignal.timeout(12_000),
+    }).catch(() => undefined);
+  }
+  await ensureSaleChain(env, id).catch(() => undefined);
+}
+
+async function ensureSaleChain(env: LedgerEnv, id: string) {
+  const loaded = await readRows(env, `transactions?id=eq.${encodeURIComponent(id)}&select=id,user_id,loket_id,submitra_id,mitra_id,super_admin_id&limit=1`);
+  const row = loaded.rows[0];
+  if (!row || loaded.error) return;
+  const owner = text(row.loket_id) || text(row.user_id);
+  if (!owner) return;
+  if (text(row.loket_id) && text(row.submitra_id) && text(row.mitra_id) && text(row.super_admin_id)) return;
+  const people = await peopleReach(env, [owner]);
+  const chain = chainOf(owner, people);
+  let superAdmin = chain.superAdmin;
+  if (!superAdmin && !text(row.super_admin_id)) {
+    const admins = await loadProfiles(env, `or=(role.eq.super_admin,role.eq.superadmin)&order=created_at.asc`);
+    superAdmin = admins.find((person) => person.role === "super_admin")?.id || "";
+  }
+  const patch: Record<string, string> = {};
+  if (!text(row.loket_id)) patch.loket_id = owner;
+  if (!text(row.submitra_id) && chain.submitra) patch.submitra_id = chain.submitra;
+  if (!text(row.mitra_id) && chain.mitra) patch.mitra_id = chain.mitra;
+  if (!text(row.super_admin_id) && superAdmin) patch.super_admin_id = superAdmin;
+  if (Object.keys(patch).length === 0) return;
   await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=eq.${encodeURIComponent(id)}`, {
     method: "PATCH",
     headers: { ...headers(env), "Content-Type": "application/json", Prefer: "return=minimal" },
-    body: JSON.stringify(facts),
+    body: JSON.stringify(patch),
     signal: AbortSignal.timeout(12_000),
   }).catch(() => undefined);
+}
+
+function linkedSale(row: Record<string, unknown>): LoketSale & { submitraId: string | null; mitraId: string | null; superAdminId: string | null } {
+  const meta = metaOf(row);
+  const status = text(row.status);
+  return {
+    id: text(row.id),
+    loketId: text(row.loket_id) || text(row.user_id),
+    loketCode: text(row.loket_code),
+    loketName: text(row.loket_name),
+    category: text(row.category_slug_snapshot),
+    product: text(row.product_name_snapshot),
+    customerNumber: text(row.customer_number),
+    customerName: text(row.customer_name) || text(meta.customerName),
+    amount: num(row.amount),
+    tagihan: num(row.tagihan) || num(meta.tagihan),
+    denda: num(row.denda) || num(meta.denda),
+    adminFee: num(row.admin_fee) || num(meta.adminFee),
+    collfee: num(row.collfee) || num(meta.collfee),
+    period: text(row.period) || text(meta.period),
+    clientRef: text(row.client_ref) || text(row.reference_no) || text(row.idempotency_key),
+    sn: text(meta.sn) || text(meta.token),
+    status: status === "success" || status === "pending" || status === "failed" || status === "refunded" ? status : "pending",
+    channel: text(row.channel) === "simulation" ? "simulation" : "production",
+    createdAt: text(row.created_at),
+    submitraId: text(row.submitra_id) || null,
+    mitraId: text(row.mitra_id) || null,
+    superAdminId: text(row.super_admin_id) || null,
+  };
+}
+
+export async function recentNetworkSales(env: LedgerEnv, caller: Caller) {
+  if (!env.supabaseUrl || !env.serviceRoleKey) return [];
+  if (!["loket", "submitra", "mitra", "super_admin"].includes(caller.role)) return [];
+  const since = jakartaDay(new Date(Date.now() - 14 * 24 * 60 * 60 * 1000));
+  const network = await downline(env, caller);
+  const groups = ["or(channel.eq.production,channel.is.null)"];
+  const scope = (column: string, ids: string[]) => ids.length === 1 ? `${column}.eq.${ids[0]}` : `${column}.in.(${ids.slice(0, 80).join(",")})`;
+  if (caller.role === "loket") groups.push(`or(loket_id.eq.${caller.id},user_id.eq.${caller.id})`);
+  if (caller.role === "submitra" || caller.role === "mitra") {
+    const ids = [...network.loket].slice(0, 80);
+    const parts = [`user_id.eq.${caller.id}`];
+    if (caller.role === "submitra") parts.push(`submitra_id.eq.${caller.id}`);
+    if (caller.role === "mitra") parts.push(`mitra_id.eq.${caller.id}`);
+    if (ids.length) {
+      parts.push(scope("loket_id", ids));
+      parts.push(scope("user_id", ids));
+    }
+    if (caller.role === "mitra" && network.submitra.size) parts.push(scope("submitra_id", [...network.submitra]));
+    groups.push(`or(${parts.join(",")})`);
+  }
+  const filter = `&and=(${groups.join(",")})`;
+  const loaded = await readRows(env, `transactions?select=id,created_at,status,channel,loket_id,user_id,submitra_id,mitra_id,super_admin_id,loket_code,loket_name,product_name_snapshot,category_slug_snapshot,customer_number,customer_name,period,amount,admin_fee,denda,tagihan,collfee,client_ref,reference_no,idempotency_key,provider_response&status=in.(success,pending)&created_at=gte.${encodeURIComponent(`${since}T00:00:00+07:00`)}&order=created_at.desc&limit=300${filter}`);
+  if (loaded.error) return [];
+  return loaded.rows.filter((row) => text(row.channel) !== "simulation").map(linkedSale);
 }
 
 function actorName(id: string, people: Map<string, Person>) {
@@ -403,11 +534,23 @@ async function reportLines(env: LedgerEnv, caller: Caller, search: string) {
   params.append("created_at", `lt.${window.end}`);
   params.set("order", "created_at.desc");
   const scope = (column: string, ids: string[]) => ids.length === 1 ? `${column}.eq.${ids[0]}` : `${column}.in.(${ids.join(",")})`;
+  const network = caller.role === "mitra" || caller.role === "submitra" ? await downline(env, caller) : { loket: new Set<string>(), submitra: new Set<string>() };
+  const ownScope = (ids: string[]) => ids.length === 1 ? `loket_id.eq.${ids[0]},user_id.eq.${ids[0]}` : `${scope("loket_id", ids)},${scope("user_id", ids)}`;
   const groups: string[] = ["or(channel.neq.simulation,channel.is.null)"];
-  if (caller.role === "mitra") groups.push(`or(mitra_id.eq.${caller.id},user_id.eq.${caller.id})`);
-  else if (!mitra.open) groups.push(`or(${scope("mitra_id", mitra.ids)})`);
-  if (caller.role === "submitra") groups.push(`or(submitra_id.eq.${caller.id},user_id.eq.${caller.id})`);
-  else if (!submitra.open) groups.push(`or(${scope("submitra_id", submitra.ids)})`);
+  if (caller.role === "mitra") {
+    const ids = [...network.loket].slice(0, 80);
+    const subs = [...network.submitra].slice(0, 40);
+    const parts = [`mitra_id.eq.${caller.id}`, `user_id.eq.${caller.id}`];
+    if (ids.length) parts.push(ownScope(ids));
+    if (subs.length) parts.push(scope("submitra_id", subs));
+    groups.push(`or(${parts.join(",")})`);
+  } else if (!mitra.open) groups.push(`or(${scope("mitra_id", mitra.ids)})`);
+  if (caller.role === "submitra") {
+    const ids = [...network.loket].slice(0, 80);
+    const parts = [`submitra_id.eq.${caller.id}`, `user_id.eq.${caller.id}`];
+    if (ids.length) parts.push(ownScope(ids));
+    groups.push(`or(${parts.join(",")})`);
+  } else if (!submitra.open) groups.push(`or(${scope("submitra_id", submitra.ids)})`);
   if (caller.role === "loket") groups.push(`or(loket_id.eq.${caller.id},user_id.eq.${caller.id})`);
   else if (!loket.open) groups.push(`or(${scope("loket_id", loket.ids)},${scope("user_id", loket.ids)})`);
   const operator = quoted(query.get("operator") || query.get("operatorId") || "");
@@ -459,11 +602,11 @@ async function reportLines(env: LedgerEnv, caller: Caller, search: string) {
       break;
     }
   }
-  const people = await peopleByIds(env, rows.flatMap(rowActorIds));
+  const people = await peopleReach(env, rows.flatMap(rowActorIds));
   const lines = rows
     .filter((row) => text(row.channel) !== "simulation")
     .map((row) => lineFromTransaction(row, people))
-    .filter((line) => visible(caller, line));
+    .filter((line) => visible(caller, line, network));
   return {
     status: 200,
     body: {

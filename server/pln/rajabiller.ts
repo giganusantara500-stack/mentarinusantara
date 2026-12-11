@@ -1,6 +1,6 @@
 import { meterReading } from "../../src/lib/meterReading";
 import { applyPlnFees } from "./fees";
-import { extractKwh, mapRajabillerPhase, prepaidNominal, rupiah, type PlnBill, type PlnProduct } from "./schema";
+import { extractKwh, formatKwh, mapRajabillerPhase, prepaidNominal, rupiah, splitPrepaidIdentity, type PlnBill, type PlnProduct } from "./schema";
 
 export interface RajabillerConfig {
   baseUrl: string;
@@ -187,17 +187,19 @@ export function billFromRajabiller(payload: unknown, product: PlnProduct, custom
   const standField = standJoined || text(pick(payload, ["stand", "st_meter", "standmeter", "stand_meter"]));
   const receiptStand = /STAND\s*METER\s*[:：]\s*([0-9][0-9\s-]*[0-9])/i.exec(receipt)?.[1]?.replace(/\s+/g, "") || "";
   const tokenParts = tokenFields(payload);
-  const idpel = text(pick(payload, ["idpel", "id_pel", "customer_number"])) || customerNumber;
   const meter = meterReading(payload);
-  const nomorMeter = text(pick(payload, ["nomor_meter", "no_meter", "nometer", "msn", "meter_number"]))
+  const nomorMeter = text(pick(payload, ["nomor_meter", "no_meter", "nometer", "msn", "no_msn", "meterid", "meter_id", "idmeter", "meter_number"]))
     || /NOMOR\s*METER\s*[:：]\s*(\d{6,16})/i.exec(receipt)?.[1]
     || "";
-  const rawKwh = text(pick(payload, ["kwh", "jumlah_kwh", "jmlkwh", "jml_kwh", "jumlahkwh", "total_kwh", "totalkwh", "power_purchase", "purchased_kwh"]));
-  const bareKwh = /^[0-9]+(?:[.,][0-9]+)?$/.test(rawKwh) && Number(rawKwh.replace(",", ".")) > 0 && Number(rawKwh.replace(",", ".")) < 100000 ? rawKwh : "";
-  const kwhText = bareKwh || extractKwh(rawKwh, receipt, statusText, ...tokenParts);
+  const rawIdpel = text(pick(payload, ["idpel", "id_pel", "idpelanggan", "customer_number"]));
+  const identity = product === "prepaid"
+    ? splitPrepaidIdentity({ idpel: rawIdpel, meter: nomorMeter || meter.stand, typed: customerNumber, text: `${receipt}\n${statusText}` })
+    : { idpel: rawIdpel || customerNumber, meter: nomorMeter || standField || meter.stand || receiptStand };
+  const rawKwh = text(pick(payload, ["kwh", "jumlah_kwh", "jmlkwh", "jml_kwh", "jumlahkwh", "total_kwh", "totalkwh", "kwh_total", "kwhjual", "kwh_jual", "beli_kwh", "kwhbeli", "rp_kwh", "power_purchase", "purchased_kwh", "purchasedkwh"]));
+  const kwhText = formatKwh(rawKwh) || extractKwh(rawKwh, receipt, statusText, ...tokenParts);
   return {
-    ...emptyBill(product, idpel, phase, statusText || "Rajabiller tidak mengirim keterangan.", rc),
-    meterNumber: nomorMeter || standField || meter.stand || receiptStand,
+    ...emptyBill(product, identity.idpel || customerNumber, phase, statusText || "Rajabiller tidak mengirim keterangan.", rc),
+    meterNumber: identity.meter || (product === "prepaid" ? "" : (nomorMeter || standField || meter.stand || receiptStand)),
     customerName: text(pick(payload, ["nama", "name"])),
     tariff: tariff || meter.tarif || receiptTariff,
     power: power || meter.daya,

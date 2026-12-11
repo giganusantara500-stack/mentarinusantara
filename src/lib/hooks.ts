@@ -533,8 +533,8 @@ function mapSale(sale: SaleWire): TransactionRow | null {
 function saleInRole(role: string, selfId: string, sale: TransactionRow) {
   if (role === "super_admin") return true;
   if (role === "loket") return sale.user_id === selfId;
-  if (role === "submitra") return sale.submitra_id === undefined || sale.submitra_id === selfId;
-  if (role === "mitra") return sale.mitra_id === undefined || sale.mitra_id === selfId;
+  if (role === "submitra") return !sale.submitra_id || sale.submitra_id === selfId;
+  if (role === "mitra") return !sale.mitra_id || sale.mitra_id === selfId;
   return sale.user_id === selfId;
 }
 

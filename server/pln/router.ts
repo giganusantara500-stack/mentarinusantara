@@ -1,7 +1,7 @@
 import { billIsPaid, digiflazzRateLimited, digiflazzReady, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, resolveBuyerSku } from "../digiflazz";
 import { applyPlnFees, plnFeeRules } from "./fees";
 import { nominalFor, rajabillerCall, rajabillerReady, rajabillerStatus } from "./rajabiller";
-import { extractKwh, plnProductOf, type PlnBill, type PlnProduct, type PlnProviderName } from "./schema";
+import { extractKwh, splitPrepaidIdentity, plnProductOf, type PlnBill, type PlnProduct, type PlnProviderName } from "./schema";
 
 export interface PlnRequest {
   category: string;
@@ -88,6 +88,17 @@ function freeInquiry() {
   if (next) next();
 }
 
+function prepaidFacts(product: PlnProduct, quote: { customerNumber?: string; stand?: string; sn?: string; message?: string; period?: string }, typed: string) {
+  if (product !== "prepaid") return { customerNumber: quote.customerNumber || typed, meterNumber: quote.stand || "" };
+  const identity = splitPrepaidIdentity({
+    idpel: quote.customerNumber,
+    meter: quote.stand,
+    typed,
+    text: `${quote.sn || ""}\n${quote.message || ""}\n${quote.period || ""}`,
+  });
+  return { customerNumber: identity.idpel || quote.customerNumber || typed, meterNumber: identity.meter };
+}
+
 function unavailable(product: PlnProduct, customerNumber: string, message: string, provider: PlnProviderName): PlnBill {
   return {
     provider,
@@ -152,8 +163,7 @@ async function askDigiflazz(input: PlnRequest, product: PlnProduct, ref: string)
     billerUsed: "digiflazz",
     product,
     phase,
-    customerNumber: quote.customerNumber || input.customerNumber,
-    meterNumber: quote.stand || "",
+    ...prepaidFacts(product, quote, input.customerNumber),
     customerName: quote.customerName,
     tariff: quote.tarif || "",
     power: quote.daya || "",
@@ -265,8 +275,7 @@ async function payWith(name: PlnProviderName, input: PlnRequest, product: PlnPro
     billerUsed: "digiflazz",
     product,
     phase,
-    customerNumber: quote.customerNumber || input.customerNumber,
-    meterNumber: quote.stand || "",
+    ...prepaidFacts(product, quote, input.customerNumber),
     customerName: quote.customerName,
     tariff: quote.tarif || "",
     power: quote.daya || "",
