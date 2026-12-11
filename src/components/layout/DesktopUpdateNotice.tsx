@@ -95,7 +95,7 @@ export function DesktopUpdateBanner({ auto = false }: { auto?: boolean; prominen
             {offer && (
               <p className="mt-4 text-lg leading-8 text-slate-700">
                 {status.version ? `Versi ${status.version} sudah siap. ` : ""}
-                Tekan tombol di bawah. Aplikasi akan memasang sendiri, lalu terbuka kembali di layar masuk.
+                Aplikasi mengunduh dan memasang sendiri, lalu terbuka kembali di layar masuk. Tombol di bawah memulai pemasangan sekarang.
               </p>
             )}
             {busy ? (

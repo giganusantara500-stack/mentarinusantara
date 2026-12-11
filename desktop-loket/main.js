@@ -278,13 +278,69 @@ function firmDraftLine(value) {
   return /TOTAL|RPTAG|RP TAG|NOMINAL|ADMIN BANK|TARIF\/DAYA|STAND METER|IDPEL|NAMA|NOMOR METER|STROM\/TOKEN|TAGIHAN LISTRIK|TOKEN LISTRIK|NONTAGLIS|SEGI PELUNASAN|SEGI PEMBELIAN|STRUK PEMBAYARAN|STRUK PEMBELIAN/.test(value) || /^\s*\d{4,10}-\d{4,10}\s*$/.test(value) || /^\d{4}(?: \d{4}){3,5}$/.test(String(value || "").trim());
 }
 
+const PRINT_PROFILE_DEFAULTS = {
+  quarterMm: 74.25,
+  quarterToleranceMm: 0.3,
+  quarterUnitsNumerator: 160380,
+  quarterUnitsDenominator: 254,
+  unitsPerInch: 216,
+  mmPerInch: 25.4,
+};
+
+let printProfile = { ...PRINT_PROFILE_DEFAULTS };
+
+function clampNumber(value, min, max, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < min || number > max) return fallback;
+  return number;
+}
+
+function clampPrintProfile(raw) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  const next = {
+    quarterMm: clampNumber(source.quarterMm, 50, 120, PRINT_PROFILE_DEFAULTS.quarterMm),
+    quarterToleranceMm: clampNumber(source.quarterToleranceMm, 0.05, 2, PRINT_PROFILE_DEFAULTS.quarterToleranceMm),
+    quarterUnitsNumerator: clampNumber(source.quarterUnitsNumerator, 1000, 500000, PRINT_PROFILE_DEFAULTS.quarterUnitsNumerator),
+    quarterUnitsDenominator: clampNumber(source.quarterUnitsDenominator, 1, 10000, PRINT_PROFILE_DEFAULTS.quarterUnitsDenominator),
+    unitsPerInch: clampNumber(source.unitsPerInch, 60, 360, PRINT_PROFILE_DEFAULTS.unitsPerInch),
+    mmPerInch: clampNumber(source.mmPerInch, 20, 30, PRINT_PROFILE_DEFAULTS.mmPerInch),
+  };
+  const perSlip = next.quarterUnitsNumerator / next.quarterUnitsDenominator;
+  if (!(perSlip >= 400 && perSlip <= 1600)) return { ...PRINT_PROFILE_DEFAULTS };
+  return next;
+}
+
+function printProfilePath() {
+  return path.join(app.getPath("userData"), "print-profile.json");
+}
+
+function readCachedPrintProfile() {
+  try {
+    printProfile = clampPrintProfile(JSON.parse(fs.readFileSync(printProfilePath(), "utf8")));
+  } catch {
+    printProfile = { ...PRINT_PROFILE_DEFAULTS };
+  }
+}
+
+async function refreshPrintProfile() {
+  try {
+    const body = await requestText(new URL("/desktop-print.json", APP_ORIGIN).toString());
+    const next = clampPrintProfile(JSON.parse(body.toString("utf8")));
+    printProfile = next;
+    fs.mkdirSync(path.dirname(printProfilePath()), { recursive: true });
+    fs.writeFileSync(printProfilePath(), JSON.stringify(next));
+  } catch {
+    // Angka bawaan atau cache terakhir tetap dipakai bila server belum terjangkau.
+  }
+}
+
 function quarterSheet(heightMm) {
-  return Math.abs(Number(heightMm) - 74.25) <= 0.3;
+  return Math.abs(Number(heightMm) - printProfile.quarterMm) <= printProfile.quarterToleranceMm;
 }
 
 function bandEnd(slipCount, heightMm) {
-  if (quarterSheet(heightMm)) return Math.round((slipCount * 160380) / 254);
-  return Math.round((slipCount * heightMm * 216) / 25.4);
+  if (quarterSheet(heightMm)) return Math.round((slipCount * printProfile.quarterUnitsNumerator) / printProfile.quarterUnitsDenominator);
+  return Math.round((slipCount * heightMm * printProfile.unitsPerInch) / printProfile.mmPerInch);
 }
 
 function tokenWide(line) {
@@ -723,8 +779,19 @@ async function printRawJob(event, raw) {
 }
 
 let printQueue = Promise.resolve();
+let printDepth = 0;
+let lastPrintAt = 0;
 function queuePrint(task) {
-  const run = printQueue.then(task);
+  const run = printQueue.then(async () => {
+    printDepth += 1;
+    lastPrintAt = Date.now();
+    try {
+      return await task();
+    } finally {
+      printDepth -= 1;
+      lastPrintAt = Date.now();
+    }
+  });
   printQueue = run.then(() => undefined, () => undefined);
   return run;
 }
@@ -1001,20 +1068,76 @@ async function performCheck() {
     return finishUpdate({ ok: false, required, version: newest.version, message });
   }
   pendingRelease = { version: newest.version, download, sha512: newest.sha512, size: newest.size, required };
-  if (required && updateMode !== "install") return performInstall();
-  return finishUpdate({
-    ok: true,
-    available: true,
-    required,
-    version: newest.version,
-    message: "Ada pembaruan aplikasi",
-  }, "available");
+  if (updateMode === "install") {
+    return finishUpdate({
+      ok: true,
+      available: true,
+      required,
+      version: newest.version,
+      message: "Ada pembaruan aplikasi",
+    }, "available");
+  }
+  return scheduleSilentInstall(required);
 }
 
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function bootJitterMs() {
+  const override = Number(process.env.LOKET_UPDATE_DELAY_MS);
+  if (Number.isFinite(override) && override >= 0) return Math.min(override, 60 * 60 * 1000);
+  const seed = crypto.createHash("sha256").update(String(app.getPath("userData"))).digest();
+  return seed.readUInt32BE(0) % (15 * 60 * 1000);
+}
+
+async function waitForQuietPrinter() {
+  const started = Date.now();
+  while ((printDepth > 0 || (lastPrintAt > 0 && Date.now() - lastPrintAt < 15_000)) && Date.now() - started < 5 * 60_000) {
+    await delay(1000);
+  }
+}
+
+async function scheduleSilentInstall(required) {
+  const release = pendingRelease;
+  const wait = bootJitterMs();
+  const until = Date.now() + wait;
+  publishStatus({
+    phase: "available",
+    message: "Ada pembaruan aplikasi",
+    percent: 0,
+    required: true,
+    version: release ? release.version : "",
+  });
+  while (Date.now() < until && updateMode !== "install") await delay(1000);
+  if (updateMode === "install") {
+    return finishUpdate({
+      ok: true,
+      available: true,
+      required: Boolean(required),
+      version: release ? release.version : "",
+      message: "Ada pembaruan aplikasi",
+    }, "available");
+  }
+  await waitForQuietPrinter();
+  if (!pendingRelease) {
+    return finishUpdate({ ok: true, available: false, required: Boolean(required), version: APP_VERSION, message: "" }, "idle");
+  }
+  updateMode = "install";
+  return performInstall();
+}
+
+let installStarted = false;
+
 async function performInstall() {
+  if (installStarted) return lastUpdateResult || { ok: true, updating: true, message: "Memasang pembaruan, aplikasi akan memuat ulang..." };
+  installStarted = true;
   if (!pendingRelease) {
     const checked = await performCheck();
-    if (!pendingRelease) return checked;
+    if (!pendingRelease) {
+      installStarted = false;
+      return checked;
+    }
   }
   const release = pendingRelease;
   pendingRelease = null;
@@ -1029,12 +1152,16 @@ async function performInstall() {
     const stat = await fs.promises.stat(part);
     if (stat.size < 200_000 || (release.size > 0 && stat.size + 4096 < release.size)) {
       await fs.promises.rm(part, { force: true }).catch(() => undefined);
+      pendingRelease = release;
+      installStarted = false;
       return finishUpdate({ ok: false, version: release.version, message: "Unduhan belum selesai. Periksa internet, lalu tekan Perbarui Sekarang lagi." });
     }
     if (release.sha512) {
       const hash = await fileSha512(part);
       if (hash !== release.sha512) {
         await fs.promises.rm(part, { force: true }).catch(() => undefined);
+        pendingRelease = release;
+        installStarted = false;
         return finishUpdate({ ok: false, version: release.version, message: "Pembaruan belum bisa dipasang. Aplikasi tetap bisa dipakai." });
       }
     }
@@ -1043,6 +1170,7 @@ async function performInstall() {
   } catch {
     await fs.promises.rm(part, { force: true }).catch(() => undefined);
     pendingRelease = release;
+    installStarted = false;
     return finishUpdate({ ok: false, required: release.required, version: release.version, message: "Unduhan belum selesai. Periksa internet, lalu tekan Perbarui Sekarang lagi." });
   }
   return installDownloaded(dest, release.required, release.version);
@@ -1090,11 +1218,9 @@ function runUpdate(interactive) {
   if (bootUpdateDone && lastUpdateResult) return Promise.resolve(lastUpdateResult);
   updateMode = "check";
   updateInflight = performCheck().catch(() => updateFailed()).finally(() => {
-    if (updateMode === "check") {
-      updateInflight = null;
-      updateMode = "";
-      bootUpdateDone = true;
-    }
+    updateInflight = null;
+    updateMode = "";
+    bootUpdateDone = true;
   });
   return updateInflight;
 }
@@ -1135,6 +1261,16 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   app.on("web-contents-created", (_event, contents) => harden(contents));
   ensureSpooler();
+  readCachedPrintProfile();
+  void refreshPrintProfile();
+  setInterval(() => {
+    void refreshPrintProfile();
+  }, 10 * 60 * 1000);
+  setInterval(() => {
+    if (updateInflight || updateMode) return;
+    bootUpdateDone = false;
+    void runUpdate(false);
+  }, 6 * 60 * 60 * 1000);
   try {
     await refreshWebCache();
   } catch {

@@ -1,6 +1,7 @@
 {
   "version": "1.0.2",
   "minVersion": "1.0.2",
+  "rollout": 100,
   "url": "",
-  "notes": "Jika ada versi baru, aplikasi mengunduh dan memasang sendiri. Tidak perlu menghapus aplikasi lama."
+  "notes": "Feed ini tetap di bawah versi desktop yang sudah terpasang sampai LOKET_SETUP_URL diisi. Aplikasi lalu mengunduh dan memasang sendiri."
 }

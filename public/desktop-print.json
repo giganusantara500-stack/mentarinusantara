@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "quarterMm": 74.25,
+  "quarterToleranceMm": 0.3,
+  "quarterUnitsNumerator": 160380,
+  "quarterUnitsDenominator": 254,
+  "unitsPerInch": 216,
+  "mmPerInch": 25.4
+}

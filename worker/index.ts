@@ -462,8 +462,67 @@ function isHtml(response: Response) {
   return (response.headers.get("content-type") || "").includes("text/html");
 }
 
+function rolloutBucket(request: Request) {
+  const ip = request.headers.get("cf-connecting-ip") || "0";
+  const day = new Date().toISOString().slice(0, 10);
+  let hash = 0;
+  const text = `${ip}|${day}`;
+  for (let index = 0; index < text.length; index += 1) hash = (Math.imul(hash, 33) + text.charCodeAt(index)) >>> 0;
+  return hash % 100;
+}
+
+function rolloutPercent(pathname: string, text: string) {
+  if (pathname.endsWith(".json")) {
+    try {
+      const value = Number((JSON.parse(text) as { rollout?: unknown }).rollout);
+      if (Number.isFinite(value)) return Math.max(0, Math.min(100, Math.round(value)));
+    } catch {
+      return 100;
+    }
+  }
+  const match = text.match(/^rollout:\s*(\d+)/m);
+  if (!match) return 100;
+  return Math.max(0, Math.min(100, Number(match[1]) || 0));
+}
+
+function neuterFeed(pathname: string, text: string) {
+  if (pathname.endsWith(".json")) {
+    try {
+      const data = JSON.parse(text) as Record<string, unknown>;
+      data.version = "0.0.0";
+      data.url = "";
+      data.minVersion = "";
+      return JSON.stringify(data);
+    } catch {
+      return text;
+    }
+  }
+  return text
+    .replace(/^version:\s*.+$/m, "version: 0.0.0")
+    .replace(/^minVersion:\s*.+$/m, "minVersion: 0.0.0");
+}
+
+function desktopFeedPath(pathname: string) {
+  return pathname === "/desktop-print.json" || pathname === "/desktop-release.json" || pathname === "/desktop/latest.yml";
+}
+
+async function serveDesktopFeed(request: Request, env: Env, pathname: string): Promise<Response> {
+  const asset = await env.ASSETS.fetch(request);
+  const headers = new Headers(asset.headers);
+  headers.set("cache-control", "no-store");
+  headers.set("access-control-allow-origin", "*");
+  if (!asset.ok) return new Response(asset.body, { status: asset.status, headers });
+  const text = await asset.text();
+  const release = pathname !== "/desktop-print.json";
+  const admitted = !release || rolloutBucket(request) < rolloutPercent(pathname, text);
+  const body = admitted ? text : neuterFeed(pathname, text);
+  headers.set("content-type", pathname.endsWith(".yml") ? "text/yaml; charset=utf-8" : "application/json; charset=utf-8");
+  return new Response(body, { status: 200, headers });
+}
+
 async function serveAsset(request: Request, env: Env): Promise<Response> {
   const { pathname } = new URL(request.url);
+  if (desktopFeedPath(pathname)) return serveDesktopFeed(request, env, pathname);
   const asset = await env.ASSETS.fetch(request);
   if (pathname.startsWith("/assets/")) {
     if (isHtml(asset)) {
