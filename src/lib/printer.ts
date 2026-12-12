@@ -913,5 +913,147 @@ export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], l
   const plain = silent ? draftText(rendered, spec) : "";
   const markup = silent ? "" : slipMarkup(rendered);
   if (window.loketDesktop) return printOnDesktop(spec, markup, stored.printer, silent, plain, plain ? () => slipMarkup(rendered) : undefined, options?.quiet === true);
+  const phoneText = rendered.pages.map((page) => page[0]?.customer || "").filter(Boolean).join("\n\n");
+  if (document.documentElement.classList.contains("handset") && queueThermalPrint(phoneText)) return true;
   return printInPage(spec, markup);
+}
+
+const BT_STORAGE_KEY = "mentari-bt-printer";
+const BT_SERVICES = [
+  "000018f0-0000-1000-8000-00805f9b34fb",
+  "49535343-fe7d-4ae5-8fa9-9fafd205e455",
+  "e7810a71-73ae-499d-8c15-faa9aef0c3f2",
+];
+
+export interface SavedPrinter {
+  id: string;
+  name: string;
+}
+
+interface BtCharacteristic {
+  properties: { write?: boolean; writeWithoutResponse?: boolean };
+  writeValue: (value: BufferSource) => Promise<void>;
+  writeValueWithoutResponse?: (value: BufferSource) => Promise<void>;
+}
+
+interface BtService {
+  getCharacteristics: () => Promise<BtCharacteristic[]>;
+}
+
+interface BtServer {
+  connected: boolean;
+  getPrimaryServices: () => Promise<BtService[]>;
+}
+
+interface BtDevice {
+  id: string;
+  name?: string;
+  gatt?: { connected: boolean; connect: () => Promise<BtServer> };
+}
+
+interface BtNavigator {
+  bluetooth?: {
+    getAvailability?: () => Promise<boolean>;
+    getDevices?: () => Promise<BtDevice[]>;
+    requestDevice: (options: { acceptAllDevices: boolean; optionalServices: string[] }) => Promise<BtDevice>;
+  };
+}
+
+let activeThermal: BtDevice | null = null;
+
+function bluetoothApi() {
+  return (navigator as BtNavigator).bluetooth;
+}
+
+export function savedThermalPrinter(): SavedPrinter | null {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(BT_STORAGE_KEY) || "") as SavedPrinter;
+    if (!parsed?.id) return null;
+    return { id: parsed.id, name: parsed.name || "Printer Bluetooth" };
+  } catch {
+    return null;
+  }
+}
+
+export function rememberThermalPrinter(printer: SavedPrinter | null) {
+  if (!printer) localStorage.removeItem(BT_STORAGE_KEY);
+  else localStorage.setItem(BT_STORAGE_KEY, JSON.stringify(printer));
+}
+
+export async function bluetoothAvailability() {
+  const api = bluetoothApi();
+  if (!api?.requestDevice) return "Browser ini belum menyediakan Bluetooth. Gunakan Chrome di Android dan izinkan perangkat terdekat.";
+  if (!api.getAvailability) return "";
+  const ready = await api.getAvailability().catch(() => false);
+  return ready ? "" : "Bluetooth belum aktif atau izin perangkat terdekat belum diberikan.";
+}
+
+export async function knownBluetoothPrinters() {
+  const api = bluetoothApi();
+  if (!api?.getDevices) return savedThermalPrinter() ? [savedThermalPrinter() as SavedPrinter] : [];
+  const devices = await api.getDevices().catch(() => []);
+  return devices.map((device) => ({ id: device.id, name: device.name || "Printer Bluetooth" }));
+}
+
+export async function pickBluetoothPrinter(): Promise<SavedPrinter> {
+  const api = bluetoothApi();
+  if (!api?.requestDevice) throw new Error("Pencarian Bluetooth belum tersedia di browser ini.");
+  const device = await api.requestDevice({ acceptAllDevices: true, optionalServices: BT_SERVICES });
+  const saved = { id: device.id, name: device.name || "Printer Bluetooth" };
+  activeThermal = device;
+  rememberThermalPrinter(saved);
+  return saved;
+}
+
+function encodeSlip(text: string) {
+  const body = text.replace(/[^\x0A\x0D\x20-\x7E]/g, " ");
+  const bytes = [0x1b, 0x40, ...new TextEncoder().encode(body), 0x0a, 0x0a, 0x0a];
+  return new Uint8Array(bytes);
+}
+
+async function writableCharacteristic(server: BtServer) {
+  const services = await server.getPrimaryServices();
+  for (const service of services) {
+    const characteristics = await service.getCharacteristics().catch(() => []);
+    const match = characteristics.find((item) => item.properties.writeWithoutResponse || item.properties.write);
+    if (match) return match;
+  }
+  return null;
+}
+
+async function deliverThermal(device: BtDevice, text: string) {
+  if (!device.gatt) throw new Error("Printer tidak membuka saluran data.");
+  const server = await device.gatt.connect();
+  const characteristic = await writableCharacteristic(server);
+  if (!characteristic) throw new Error("Printer terhubung, tetapi tidak menerima data struk.");
+  const bytes = encodeSlip(text);
+  const step = 160;
+  for (let index = 0; index < bytes.length; index += step) {
+    const chunk = bytes.slice(index, index + step);
+    if (characteristic.properties.writeWithoutResponse && characteristic.writeValueWithoutResponse) {
+      await characteristic.writeValueWithoutResponse(chunk);
+    } else {
+      await characteristic.writeValue(chunk);
+    }
+  }
+}
+
+function queueThermalPrint(text: string) {
+  const saved = savedThermalPrinter();
+  if (!saved || !text.trim()) return false;
+  void (async () => {
+    const api = bluetoothApi();
+    let device = activeThermal && activeThermal.id === saved.id ? activeThermal : null;
+    if (!device && api?.getDevices) {
+      const devices = await api.getDevices().catch(() => []);
+      device = devices.find((item) => item.id === saved.id) || null;
+    }
+    if (!device) throw new Error("Pilih printer Bluetooth sekali lagi, lalu cetak.");
+    activeThermal = device;
+    await deliverThermal(device, text);
+  })().catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : "Printer Bluetooth belum menerima struk.";
+    window.dispatchEvent(new CustomEvent("mentari-print-failed", { detail: message }));
+  });
+  return true;
 }

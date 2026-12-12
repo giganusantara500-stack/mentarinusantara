@@ -115,3 +115,13 @@ body {
   font-weight: 800;
   color: #334155;
 }
+
+html.handset.mentari-dark,
+html.handset.mentari-dark body {
+  background: #0f172a;
+  color: #f8fafc;
+}
+
+html.handset.mentari-dark .loket-desk {
+  background: #0f172a;
+}

@@ -469,6 +469,13 @@ export function LoketTransaksiPage() {
     if (choices.length > 0 && !choices.includes(product)) setProduct(choices[0]);
   }, [choiceKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
+    const saved = sessionStorage.getItem("mentari-phone-category");
+    if (!saved || !CATEGORIES.includes(saved)) return;
+    sessionStorage.removeItem("mentari-phone-category");
+    setCategory(saved);
+    setProduct(productsFor(saved)[0] ?? "");
+  }, []);
+  useEffect(() => {
     const sync = () => setAdminFee(loadPlnAdmin());
     window.addEventListener(ADMIN_BANK_EVENT, sync);
     window.addEventListener("storage", sync);
@@ -1045,7 +1052,14 @@ export function LoketTransaksiPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-1 overflow-hidden pb-6">
-      <div className="flex gap-1 overflow-x-auto rounded-md border border-slate-300 bg-white p-0.5">
+      <div className="hidden items-center gap-2 py-2 handset:flex">
+        <button type="button" onClick={() => { window.location.hash = "/meja"; }} className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white text-lg font-black text-slate-950 ring-1 ring-slate-200" aria-label="Kembali">←</button>
+        <div className="min-w-0">
+          <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Pembayaran</p>
+          <h1 className="truncate text-lg font-black text-slate-950">{category}</h1>
+        </div>
+      </div>
+      <div className="flex gap-1 overflow-x-auto rounded-md border border-slate-300 bg-white p-0.5 handset:hidden">
         {CATEGORIES.map((item) => (
           <button
             key={item}
@@ -1056,13 +1070,13 @@ export function LoketTransaksiPage() {
           </button>
         ))}
       </div>
-      <div className="flex gap-2 border-b border-slate-200">
+      <div className="flex gap-2 border-b border-slate-200 handset:hidden">
         <button onClick={() => openMode("bayar")} className={`px-3 py-1.5 text-sm font-black ${mode === "bayar" ? "border-b-2 border-amber-500 text-amber-700" : "text-slate-500"}`}>TRANSAKSI</button>
         <button onClick={() => openMode("cetak")} className={`px-3 py-1.5 text-sm font-black ${mode === "cetak" ? "border-b-2 border-amber-500 text-amber-700" : "text-slate-500"}`}>CETAK ULANG</button>
       </div>
       <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-slate-300 bg-white">
         {mode === "bayar" ? (
-          <div className="grid h-[78px] shrink-0 grid-cols-4 items-end gap-2 overflow-visible px-2 py-1.5">
+          <div className="grid h-[78px] shrink-0 grid-cols-4 items-end gap-2 overflow-visible px-2 py-1.5 handset:h-auto handset:grid-cols-1 handset:gap-3 handset:p-3">
             <Field label={productLabel}>
               {category === "PDAM" ? (
                 <AreaPicker value={product} options={choices} onChange={changeProduct} />
@@ -1100,10 +1114,20 @@ export function LoketTransaksiPage() {
             <Field label={idLabel}>
               <Input value={number} disabled={checking} onChange={(event) => setNumber(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void lookup(); } }} placeholder={idLabel} />
             </Field>
-            <button type="button" onClick={() => void lookup()} disabled={checking} className="h-9 rounded-md bg-amber-500 px-3 text-sm font-black text-slate-950 disabled:opacity-50">{checking ? "Mengecek..." : "Inquiry"}</button>
+            <label className="hidden items-center gap-2 text-sm font-semibold text-slate-700 handset:flex">
+              <input type="checkbox" className="h-4 w-4" onChange={(event) => {
+                const key = "mentari-favorites";
+                const current = (() => { try { return JSON.parse(localStorage.getItem(key) || "[]") as { category: string; product: string; number: string }[]; } catch { return []; } })();
+                const rest = current.filter((item) => !(item.category === category && item.number === number.trim()));
+                const next = event.target.checked && number.trim() ? [...rest, { category, product, number: number.trim() }] : rest;
+                localStorage.setItem(key, JSON.stringify(next.slice(-30)));
+              }} />
+              Simpan favorit di HP ini
+            </label>
+            <button type="button" onClick={() => void lookup()} disabled={checking} className="h-9 rounded-md bg-amber-500 px-3 text-sm font-black text-slate-950 disabled:opacity-50 handset:h-12 handset:rounded-2xl">{checking ? "Mengecek..." : "Inquiry"}</button>
           </div>
         ) : (
-          <div className="grid h-[78px] shrink-0 grid-cols-4 items-end gap-2 overflow-hidden px-2 py-1.5">
+          <div className="grid h-[78px] shrink-0 grid-cols-4 items-end gap-2 overflow-hidden px-2 py-1.5 handset:h-auto handset:grid-cols-1 handset:gap-3 handset:overflow-visible handset:p-3">
             <Field label="Customer ID"><Input value={reprintId} onChange={(event) => setReprintId(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); checkReprint(); } }} /></Field>
             <Field label="Tanggal Transaksi"><Input type="date" value={reprintDate} onChange={(event) => setReprintDate(event.target.value)} /></Field>
             <Field label="Produk"><Input value={reprintProduct} onChange={(event) => setReprintProduct(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); checkReprint(); } }} placeholder="PLN, PDAM, pulsa" /></Field>
@@ -1123,7 +1147,51 @@ export function LoketTransaksiPage() {
         )}
         <div className="min-h-0 flex-1 overflow-auto">
           {mode === "bayar" ? (
-            <table className="w-full table-fixed text-left text-xs">
+            <div className="hidden space-y-3 p-3 handset:block">
+              {rows.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">Belum ada tagihan. Lakukan Inquiry.</p>}
+              {rows.map((row) => {
+                const name = customerLabel(row.customerId, row.name, sales, profile?.id || "", namesFromGroups(row.customerId, storedGroups));
+                const lines = [
+                  ["Produk", `${row.category} ${row.product}`],
+                  ["ID Pelanggan", row.customerId],
+                  ["Nama Pelanggan", name],
+                  ["Periode", periodLine(row.meter, row.period)],
+                  ["Tagihan", formatRupiah(row.amount)],
+                  ["Admin", formatRupiah(row.admin)],
+                  ["Denda", formatRupiah(row.denda)],
+                ];
+                return (
+                  <article key={row.key} className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+                    {lines.map(([label, value]) => (
+                      <div key={label} className="flex items-start justify-between gap-3 border-b border-slate-100 py-2 text-sm last:border-0">
+                        <span className="text-slate-500">{label}</span>
+                        <span className="max-w-[60%] break-words text-right font-bold text-slate-900">{value}</span>
+                      </div>
+                    ))}
+                    <div className="mt-2 flex items-center justify-between rounded-xl bg-slate-950 px-3 py-3 text-white">
+                      <span className="text-xs font-bold uppercase">Total</span>
+                      <span className="text-lg font-black">{formatRupiah(row.total)}</span>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="hidden space-y-3 p-3 handset:block">
+              {reprintHits.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">Isi nomor, tanggal, atau produk, lalu tekan CEK.</p>}
+              {reprintHits.map((sale) => (
+                <article key={sale.id} className="rounded-2xl border border-slate-200 p-3">
+                  <p className="text-sm font-black text-slate-900">{sale.product}</p>
+                  <p className="mt-1 font-mono text-sm">{sale.customerNumber}</p>
+                  <p className="text-sm text-slate-600">{customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups))}</p>
+                  <p className="mt-2 text-lg font-black">{formatRupiah(sale.amount)}</p>
+                  <button type="button" onClick={() => printSale(sale)} className="mt-3 h-11 w-full rounded-xl bg-sky-700 text-sm font-black text-white">Cetak Ulang</button>
+                </article>
+              ))}
+            </div>
+          )}
+          {mode === "bayar" ? (
+            <table className="w-full table-fixed text-left text-xs handset:hidden">
               <colgroup>
                 {columns.map((head) => <col key={head} style={{ width: columnWidth(head) }} />)}
               </colgroup>
@@ -1152,7 +1220,7 @@ export function LoketTransaksiPage() {
               </tbody>
             </table>
           ) : (
-            <table className="w-full table-fixed text-left text-xs">
+            <table className="w-full table-fixed text-left text-xs handset:hidden">
               <thead className="sticky top-0 z-10 bg-slate-100 text-slate-500">
                 <tr>{["No", "Produk", "Cust.ID", "Nama", "Tanggal", "Total", "Status", "SN/Ref", "Aksi"].map((head) => <th key={head} className="px-3 py-2 font-semibold">{head}</th>)}</tr>
               </thead>
@@ -1177,15 +1245,15 @@ export function LoketTransaksiPage() {
             </table>
           )}
         </div>
-        <div className="flex h-[60px] shrink-0 items-center justify-between gap-3 bg-slate-800 px-4 text-white">
+        <div className="flex h-[60px] shrink-0 items-center justify-between gap-3 bg-slate-800 px-4 text-white handset:h-auto handset:flex-col handset:items-stretch handset:py-3">
           <div className="shrink-0 text-sm font-black">{mode === "bayar" ? `${rows.length} tagihan` : `${reprintHits.length} list`}</div>
           {mode === "bayar" ? (
             <div className="flex min-w-0 flex-nowrap items-center justify-end gap-2 overflow-x-auto">
-              <Button variant="outline" size="sm" className="h-10 shrink-0 whitespace-nowrap px-3 font-black" disabled={rows.length === 0} onClick={() => printReceipts(loadPrinterSettings(loketCode), rows.map((row): ReceiptBill => ({ id: row.customerId, name: row.name, product: `${row.category} ${row.product}`, period: row.period, tagihan: row.amount, admin: row.admin, denda: row.denda, total: row.total, tarif: row.tarif, daya: row.daya, stand: row.stand, at: new Date().toISOString() })), `${loketCode} - ${loketName}`)}>Cetak Info Tagihan</Button>
+              <Button variant="outline" size="sm" className="h-10 shrink-0 whitespace-nowrap px-3 font-black handset:hidden" disabled={rows.length === 0} onClick={() => printReceipts(loadPrinterSettings(loketCode), rows.map((row): ReceiptBill => ({ id: row.customerId, name: row.name, product: `${row.category} ${row.product}`, period: row.period, tagihan: row.amount, admin: row.admin, denda: row.denda, total: row.total, tarif: row.tarif, daya: row.daya, stand: row.stand, at: new Date().toISOString() })), `${loketCode} - ${loketName}`)}>Cetak Info Tagihan</Button>
               <Button variant="outline" size="sm" className="h-10 shrink-0 whitespace-nowrap px-4 font-black" onClick={() => { setCart([]); setNumber(""); setError(""); }}>Hapus</Button>
               <button type="button" onClick={() => void syncStatus(true)} disabled={syncingUi} className="h-10 shrink-0 whitespace-nowrap rounded-md border border-white/40 px-3 text-sm font-black text-white disabled:opacity-50">{syncingUi ? "Menyinkronkan..." : "Sinkronkan"}</button>
               {(pendingRef || busy) && <button type="button" onClick={() => void checkStatus()} disabled={statusUi || !pendingRef} className="h-10 shrink-0 whitespace-nowrap rounded-md border border-white/40 px-3 text-sm font-black text-white disabled:opacity-50">{statusUi ? "Mengecek..." : "Cek status"}</button>}
-              <button type="button" onClick={() => void pay()} disabled={busy || checking || rows.length === 0} className="h-10 shrink-0 whitespace-nowrap rounded-md bg-amber-500 px-4 text-sm font-black text-slate-950 disabled:opacity-50">
+              <button type="button" onClick={() => void pay()} disabled={busy || checking || rows.length === 0} className="h-10 shrink-0 whitespace-nowrap rounded-md bg-amber-500 px-4 text-sm font-black text-slate-950 disabled:opacity-50 handset:h-12 handset:w-full handset:rounded-2xl">
                 {busy ? "Memproses..." : `BAYAR ${formatRupiah(total)}`}
               </button>
             </div>

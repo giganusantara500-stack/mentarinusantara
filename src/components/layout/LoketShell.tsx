@@ -40,6 +40,12 @@ const MENU = [
   { path: "/meja/pengaturan", label: "Setting", icon: Settings },
 ];
 
+const PHONE_MENU = [
+  { path: "/meja", label: "Beranda", icon: Home },
+  { path: "/meja/riwayat", label: "Status", icon: ClipboardList },
+  { path: "/meja/pengaturan", label: "Setting", icon: Settings },
+];
+
 export const LOKET_BRAND = "Mentari Nusantara";
 
 interface Props {
@@ -112,10 +118,24 @@ export function LoketShell({ current, onNavigate, onLogout, children }: Props) {
         {printNote.text && <p className="shrink-0 truncate bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700">{printNote.text}</p>}
         <main className="loket-desk flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden px-3 pt-0">
           <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
-          <div className="h-[calc(4rem+env(safe-area-inset-bottom))] shrink-0" />
+          <div className="h-[calc(4rem+env(safe-area-inset-bottom))] shrink-0 handset:h-[calc(5rem+env(safe-area-inset-bottom))]" />
         </main>
         <DepositModal open={depositOpen || current === "/meja/deposit"} tick={tick} requestRefresh={requestRefresh} onClose={() => { setDepositOpen(false); if (current === "/meja/deposit") onNavigate("/meja"); }} />
-        <nav className="fixed bottom-0 inset-x-0 z-30 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)]">
+        <nav className="fixed bottom-0 inset-x-0 z-30 hidden border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] handset:block">
+          <div className="grid grid-cols-3">
+            {PHONE_MENU.map((item) => {
+              const active = current === item.path || (item.path === "/meja/riwayat" && current === "/meja/transaksi");
+              const Icon = item.icon;
+              return (
+                <button key={item.path} type="button" onClick={() => onNavigate(item.path)} className={cn("flex min-h-16 flex-col items-center justify-center gap-1 px-1 py-2 text-[11px] font-black leading-none", active ? "text-amber-700" : "text-slate-500")}>
+                  <Icon size={22} strokeWidth={2.4} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+        <nav className="fixed bottom-0 inset-x-0 z-30 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] handset:hidden">
           <div className="flex w-full items-center justify-center gap-2 overflow-x-auto sm:gap-4">
             {MENU.map((item) => {
               const active = current === item.path || (item.path === "/meja/beli" && current.startsWith("/meja/beli"));

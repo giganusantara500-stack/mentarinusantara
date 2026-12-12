@@ -4,6 +4,23 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
+function applyHandsetClass() {
+  const narrow = window.matchMedia('(max-width: 840px)').matches;
+  const android = Capacitor.getPlatform() === 'android';
+  const handset = narrow || android;
+  document.documentElement.classList.toggle('handset', handset);
+  document.documentElement.classList.toggle('mentari-dark', handset && localStorage.getItem('mentari-dark') === '1');
+}
+
+function watchHandset() {
+  applyHandsetClass();
+  const media = window.matchMedia('(max-width: 840px)');
+  media.addEventListener('change', applyHandsetClass);
+  return () => media.removeEventListener('change', applyHandsetClass);
+}
+
+watchHandset();
+
 function showCrash(message: string, detail: string) {
   const paint = () => {
     let box = document.getElementById('crash-overlay');

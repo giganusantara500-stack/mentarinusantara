@@ -147,24 +147,24 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
   const identity = code ? `${code} - ${deskName}` : deskName;
 
   return (
-    <header className="shrink-0">
+    <header className="shrink-0 handset:pt-[env(safe-area-inset-top,0px)]">
       <div className="flex h-12 items-stretch bg-neutral-950 text-white" data-loket-caption="desk">
         <div className="flex min-w-0 items-center gap-2 px-3" style={{ WebkitAppRegion: "drag" } as CSSProperties} onDoubleClick={() => window.loketDesktop?.maximizeToggle()}>
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-white text-neutral-950">
             <SunMedium size={22} strokeWidth={2.6} />
           </span>
           <span className="truncate text-base font-black tracking-tight">{brand}</span>
-          {version && <span className="shrink-0 text-[11px] font-semibold text-amber-200">{version}</span>}
+          {version && <span className="shrink-0 text-[11px] font-semibold text-amber-200 handset:hidden">{version}</span>}
         </div>
         <div className="ml-auto flex min-w-0 items-center">
           <div className="flex items-center gap-1.5 overflow-x-auto px-2" style={{ WebkitAppRegion: "no-drag" } as CSSProperties}>
-            <button onClick={onDeposit} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-400 px-2.5 py-1 text-sm font-black text-slate-900">
+            <button onClick={onDeposit} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-400 px-2.5 py-1 text-sm font-black text-slate-900 handset:hidden">
               <Landmark size={18} strokeWidth={2.6} /> Deposit
             </button>
-            <button type="button" onClick={() => void installUpdate()} disabled={updating} title="Pasang pembaruan aplikasi" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-sm font-black disabled:opacity-60">
+            <button type="button" onClick={() => void installUpdate()} disabled={updating} title="Pasang pembaruan aplikasi" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-sm font-black disabled:opacity-60 handset:hidden">
               <RefreshCw size={18} strokeWidth={2.6} /> {update.phase === "download" ? "Mengunduh..." : update.phase === "install" ? "Memasang..." : updating ? "Memeriksa..." : "Perbarui"}
             </button>
-            <button onClick={onRefresh} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-sm font-black">
+            <button onClick={onRefresh} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-sm font-black handset:hidden">
               <RotateCw size={18} strokeWidth={2.6} /> Refresh
             </button>
             {mfaOn && profile.role === "mitra" && (
@@ -188,7 +188,29 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
         </div>
       )}
       {showStats && (
-        <div className="flex w-full items-stretch justify-start gap-2 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2 text-slate-900">
+        <div className="hidden space-y-3 border-b border-slate-200 bg-slate-50 px-3 py-3 handset:block">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Saldo</p>
+              <p className="truncate text-2xl font-black tabular-nums text-slate-950">{stats.balance == null ? "Belum terbaca" : formatRupiah(stats.balance)}</p>
+              <p className="truncate text-xs font-semibold text-slate-500">{identity}</p>
+            </div>
+            <button type="button" onClick={onDeposit} className="h-12 shrink-0 rounded-2xl bg-amber-400 px-4 text-sm font-black text-slate-950">Topup</button>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="rounded-2xl bg-white p-3 shadow-sm">
+              <p className="text-[11px] font-black uppercase text-slate-500">OS</p>
+              <p className="mt-1 text-sm font-black leading-5 text-slate-950">{stats.outstanding == null ? "Belum terbaca" : formatRupiah(stats.outstanding)}</p>
+            </div>
+            <div className="rounded-2xl bg-white p-3 shadow-sm">
+              <p className="text-[11px] font-black uppercase text-slate-500">Trx Hari Ini</p>
+              <p className="mt-1 text-sm font-black leading-5 text-slate-950">{stats.todayCount == null || stats.todayAmount == null ? "Belum terbaca" : `${stats.todayCount} · ${formatRupiah(stats.todayAmount)}`}</p>
+            </div>
+          </div>
+        </div>
+      )}
+      {showStats && (
+        <div className="flex w-full items-stretch justify-start gap-2 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2 text-slate-900 handset:hidden">
           <Stat icon={Wallet} tone="bg-cyan-400 text-sky-950" label={stats.sessionError ? "Saldo · sesi" : stats.stale && stats.balance != null ? "Saldo · tertunda" : "Saldo"} value={stats.sessionError || (stats.balance == null ? "Belum terbaca" : formatRupiah(stats.balance))} wrap={Boolean(stats.sessionError)} className="w-[220px]" />
           <Stat icon={BadgeAlert} tone="bg-yellow-300 text-amber-950" label={sessionDead ? "OS · sesi" : stats.stale && stats.outstanding != null ? "OS · tertunda" : "OS"} value={sessionDead ? "Sesi habis" : stats.outstanding == null ? "Belum terbaca" : formatRupiah(stats.outstanding)} className="w-[190px]" />
           <Stat icon={Receipt} tone="bg-lime-400 text-green-950" label={sessionDead ? "Trx Hari Ini · sesi" : stats.stale && stats.todayCount != null ? "Trx Hari Ini · tertunda" : "Trx Hari Ini"} value={sessionDead ? "Sesi habis" : stats.todayCount == null || stats.todayAmount == null ? "Belum terbaca" : `${stats.todayCount} · ${formatRupiah(stats.todayAmount)}`} className="w-[210px]" />

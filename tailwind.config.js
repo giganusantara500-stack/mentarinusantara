@@ -17,5 +17,9 @@ export default {
       },
     },
   },
-  plugins: [],
+  plugins: [
+    function handsetVariant({ addVariant }) {
+      addVariant("handset", "html.handset &");
+    },
+  ],
 };
