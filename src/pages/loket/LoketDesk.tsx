@@ -20,7 +20,7 @@ import { compactMonths } from "@/lib/billQueue";
 import { jakartaDay, moneyParts, todayLocal } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
 import { keepMeter, meterReading } from "@/lib/meterReading";
-import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, bluetoothAvailability, downloadReceiptPdf, formatForKind, knownBluetoothPrinters, loadPrinterSettings, printReceipts, printThermalTest, rememberThermalPrinter, renderReceipts, sampleBill, savedThermalPrinter, savePrinterSettings, scanBluetoothPrinters, type PrinterSettings, type SavedPrinter } from "@/lib/printer";
+import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, bluetoothAvailability, downloadReceiptPdf, formatForKind, knownBluetoothPrinters, loadPrinterSettings, officerMark, officialSlipLines, printReceipts, printThermalTest, rememberThermalPrinter, renderReceipts, sampleBill, savedThermalPrinter, savePrinterSettings, scanBluetoothPrinters, type PrinterSettings, type SavedPrinter } from "@/lib/printer";
 export { LoketTransaksiPage } from "./TransaksiPane";
 
 const CATEGORIES = ["PLN", "Telkom", "PDAM", "BPJS", "Finance", "Gas", "Pajak PBB", "Internet & TV", "Topup", "Telco"];
@@ -2507,6 +2507,7 @@ export function LoketStatusPage() {
   const [page, setPage] = useState(1);
   const [picked, setPicked] = useState<string[]>([]);
   const [loadError, setLoadError] = useState("");
+  const [openId, setOpenId] = useState("");
   const reconciled = useRef(false);
   const errorMuted = useRef(false);
 
@@ -2600,12 +2601,19 @@ export function LoketStatusPage() {
     void load().finally(() => endProcess(gen));
   };
 
+  const phoneBill = (sale: Sale) => ({ ...receiptOf(sale), officer: officerMark(profile) });
+
   const sendReprint = (ready: Sale[]) => {
     if (ready.length === 0) return;
     const settings = loadPrinterSettings(loketCode);
+    const bills = ready.map(phoneBill);
+    if (document.documentElement.classList.contains("handset")) {
+      printReceipts(settings, bills);
+      return;
+    }
     if (!settings.printer.trim()) return;
     try {
-      printReceipts(settings, ready.map(receiptOf), identityLine(loketCode, profile?.full_name || profile?.username || "Loket"), { quiet: true });
+      printReceipts(settings, bills, identityLine(loketCode, profile?.username || loketCode || "Loket"), { quiet: true });
     } catch {
       /* Gagal menyiapkan struk tidak ditampilkan di layar petugas. */
     }
@@ -2685,10 +2693,11 @@ export function LoketStatusPage() {
         <div className="hidden space-y-3 p-3 handset:block">
           {slice.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-10 text-center text-sm font-semibold text-slate-500">Belum ada transaksi.</p>}
           {slice.map((sale) => {
-            const slip = receiptOf(sale);
+            const slip = phoneBill(sale);
+            const open = openId === sale.id;
             const tone = sale.status === "success" ? "bg-emerald-100 text-emerald-800" : sale.status === "pending" ? "bg-amber-100 text-amber-800" : "bg-rose-100 text-rose-800";
             return (
-              <article key={sale.id} className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200">
+              <article key={sale.id} onClick={() => setOpenId(open ? "" : sale.id)} className="cursor-pointer rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-black text-slate-950">{slip.product}</p>
@@ -2697,10 +2706,13 @@ export function LoketStatusPage() {
                   </div>
                   <p className="shrink-0 text-sm font-black text-slate-950">{formatRupiah(sale.amount)}</p>
                 </div>
+                {open && (
+                  <pre className="mt-3 overflow-x-auto whitespace-pre rounded-xl bg-slate-50 p-2 font-mono text-[10px] leading-[1.15] text-slate-950">{officialSlipLines(slip).join("\n")}</pre>
+                )}
                 <div className="mt-3 flex items-center justify-between gap-2">
                   <span className={`rounded-full px-2.5 py-1 text-[11px] font-black ${tone}`}>{statusLabel(sale.status)}</span>
                   <span className="text-xs font-semibold text-slate-400">{formatWaktu(sale.createdAt)}</span>
-                  <button type="button" onClick={() => reprintOne(sale)} disabled={!canReprint(sale.status)} className="text-sm font-black text-sky-700 disabled:opacity-40">Cetak</button>
+                  <button type="button" onClick={(event) => { event.stopPropagation(); setOpenId(sale.id); reprintOne(sale); }} disabled={!canReprint(sale.status)} className="text-sm font-black text-sky-700 disabled:opacity-40">Cetak</button>
                 </div>
               </article>
             );
@@ -3233,7 +3245,7 @@ function PhoneSettings({ onOpenPrinter, onOpenPassword }: { onOpenPrinter: () =>
       <p className="px-1 text-center text-xs leading-5 text-slate-500">Biometrik dan tampilan gelap hanya tersimpan di HP ini. Saldo, sesi, dan printer tidak diubah.</p>
       {about && (
         <PhoneSheet title="Tentang Aplikasi" onClose={() => setAbout(false)}>
-          <p className="text-sm leading-6 text-slate-700">Mentari Nusantara untuk loket. Android 1.0.11 (build 9). {LOKET_VERSION_LABEL}.</p>
+          <p className="text-sm leading-6 text-slate-700">Mentari Nusantara untuk loket. Android 1.0.12 (build 10). {LOKET_VERSION_LABEL}.</p>
         </PhoneSheet>
       )}
       {removeOpen && (

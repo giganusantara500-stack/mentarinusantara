@@ -615,16 +615,63 @@ function segiLines(bill: ReceiptBill, width: number) {
   return rows;
 }
 
+export function officerMark(profile?: { username?: string | null; full_name?: string | null; loket_code?: string | null } | null) {
+  if (!profile) return "";
+  const username = plain(profile.username || "");
+  const code = plain(profile.loket_code || "");
+  const name = plain(profile.full_name || username);
+  const words = name.split(/\s+/).filter(Boolean);
+  const initials = (words.length >= 2 ? `${words[0]?.[0] || ""}${words[words.length - 1]?.[0] || ""}` : name.replace(/[^A-Za-z]/g, "").slice(0, 2)).toUpperCase();
+  const id = (username && !username.includes(" ") ? username : "") || code || username.split(/\s+/)[0] || "";
+  return [id, initials].filter(Boolean).join(" / ");
+}
+
+function wrapField(label: string, value: string, width: number) {
+  const shown = plain(value);
+  if (!shown || shown === "-") return [];
+  const head = `${label}: `;
+  if (head.length + shown.length <= width) return [`${head}${shown}`.padEnd(width).slice(0, width)];
+  const rows = [head.trimEnd().padEnd(width).slice(0, width)];
+  let rest = shown;
+  while (rest) {
+    rows.push(rest.slice(0, width).padEnd(width).slice(0, width));
+    rest = rest.slice(width);
+  }
+  return rows;
+}
+
 export function officialSlipLines(bill: ReceiptBill) {
   const width = 32;
-  const lines = strukLines(bill, width);
-  const officer = (bill.officer || "").trim();
-  if (officer) {
-    const at = lines.findIndex((line) => line.length > 0 && line[0] !== " ");
-    lines.splice(at < 0 ? lines.length : at, 0, center(officer, width));
+  const ready = billForSlip(bill);
+  const kind = slipKind(ready.product, ready.sn);
+  const facts = plnFacts(ready);
+  const when = clock(ready.at);
+  const lines = [...headLines(kind, ready.product, width)];
+  const officer = plain(ready.officer || "");
+  if (officer) lines.push(center(officer, width));
+  lines.push(...wrapField("IDPEL", ready.idpel || ready.id, width));
+  if (ready.meter && ready.meter !== (ready.idpel || ready.id)) lines.push(...wrapField("NO METER", ready.meter, width));
+  lines.push(...wrapField("NAMA", ready.name, width));
+  lines.push(...wrapField("PRODUK", ready.product, width));
+  lines.push(...wrapField("PERIODE", facts.month !== "-" ? facts.month : ready.period, width));
+  const stand = plain(ready.stand || "") || (facts.stand !== "-" ? facts.stand : "");
+  lines.push(...wrapField("STAND", stand, width));
+  const tariff = facts.tariff !== "-" ? facts.tariff : [plain(ready.tarif || ""), plain(ready.daya || "")].filter(Boolean).join("/");
+  lines.push(...wrapField("TARIF", tariff, width));
+  lines.push(...wrapField("KWH", ready.kwh || "", width));
+  lines.push(...wrapField("REF", ready.ref || "", width));
+  lines.push(...wrapField("TAGIHAN", rupiah(ready.tagihan), width));
+  lines.push(...wrapField("ADMIN", rupiah(ready.admin), width));
+  if (ready.denda) lines.push(...wrapField("DENDA", rupiah(ready.denda), width));
+  lines.push(...wrapField("TOTAL", rupiah(ready.total), width));
+  if (ready.sn) lines.push(...wrapField("TOKEN", ready.sn, width));
+  const note = String(ready.detail || "").replace(/\u00a0/g, " ");
+  if (note.trim() && !note.trim().startsWith("{") && !note.trim().startsWith("[")) {
+    note.split(/\n/).map((line) => plain(line)).filter(Boolean).slice(0, 8).forEach((line) => lines.push(...wrapField("DETAIL", line, width)));
   }
+  lines.push(...officialFooter(kind, width, when));
   while (lines.length > 0 && !lines[lines.length - 1].trim()) lines.pop();
-  return lines;
+  return lines.map((line) => line.padEnd(width).slice(0, width));
 }
 
 export function slipText(bill: ReceiptBill, width: number, _loket = "", copy: "STRUK" | "SEGI" = "STRUK") {
@@ -1083,7 +1130,7 @@ export async function pickBluetoothPrinter(): Promise<SavedPrinter> {
 
 function encodeSlip(text: string) {
   const body = text.replace(/[^\x0A\x0D\x20-\x7E]/g, " ");
-  const bytes = [0x1b, 0x40, ...new TextEncoder().encode(body), 0x1b, 0x64, 0x02];
+  const bytes = [0x1b, 0x40, 0x1b, 0x20, 0x00, 0x1d, 0x4c, 0x00, 0x00, ...new TextEncoder().encode(body), 0x1b, 0x64, 0x01];
   return new Uint8Array(bytes);
 }
 
@@ -1186,16 +1233,15 @@ function pdfEscape(value: string) {
 }
 
 function pdfBytes(lines: string[]) {
-  const font = 7;
-  const leading = 8;
-  const marginY = 8;
   const pageW = Math.round((57 * 72) / 25.4);
-  const marginX = Math.max(6, Math.round((pageW - 32 * font * 0.6) / 2));
-  const pageH = Math.round(marginY * 2 + Math.max(1, lines.length) * leading);
-  const commands = ["BT", `/F1 ${font} Tf`];
-  lines.slice(0, 48).forEach((line, index) => {
-    const y = pageH - marginY - index * leading;
-    commands.push(`1 0 0 1 ${marginX} ${y.toFixed(2)} Tm`, `(${pdfEscape(line).slice(0, 42)}) Tj`);
+  const font = pageW / 32 / 0.6;
+  const leading = 9.2;
+  const count = Math.max(1, lines.length);
+  const pageH = Math.ceil(font + (count - 1) * leading + 3);
+  const commands = ["BT", `/F1 ${font.toFixed(2)} Tf`];
+  lines.forEach((line, index) => {
+    const y = pageH - font - index * leading;
+    commands.push(`1 0 0 1 0 ${y.toFixed(2)} Tm`, `(${pdfEscape(line)}) Tj`);
   });
   commands.push("ET");
   const stream = commands.join("\n");

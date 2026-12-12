@@ -220,13 +220,20 @@ public class MainActivity extends BridgeActivity {
     private byte[] slipBytes(String text) {
         String body = text.replaceAll("[^\\n\\r\\x20-\\x7E]", " ");
         byte[] chars = body.getBytes(StandardCharsets.US_ASCII);
-        byte[] out = new byte[chars.length + 5];
+        byte[] out = new byte[chars.length + 12];
         out[0] = 0x1b;
         out[1] = 0x40;
-        System.arraycopy(chars, 0, out, 2, chars.length);
+        out[2] = 0x1b;
+        out[3] = 0x20;
+        out[4] = 0;
+        out[5] = 0x1d;
+        out[6] = 0x4c;
+        out[7] = 0;
+        out[8] = 0;
+        System.arraycopy(chars, 0, out, 9, chars.length);
         out[out.length - 3] = 0x1b;
         out[out.length - 2] = 0x64;
-        out[out.length - 1] = 2;
+        out[out.length - 1] = 1;
         return out;
     }
 
