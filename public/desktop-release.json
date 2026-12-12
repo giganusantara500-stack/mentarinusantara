@@ -1,8 +1,8 @@
 {
-  "version": "1.0.4",
-  "minVersion": "1.0.4",
+  "version": "1.0.6",
+  "minVersion": "1.0.6",
   "rollout": 100,
-  "url": "https://github.com/giganusantara500-stack/mentarinusantara/releases/download/v1.0.4/MentariNusantara-Loket-Setup.exe",
+  "url": "https://github.com/giganusantara500-stack/mentarinusantara/releases/download/v1.0.6/MentariNusantara-Loket-Setup-ia32.exe",
   "notes": "Aplikasi mengunduh dan memasang sendiri. Di bawah versi minimum, pemasangan mulai tanpa tombol. Angka rollout adalah persen loket per hari.",
-  "sha512": "zMq36WT/z1of8zPbaQNB+hxglCSVzpoWvLQQvhbujLK5CfMHo+SY8XmYYLzieNnsebYvVtvhWvflvDKQ65Xzaw=="
+  "sha512": "9YCcEEdHULFlPeZq3O32JXaDizYT1WvpX4aTCld8z8naIIXb23OSUTMvGNoqjeC6Z9yIzwDQj9dk0SuHb6t/RA=="
 }

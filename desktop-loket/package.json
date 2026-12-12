@@ -1,23 +1,25 @@
 {
   "name": "mentari-nusantara-loket",
   "productName": "Mentari Nusantara",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Aplikasi desktop Giga Mentari Nusantara",
   "author": "Giga Mentari Nusantara",
   "main": "main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "build": "electron-builder --win nsis --ia32"
+    "build": "electron-builder --win nsis --ia32 && node ../scripts/stage-desktop-feed.mjs embed-icon && electron-builder --prepackaged rilis/win-ia32-unpacked --win nsis --ia32"
   },
   "build": {
     "appId": "id.giganusantara.mentari.loket",
     "productName": "Mentari Nusantara",
     "executableName": "MentariNusantara-Loket",
     "compression": "maximum",
-    "electronLanguages": ["en-US"],
+    "electronLanguages": [
+      "en-US"
+    ],
     "directories": {
-      "output": "paket",
+      "output": "rilis",
       "buildResources": "build"
     },
     "files": [

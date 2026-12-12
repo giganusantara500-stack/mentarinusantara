@@ -1,10 +1,10 @@
-version: 1.0.4
-minVersion: 1.0.4
+version: 1.0.6
+minVersion: 1.0.6
 files:
-  - url: https://github.com/giganusantara500-stack/mentarinusantara/releases/download/v1.0.4/MentariNusantara-Loket-Setup.exe
-    sha512: zMq36WT/z1of8zPbaQNB+hxglCSVzpoWvLQQvhbujLK5CfMHo+SY8XmYYLzieNnsebYvVtvhWvflvDKQ65Xzaw==
-    size: 121306688
-path: https://github.com/giganusantara500-stack/mentarinusantara/releases/download/v1.0.4/MentariNusantara-Loket-Setup.exe
-sha512: zMq36WT/z1of8zPbaQNB+hxglCSVzpoWvLQQvhbujLK5CfMHo+SY8XmYYLzieNnsebYvVtvhWvflvDKQ65Xzaw==
-releaseDate: '2026-12-11T01:11:25.540Z'
+  - url: https://github.com/giganusantara500-stack/mentarinusantara/releases/download/v1.0.6/MentariNusantara-Loket-Setup-ia32.exe
+    sha512: 9YCcEEdHULFlPeZq3O32JXaDizYT1WvpX4aTCld8z8naIIXb23OSUTMvGNoqjeC6Z9yIzwDQj9dk0SuHb6t/RA==
+    size: 59653778
+path: https://github.com/giganusantara500-stack/mentarinusantara/releases/download/v1.0.6/MentariNusantara-Loket-Setup-ia32.exe
+sha512: 9YCcEEdHULFlPeZq3O32JXaDizYT1WvpX4aTCld8z8naIIXb23OSUTMvGNoqjeC6Z9yIzwDQj9dk0SuHb6t/RA==
+releaseDate: '2026-12-12T15:13:18.840Z'
 rollout: 100
