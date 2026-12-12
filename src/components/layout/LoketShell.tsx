@@ -59,6 +59,19 @@ export function LoketShell({ current, onNavigate, onLogout, children }: Props) {
   const { profile } = useAuth();
   const [tick, setTick] = useState(0);
   const [depositOpen, setDepositOpen] = useState(false);
+  const overlayRef = useRef({ open: false, path: current });
+  overlayRef.current = { open: depositOpen, path: current };
+  useEffect(() => {
+    const win = window as Window & { mentariCloseOverlay?: () => boolean };
+    win.mentariCloseOverlay = () => {
+      const state = overlayRef.current;
+      if (!state.open && state.path !== "/meja/deposit") return false;
+      setDepositOpen(false);
+      if (state.path !== "/meja") onNavigate("/meja");
+      return true;
+    };
+    return () => { delete win.mentariCloseOverlay; };
+  }, [onNavigate]);
   const [printNote, setPrintNote] = useState({ text: "", ok: false });
   const [processLabel, setProcessLabel] = useState("");
   const processGen = useRef(0);
@@ -115,12 +128,12 @@ export function LoketShell({ current, onNavigate, onLogout, children }: Props) {
             {processLabel}
           </div>
         )}
-        {printNote.text && <p className={cn("shrink-0 px-3 py-1 text-xs font-semibold", printNote.ok ? "bg-emerald-50 text-emerald-800" : "truncate bg-rose-50 text-rose-700")}>{printNote.text}</p>}
+        {printNote.text && <p className={cn("shrink-0 px-3 py-1.5 text-xs font-semibold", printNote.ok ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-700")}>{printNote.text}</p>}
         <main className="loket-desk flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden px-3 pt-0">
           <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
           <div className="h-[calc(4rem+env(safe-area-inset-bottom))] shrink-0 handset:h-[calc(5rem+env(safe-area-inset-bottom))]" />
         </main>
-        <DepositModal open={depositOpen || current === "/meja/deposit"} tick={tick} requestRefresh={requestRefresh} onClose={() => { setDepositOpen(false); if (current === "/meja/deposit") onNavigate("/meja"); }} />
+        <DepositModal open={depositOpen || current === "/meja/deposit"} tick={tick} requestRefresh={requestRefresh} onClose={() => { setDepositOpen(false); if (current !== "/meja") onNavigate("/meja"); }} />
         <nav className="fixed bottom-0 inset-x-0 z-30 hidden border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] handset:block">
           <div className="grid grid-cols-3">
             {PHONE_MENU.map((item) => {

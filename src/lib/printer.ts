@@ -913,8 +913,27 @@ export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], l
   const plain = silent ? draftText(rendered, spec) : "";
   const markup = silent ? "" : slipMarkup(rendered);
   if (window.loketDesktop) return printOnDesktop(spec, markup, stored.printer, silent, plain, plain ? () => slipMarkup(rendered) : undefined, options?.quiet === true);
-  const phoneText = rendered.pages.map((page) => page[0]?.customer || "").filter(Boolean).join("\n\n");
-  if (document.documentElement.classList.contains("handset") && queueThermalPrint(phoneText)) return true;
+  if (document.documentElement.classList.contains("handset")) {
+    const phoneText = rendered.pages.map((page) => page[0]?.customer || page[0]?.loket || "").filter(Boolean).join("\n\n");
+    const lines = phoneText.split("\n").map((line) => line.trimEnd()).filter((line) => line.trim());
+    const fileName = `struk-${Date.now()}.pdf`;
+    const sheet = lines.length ? lines : ["Struk kosong"];
+    const sent = queueThermalPrint(phoneText, (ok, message) => {
+      if (ok || options?.quiet) return;
+      void downloadReceiptPdf(fileName, sheet).then(() => {
+        notifyPrint({ ok: true, message: `${message} Struk dibuka sebagai PDF.` });
+      });
+    });
+    if (sent) return true;
+    if (options?.quiet) {
+      notifyPrint({ ok: false, message: "Printer belum diatur. Tekan Simpan PDF untuk bukti struk." });
+      return false;
+    }
+    void downloadReceiptPdf(fileName, sheet).then(() => {
+      notifyPrint({ ok: true, message: "Printer belum diatur. Struk resmi dibuka sebagai PDF." });
+    });
+    return true;
+  }
   return printInPage(spec, markup);
 }
 
@@ -1038,22 +1057,31 @@ async function deliverThermal(device: BtDevice, text: string) {
   }
 }
 
-function queueThermalPrint(text: string) {
+function queueThermalPrint(text: string, onDone?: (ok: boolean, message: string) => void) {
   const saved = savedThermalPrinter();
   if (!saved || !text.trim()) return false;
+  const api = bluetoothApi();
+  if (!api?.requestDevice) {
+    onDone?.(false, "Bluetooth printer belum tersedia di HP ini.");
+    return Boolean(onDone);
+  }
+  notifyPrint({ ok: true, message: `Mengirim struk ke ${saved.name}...` });
   void (async () => {
-    const api = bluetoothApi();
     let device = activeThermal && activeThermal.id === saved.id ? activeThermal : null;
-    if (!device && api?.getDevices) {
+    if (!device && api.getDevices) {
       const devices = await api.getDevices().catch(() => []);
       device = devices.find((item) => item.id === saved.id) || null;
     }
     if (!device) throw new Error("Pilih printer Bluetooth sekali lagi, lalu cetak.");
     activeThermal = device;
     await deliverThermal(device, text);
+    const message = `Struk terkirim ke ${saved.name}.`;
+    onDone?.(true, message);
+    notifyPrint({ ok: true, message });
   })().catch((error: unknown) => {
     const message = error instanceof Error ? error.message : "Printer Bluetooth belum menerima struk.";
-    window.dispatchEvent(new CustomEvent("mentari-print-failed", { detail: message }));
+    onDone?.(false, message);
+    if (!onDone) notifyPrint({ ok: false, message });
   });
   return true;
 }
@@ -1089,9 +1117,7 @@ function pdfBytes(lines: string[]) {
 
 function bytesToBase64(bytes: Uint8Array) {
   let raw = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    raw += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
+  for (let index = 0; index < bytes.length; index += 1) raw += String.fromCharCode(bytes[index]);
   return btoa(raw);
 }
 
@@ -1099,28 +1125,32 @@ function pdfNotice(ok: boolean, message: string) {
   window.dispatchEvent(new CustomEvent("mentari-print-failed", { detail: { ok, message } }));
 }
 
-function showPdfPreview(file: File) {
+function showPdfPreview(file: File, lines: string[]) {
+  document.getElementById("mentari-pdf-view")?.remove();
   const url = URL.createObjectURL(file);
   const box = document.createElement("div");
+  box.id = "mentari-pdf-view";
   box.setAttribute("style", "position:fixed;inset:0;z-index:80;display:flex;flex-direction:column;gap:8px;background:rgba(15,23,42,.78);padding:12px;");
   const bar = document.createElement("div");
-  bar.setAttribute("style", "display:flex;gap:8px;");
+  bar.setAttribute("style", "display:flex;gap:8px;align-items:center;");
   const close = document.createElement("button");
   close.type = "button";
   close.textContent = "Tutup";
-  close.setAttribute("style", "height:44px;border:0;border-radius:12px;background:#fff;padding:0 16px;font-weight:800;");
+  close.setAttribute("style", "height:40px;border:0;border-radius:12px;background:#fff;padding:0 16px;font-weight:800;");
   close.onclick = () => { URL.revokeObjectURL(url); box.remove(); };
   const save = document.createElement("a");
   save.href = url;
   save.download = file.name;
-  save.textContent = "Simpan file";
-  save.setAttribute("style", "display:inline-flex;height:44px;align-items:center;border-radius:12px;background:#f59e0b;padding:0 16px;font-weight:800;color:#0f172a;text-decoration:none;");
-  bar.append(close, save);
-  const frame = document.createElement("iframe");
-  frame.title = "Pratinjau PDF";
-  frame.src = url;
-  frame.setAttribute("style", "min-height:0;flex:1;width:100%;border:0;border-radius:12px;background:#fff;");
-  box.append(bar, frame);
+  save.textContent = "Simpan PDF";
+  save.setAttribute("style", "display:inline-flex;height:40px;align-items:center;border-radius:12px;background:#f59e0b;padding:0 16px;font-weight:800;color:#0f172a;text-decoration:none;");
+  const title = document.createElement("strong");
+  title.textContent = "Struk PDF";
+  title.setAttribute("style", "color:#fff;font-size:14px;");
+  bar.append(close, save, title);
+  const sheet = document.createElement("pre");
+  sheet.textContent = lines.join("\n");
+  sheet.setAttribute("style", "min-height:0;flex:1;overflow:auto;margin:0;border-radius:12px;background:#fff;padding:16px;color:#0f172a;font:13px/1.45 ui-monospace,monospace;white-space:pre-wrap;");
+  box.append(bar, sheet);
   document.body.appendChild(box);
 }
 
@@ -1131,32 +1161,38 @@ export async function downloadReceiptPdf(name: string, lines: [string, string][]
     const value = line[1].slice(0, 26);
     return `${label}${" ".repeat(Math.max(1, 42 - label.length - value.length))}${value}`;
   }).map((line) => line.trimEnd()).filter((line) => line.trim());
-  const bytes = pdfBytes(["MENTARI NUSANTARA", ...text]);
-  const file = new File([bytes], name.endsWith(".pdf") ? name : `${name}.pdf`, { type: "application/pdf" });
-  const android = (window as Window & { MentariAndroid?: { savePdf?: (fileName: string, data: string) => string } }).MentariAndroid;
-  if (android?.savePdf) {
-    const saved = android.savePdf(file.name, bytesToBase64(bytes));
-    if (saved === "ok") {
-      showPdfPreview(file);
-      pdfNotice(true, "PDF siap. Pilih aplikasi untuk membuka atau menyimpan struk.");
-      return;
+  const sheet = ["MENTARI NUSANTARA", ...text];
+  try {
+    const bytes = pdfBytes(sheet);
+    const file = new File([bytes], name.endsWith(".pdf") ? name : `${name}.pdf`, { type: "application/pdf" });
+    showPdfPreview(file, sheet);
+    const android = (window as Window & { MentariAndroid?: { savePdf?: (fileName: string, data: string) => string } }).MentariAndroid;
+    if (android?.savePdf) {
+      const saved = android.savePdf(file.name, bytesToBase64(bytes));
+      const message = saved === "ok"
+        ? "PDF terbuka. Pilih aplikasi untuk melihat atau menyimpan struk."
+        : "Pratinjau struk terbuka. File PDF belum tersimpan di perangkat.";
+      pdfNotice(saved === "ok", message);
+      return message;
     }
-    pdfNotice(false, "PDF gagal disimpan di perangkat.");
-    return;
-  }
-  const share = navigator.share?.bind(navigator);
-  if (share && navigator.canShare?.({ files: [file] })) {
-    try {
-      await share({ files: [file], title: "Struk Mentari Nusantara" });
-      pdfNotice(true, "PDF berhasil dibagikan.");
-      return;
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
-        pdfNotice(false, "Penyimpanan PDF dibatalkan.");
-        return;
+    const share = navigator.share?.bind(navigator);
+    if (share && navigator.canShare?.({ files: [file] })) {
+      try {
+        await share({ files: [file], title: "Struk Mentari Nusantara" });
+        pdfNotice(true, "PDF berhasil dibagikan.");
+        return "PDF berhasil dibagikan.";
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") {
+          pdfNotice(false, "Penyimpanan PDF dibatalkan.");
+          return "Penyimpanan PDF dibatalkan.";
+        }
       }
     }
+    pdfNotice(true, "Pratinjau struk terbuka. Tekan Simpan PDF untuk menyimpan file.");
+    return "Pratinjau struk terbuka. Tekan Simpan PDF untuk menyimpan file.";
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "PDF gagal dibuat.";
+    pdfNotice(false, message);
+    throw error;
   }
-  showPdfPreview(file);
-  pdfNotice(true, "Pratinjau PDF dibuka. Tekan Simpan file untuk menyimpan struk.");
 }

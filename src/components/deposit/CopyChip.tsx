@@ -47,7 +47,7 @@ export function CopyChip({ value, done, disabled = false }: { value: string; don
             setFailed(false);
           }, 1600);
         }}
-        className="min-h-11 shrink-0 rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 disabled:opacity-40"
+        className="min-h-11 shrink-0 rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 disabled:opacity-40 handset:min-h-8 handset:px-3 handset:text-xs"
       >
         Salin
       </button>

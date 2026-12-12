@@ -118,8 +118,8 @@ function normalizeTicket(ticket: Ticket & { unique_code?: string }): Ticket {
 export function DepositModal({ open, onClose, tick, requestRefresh }: { open: boolean; onClose: () => void; tick: number; requestRefresh: () => void }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/45 px-3 pb-6 pt-16 handset:px-0 handset:pb-0 handset:pt-0 sm:px-[1.5cm]" onClick={onClose}>
-      <div className="max-h-[82vh] w-full max-w-2xl overflow-auto rounded-2xl bg-white shadow-2xl handset:max-h-[100dvh] handset:min-h-[100dvh] handset:rounded-none" onClick={(event) => event.stopPropagation()}>
+    <div id="mentari-deposit" className="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/45 px-3 pb-6 pt-16 handset:items-end handset:px-0 handset:pb-0 handset:pt-0 sm:px-[1.5cm]" onClick={onClose}>
+      <div className="max-h-[82vh] w-full max-w-2xl overflow-auto rounded-2xl bg-white shadow-2xl handset:max-h-[88dvh] handset:rounded-b-none handset:rounded-t-3xl" onClick={(event) => event.stopPropagation()}>
         <DepositPanel onClose={onClose} tick={tick} requestRefresh={requestRefresh} />
       </div>
     </div>
@@ -312,23 +312,23 @@ function DepositPanel({ onClose, tick, requestRefresh, page = false }: { onClose
 
   return (
     <div>
-      <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3 sm:px-[1.5cm]">
-        <div>
+      <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3 handset:px-3 handset:py-2 sm:px-[1.5cm]">
+        <div className="min-w-0">
           <div className="text-sm font-semibold text-slate-900">Deposit</div>
-          <div className="text-xs text-slate-500">Saldo {balance == null ? "belum terbaca" : formatRupiah(balance)}{balanceStale && balance != null ? " · pembaruan tertunda" : ""} · {scopeText(role)}</div>
+          <div className="truncate text-xs text-slate-500">Saldo {balance == null ? "belum terbaca" : formatRupiah(balance)}{balanceStale && balance != null ? " · pembaruan tertunda" : ""} · {scopeText(role)}</div>
         </div>
-        <button onClick={onClose} className="rounded-full px-3 py-1 text-xs font-semibold text-slate-500">{page ? "Kembali" : "Tutup"}</button>
+        <button onClick={onClose} className="shrink-0 rounded-full px-3 py-1 text-xs font-semibold text-slate-500">{page ? "Kembali" : "Tutup"}</button>
       </div>
-      {depositNote && <div className="mx-4 mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 sm:mx-[1.5cm]">{depositNote}</div>}
-      <div className="flex gap-1 overflow-x-auto border-b border-slate-100 px-4 py-2 handset:grid handset:grid-cols-3 handset:overflow-visible sm:px-[1.5cm]">
+      {depositNote && <div className="mx-4 mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 handset:mx-3 handset:mt-2 handset:py-1.5 sm:mx-[1.5cm]">{depositNote}</div>}
+      <div className="flex gap-1 overflow-x-auto border-b border-slate-100 px-4 py-2 handset:grid handset:grid-cols-3 handset:gap-1 handset:px-3 handset:py-1.5 sm:px-[1.5cm]">
         {tabs.map(([key, label]) => (
-          <button key={key} onClick={() => setTab(key)} className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold handset:h-11 handset:rounded-xl handset:px-1 ${tab === key ? "bg-sky-700 text-white" : "bg-slate-100 text-slate-600"}`}>
+          <button key={key} onClick={() => setTab(key)} className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold handset:h-8 handset:rounded-lg handset:px-1 handset:text-[11px] ${tab === key ? "bg-sky-700 text-white" : "bg-slate-100 text-slate-600"}`}>
             <span className="handset:hidden">{label}</span>
             <span className="hidden handset:inline">{key === "request" ? "Topup Saldo" : key === "history" ? "History" : key === "mutasi" ? "Mutasi Saldo" : label}</span>
           </button>
         ))}
       </div>
-      <div className="space-y-3 px-4 py-4 sm:px-[1.5cm]">
+      <div className="space-y-3 px-4 py-4 handset:space-y-2 handset:px-3 handset:py-2 sm:px-[1.5cm]">
       {error && tab !== "request" && <p className="text-sm text-rose-600">{error}</p>}
 
       {tab === "request" && <div className="space-y-3">
@@ -339,9 +339,9 @@ function DepositPanel({ onClose, tick, requestRefresh, page = false }: { onClose
           </div>
         )}
         {canCreate ? <div className="space-y-3">
-        <div className="flex flex-wrap gap-2 handset:grid handset:grid-cols-2">
+        <div className="flex flex-wrap gap-2 handset:grid handset:grid-cols-3 handset:gap-1.5">
           {QUICK_AMOUNTS.filter((value) => value >= 100000).map((value) => (
-            <button key={value} onClick={() => setAmount(String(value))} className={`rounded-full px-3 py-1.5 text-xs font-semibold handset:h-12 handset:rounded-2xl handset:text-sm ${amount === String(value) ? "bg-amber-400 text-slate-900" : "bg-slate-100 text-slate-600"}`}>{formatRupiah(value)}</button>
+            <button key={value} onClick={() => setAmount(String(value))} className={`rounded-full px-3 py-1.5 text-xs font-semibold handset:h-9 handset:rounded-xl handset:px-1 handset:text-[11px] ${amount === String(value) ? "bg-amber-400 text-slate-900" : "bg-slate-100 text-slate-600"}`}>{formatRupiah(value)}</button>
           ))}
           <button type="button" onClick={() => setAmount("50000")} className={`rounded-full px-3 py-1.5 text-xs font-semibold handset:hidden ${amount === "50000" ? "bg-amber-400 text-slate-900" : "bg-slate-100 text-slate-600"}`}>{formatRupiah(50000)}</button>
         </div>
@@ -349,13 +349,13 @@ function DepositPanel({ onClose, tick, requestRefresh, page = false }: { onClose
           <Field label="Nominal">
             <Input inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ""))} placeholder="100000" />
           </Field>
-          <Field label="Rekening tujuan">
+          <Field label="Rekening tujuan" className={openTicket ? "handset:hidden" : undefined}>
             <DestinationAccount account={account} amount={amount} ticket={openTicket} />
           </Field>
           {error && <div className="sm:col-span-2 text-sm text-rose-600">{error}</div>}
           <div className="sm:col-span-2 space-y-2">
             {openTicket && <p className="text-sm text-amber-800">Masih ada tiket yang berjalan ({ticketPhase(openTicket, now, phaseAudience).label}). Selesaikan atau batalkan tiket itu dulu. Tombol buat tiket baru baru bisa dipakai setelah tiket ini berhasil, kedaluwarsa, atau dibatalkan.</p>}
-            <Button className="handset:h-12 handset:w-full handset:rounded-2xl" onClick={create} disabled={busy || !!openTicket || Number(amount) < 10000}>{busy ? "Menyimpan..." : "Buat Tiket Deposit"}</Button>
+            <Button className="handset:h-10 handset:w-full handset:rounded-xl" onClick={create} disabled={busy || !!openTicket || Number(amount) < 10000}>{busy ? "Menyimpan..." : "Buat Tiket Deposit"}</Button>
           </div>
         </div>
         </div> : <p className="text-sm text-slate-600">Akun ini tidak membuat tiket. Buka tab Pantauan Setoran untuk menyetujui atau menolak pengajuan.</p>}

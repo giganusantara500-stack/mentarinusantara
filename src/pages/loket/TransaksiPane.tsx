@@ -1289,7 +1289,17 @@ function slipLines(bill: ReceiptBill, loket = "") {
   return rows.filter((pair): pair is [string, string] => Boolean(pair[1]));
 }
 
-function PhoneSlip({ title, lines, onPdf, onPrint }: { title: string; lines: [string, string][]; onPdf: () => void; onPrint: () => void }) {
+function PhoneSlip({ title, lines, onPdf, onPrint }: { title: string; lines: [string, string][]; onPdf: () => void | Promise<unknown>; onPrint: () => void | Promise<unknown> }) {
+  const [note, setNote] = useState("");
+  const [ok, setOk] = useState(true);
+  const run = (label: string, action: () => void | Promise<unknown>) => {
+    setOk(true);
+    setNote(label);
+    void Promise.resolve()
+      .then(action)
+      .then((message) => { if (typeof message === "string" && message) setNote(message); })
+      .catch(() => { setOk(false); setNote("Gagal diproses. Coba sekali lagi."); });
+  };
   return (
     <article className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
       <p className="text-xs font-black uppercase tracking-wide text-amber-700">{title}</p>
@@ -1300,9 +1310,10 @@ function PhoneSlip({ title, lines, onPdf, onPrint }: { title: string; lines: [st
         </div>
       ))}
       <div className="mt-3 grid grid-cols-2 gap-2">
-        <button type="button" onClick={onPdf} className="h-11 rounded-xl bg-slate-950 text-sm font-black text-white">Simpan PDF</button>
-        <button type="button" onClick={onPrint} className="h-11 rounded-xl bg-amber-400 text-sm font-black text-slate-950">Cetak</button>
+        <button type="button" onClick={() => run("Membuka PDF...", onPdf)} className="h-11 rounded-xl bg-slate-950 text-sm font-black text-white">Simpan PDF</button>
+        <button type="button" onClick={() => run("Mengirim cetak...", onPrint)} className="h-11 rounded-xl bg-amber-400 text-sm font-black text-slate-950">Cetak</button>
       </div>
+      {note && <p className={`mt-2 text-xs font-semibold ${ok ? "text-emerald-700" : "text-rose-600"}`}>{note}</p>}
     </article>
   );
 }

@@ -21,8 +21,20 @@ function watchHandset() {
 
 watchHandset();
 
-const phoneWindow = window as Window & { mentariBack?: () => "home" | "exit" };
+const phoneWindow = window as Window & { mentariBack?: () => "home" | "exit"; mentariCloseOverlay?: () => boolean };
 phoneWindow.mentariBack = () => {
+  const pdf = document.getElementById("mentari-pdf-view");
+  if (pdf) {
+    pdf.remove();
+    return "home";
+  }
+  if (document.getElementById("mentari-deposit")) {
+    if (!phoneWindow.mentariCloseOverlay?.()) {
+      document.querySelector<HTMLButtonElement>("#mentari-deposit button")?.click();
+    }
+    return "home";
+  }
+  if (phoneWindow.mentariCloseOverlay?.()) return "home";
   const path = (window.location.hash || "#/meja").replace(/^#/, "").split("?")[0];
   if (path === "/meja" || path === "/loket-login" || path === "/login") return "exit";
   window.location.hash = "/meja";
