@@ -123,8 +123,8 @@ function normalizeTicket(ticket: Ticket & { unique_code?: string }): Ticket {
 export function DepositModal({ open, onClose, tick, requestRefresh }: { open: boolean; onClose: () => void; tick: number; requestRefresh: () => void }) {
   if (!open) return null;
   return (
-    <div id="mentari-deposit" className="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/45 px-3 pb-6 pt-16 handset:items-end handset:px-0 handset:pb-0 handset:pt-0 sm:px-[1.5cm]" onClick={onClose}>
-      <div className="max-h-[82vh] w-full max-w-2xl overflow-auto rounded-2xl bg-white shadow-2xl handset:max-h-[88dvh] handset:rounded-b-none handset:rounded-t-3xl" onClick={(event) => event.stopPropagation()}>
+    <div id="mentari-deposit" className="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/45 px-3 pb-6 pt-16 handset:px-3 handset:pb-[calc(5.5rem+env(safe-area-inset-bottom))] handset:pt-3 sm:px-[1.5cm]" onClick={onClose}>
+      <div className="max-h-[82vh] w-full max-w-2xl overflow-auto rounded-2xl bg-white shadow-2xl handset:max-h-[calc(100dvh-7rem-env(safe-area-inset-bottom))] handset:rounded-3xl" onClick={(event) => event.stopPropagation()}>
         <DepositPanel onClose={onClose} tick={tick} requestRefresh={requestRefresh} />
       </div>
     </div>

@@ -1,9 +1,17 @@
 package id.giganusantara.mentari.loket;
 
+import android.Manifest;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothSocket;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -19,13 +27,34 @@ import com.getcapacitor.BridgeActivity;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
+    private static final UUID SPP = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
     private long lastBackMs;
+    private final Map<String, BluetoothDevice> foundPrinters = new LinkedHashMap<>();
+    private BroadcastReceiver scanReceiver;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        scanReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (!BluetoothDevice.ACTION_FOUND.equals(intent.getAction())) return;
+                BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                if (device == null) return;
+                foundPrinters.put(device.getAddress(), device);
+            }
+        };
+        IntentFilter filter = new IntentFilter(BluetoothDevice.ACTION_FOUND);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(scanReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(scanReceiver, filter);
         attachPdfBridge();
         WebView webView = getBridge().getWebView();
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -61,6 +90,18 @@ public class MainActivity extends BridgeActivity {
         attachPdfBridge();
     }
 
+    @Override
+    public void onDestroy() {
+        if (scanReceiver != null) {
+            try {
+                unregisterReceiver(scanReceiver);
+            } catch (Exception ignored) {
+                /* receiver sudah dilepas */
+            }
+        }
+        super.onDestroy();
+    }
+
     private void attachPdfBridge() {
         WebView webView = getBridge() == null ? null : getBridge().getWebView();
         if (webView == null) return;
@@ -83,6 +124,110 @@ public class MainActivity extends BridgeActivity {
                 return "gagal";
             }
         }
+
+        @JavascriptInterface
+        public String bluetoothReady() {
+            if (Build.VERSION.SDK_INT >= 31) {
+                boolean connect = checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+                boolean scan = checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
+                if (!connect || !scan) {
+                    runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN}, 47));
+                    return "izin";
+                }
+            }
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            if (adapter == null) return "tidak-ada";
+            return adapter.isEnabled() ? "ok" : "mati";
+        }
+
+        @JavascriptInterface
+        public String printerList() {
+            JSONArray list = new JSONArray();
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            if (adapter == null || !"ok".equals(bluetoothReady())) return list.toString();
+            try {
+                for (BluetoothDevice device : adapter.getBondedDevices()) addPrinter(list, device);
+                for (BluetoothDevice device : foundPrinters.values()) addPrinter(list, device);
+            } catch (SecurityException ignored) {
+                return list.toString();
+            }
+            return list.toString();
+        }
+
+        @JavascriptInterface
+        public String startScan() {
+            String ready = bluetoothReady();
+            if (!"ok".equals(ready)) return ready;
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            if (adapter == null) return "tidak-ada";
+            try {
+                if (adapter.isDiscovering()) adapter.cancelDiscovery();
+                foundPrinters.clear();
+                return adapter.startDiscovery() ? "ok" : "gagal";
+            } catch (SecurityException ignored) {
+                return "izin";
+            }
+        }
+
+        @JavascriptInterface
+        public String printText(String address, String text) {
+            String ready = bluetoothReady();
+            if (!"ok".equals(ready)) return "izin".equals(ready) ? "Izinkan Bluetooth, lalu cetak lagi." : "Nyalakan Bluetooth di HP.";
+            if (address == null || address.trim().isEmpty()) return "Pilih printer di Setting terlebih dahulu.";
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            if (adapter == null) return "HP ini tidak memiliki Bluetooth.";
+            BluetoothSocket socket = null;
+            try {
+                if (adapter.isDiscovering()) adapter.cancelDiscovery();
+                BluetoothDevice device = adapter.getRemoteDevice(address);
+                socket = device.createRfcommSocketToServiceRecord(SPP);
+                socket.connect();
+                OutputStream out = socket.getOutputStream();
+                out.write(slipBytes(text == null ? "" : text));
+                out.flush();
+                return "ok";
+            } catch (Exception ignored) {
+                return "Printer tidak menerima struk. Nyalakan printer, lalu pilih lagi di Setting.";
+            } finally {
+                if (socket != null) {
+                    try {
+                        socket.close();
+                    } catch (Exception ignored) {
+                        /* sambungan sudah ditutup */
+                    }
+                }
+            }
+        }
+    }
+
+    private void addPrinter(JSONArray list, BluetoothDevice device) {
+        try {
+            String address = device.getAddress();
+            if (address == null) return;
+            for (int index = 0; index < list.length(); index += 1) {
+                if (address.equals(list.getJSONObject(index).optString("id"))) return;
+            }
+            String name = device.getName();
+            JSONObject item = new JSONObject();
+            item.put("id", address);
+            item.put("name", name == null || name.trim().isEmpty() ? "Printer Bluetooth" : name);
+            list.put(item);
+        } catch (Exception ignored) {
+            /* perangkat tanpa nama tetap dilewati */
+        }
+    }
+
+    private byte[] slipBytes(String text) {
+        String body = text.replaceAll("[^\\n\\r\\x20-\\x7E]", " ");
+        byte[] chars = body.getBytes(StandardCharsets.US_ASCII);
+        byte[] out = new byte[chars.length + 5];
+        out[0] = 0x1b;
+        out[1] = 0x40;
+        System.arraycopy(chars, 0, out, 2, chars.length);
+        out[out.length - 3] = 0x1b;
+        out[out.length - 2] = 0x64;
+        out[out.length - 1] = 2;
+        return out;
     }
 
     private Uri storePdf(String safe, byte[] bytes) throws Exception {

@@ -461,6 +461,7 @@ export function LoketTransaksiPage() {
   const [number, setNumber] = useState("");
   const [cart, setCart] = useState<CartRow[]>([]);
   const [paidPhone, setPaidPhone] = useState<ReceiptBill[]>([]);
+  const [phoneOutcome, setPhoneOutcome] = useState<{ tone: "ok" | "wait" | "bad"; title: string; detail: string } | null>(null);
   const [sales, setSales] = useState<Sale[]>([]);
   const [storedGroups, setStoredGroups] = useState<unknown[]>([]);
   const [reprintId, setReprintId] = useState("");
@@ -749,6 +750,7 @@ export function LoketTransaksiPage() {
       const ids = new Set(bills.map((bill) => bill.ref || bill.id));
       return [...bills, ...current.filter((bill) => !ids.has(bill.ref || bill.id))];
     });
+    setPhoneOutcome({ tone: "ok", title: "BERHASIL", detail: items.map((sale) => `${sale.product} · ${sale.customerNumber} · ${formatRupiah(sale.amount)}`).join("\n") });
     if (!document.documentElement.classList.contains("handset")) printPaid(items);
   };
 
@@ -967,10 +969,13 @@ export function LoketTransaksiPage() {
     dropDone();
     if (paid.length > 0) rememberPaid(paid);
     if (pendingKey && !stopped) stopped = "VPS belum memastikan transaksi sukses. Saldo belum dicatat lunas dan struk belum bisa dicetak. Tekan Cek status.";
+    if (paid.length === 0 && pendingKey) setPhoneOutcome({ tone: "wait", title: "PENDING", detail: stopped });
+    else if (paid.length === 0 && stopped) setPhoneOutcome({ tone: "bad", title: "GAGAL", detail: stopped });
     setError(stopped || "");
     if (pendingKey) setPendingRef(pendingKey);
     requestRefresh();
     } catch {
+      setPhoneOutcome({ tone: "wait", title: "PENDING", detail: "Pembayaran terputus. Cek status sebelum mengulang. Saldo hanya terpotong bila status Sukses." });
       setError("Pembayaran terputus. Cek status sebelum mengulang. Saldo hanya terpotong bila status Sukses.");
     } finally {
       paying.current = false;
@@ -1025,6 +1030,7 @@ export function LoketTransaksiPage() {
       } else if (statusText === "failed" || statusText === "refunded") {
         if (sale) rememberSale({ ...sale, status: statusText });
         setPendingRef("");
+        setPhoneOutcome({ tone: "bad", title: "GAGAL", detail: body.error || "Pembayaran gagal. Saldo tidak dipotong." });
         setError(body.error || "Pembayaran gagal. Saldo tidak dipotong.");
       }
       requestRefresh();
@@ -1071,7 +1077,10 @@ export function LoketTransaksiPage() {
         }, statusText);
         if (sale) rememberSale({ ...sale, status: statusText });
         if (isPaid(statusText) && sale) rememberPaid([{ ...sale, status: statusText }]);
-        if (statusText === "failed" || statusText === "refunded") setError(body.error || "Pembayaran gagal. Saldo tidak dipotong.");
+        if (statusText === "failed" || statusText === "refunded") {
+          setPhoneOutcome({ tone: "bad", title: "GAGAL", detail: body.error || "Pembayaran gagal. Saldo tidak dipotong." });
+          setError(body.error || "Pembayaran gagal. Saldo tidak dipotong.");
+        }
         requestRefresh();
       } catch {
         /* cek berikutnya tetap berjalan sampai batas 1 menit */
@@ -1188,6 +1197,13 @@ export function LoketTransaksiPage() {
         <div className="min-h-0 flex-1 overflow-auto handset:h-auto handset:overflow-visible">
           {mode === "bayar" ? (
             <div className="hidden space-y-3 p-3 handset:block">
+              {phoneOutcome && (
+                <article className={`rounded-2xl px-4 py-3 ${phoneOutcome.tone === "ok" ? "bg-emerald-50 text-emerald-950" : phoneOutcome.tone === "wait" ? "bg-amber-50 text-amber-950" : "bg-rose-50 text-rose-950"}`}>
+                  <p className="text-lg font-black tracking-wide">{phoneOutcome.title}</p>
+                  <p className="mt-1 whitespace-pre-line text-sm font-semibold">{phoneOutcome.detail}</p>
+                  {phoneOutcome.tone === "ok" && <p className="mt-2 text-xs">Status di atas sudah pasti. Baru setelah itu buka struk PDF atau cetak ke printer.</p>}
+                </article>
+              )}
               {paidPhone.map((bill) => (
                 <PhoneSlip key={`paid-${bill.ref || bill.id}`} title="Transaksi sukses" lines={slipLines(bill, `${loketCode} - ${loketName}`)} canPrint={Boolean(savedThermalPrinter())} ready={tokenReadyBill(bill)} onPdf={() => downloadReceiptPdf(`struk-${bill.id || "mentari"}.pdf`, officialSlipLines(bill))} onPrint={() => printReceipts(loadPrinterSettings(loketCode), [bill], `${loketCode} - ${loketName}`)} />
               ))}

@@ -20,7 +20,7 @@ import { compactMonths } from "@/lib/billQueue";
 import { jakartaDay, moneyParts, todayLocal } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
 import { keepMeter, meterReading } from "@/lib/meterReading";
-import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, bluetoothAvailability, downloadReceiptPdf, formatForKind, knownBluetoothPrinters, loadPrinterSettings, pickBluetoothPrinter, printReceipts, rememberThermalPrinter, renderReceipts, sampleBill, savedThermalPrinter, savePrinterSettings, type PrinterSettings, type SavedPrinter } from "@/lib/printer";
+import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, bluetoothAvailability, downloadReceiptPdf, formatForKind, knownBluetoothPrinters, loadPrinterSettings, printReceipts, printThermalTest, rememberThermalPrinter, renderReceipts, sampleBill, savedThermalPrinter, savePrinterSettings, scanBluetoothPrinters, type PrinterSettings, type SavedPrinter } from "@/lib/printer";
 export { LoketTransaksiPage } from "./TransaksiPane";
 
 const CATEGORIES = ["PLN", "Telkom", "PDAM", "BPJS", "Finance", "Gas", "Pajak PBB", "Internet & TV", "Topup", "Telco"];
@@ -3233,7 +3233,7 @@ function PhoneSettings({ onOpenPrinter, onOpenPassword }: { onOpenPrinter: () =>
       <p className="px-1 text-center text-xs leading-5 text-slate-500">Biometrik dan tampilan gelap hanya tersimpan di HP ini. Saldo, sesi, dan printer tidak diubah.</p>
       {about && (
         <PhoneSheet title="Tentang Aplikasi" onClose={() => setAbout(false)}>
-          <p className="text-sm leading-6 text-slate-700">Mentari Nusantara untuk loket. Android 1.0.10 (build 8). {LOKET_VERSION_LABEL}.</p>
+          <p className="text-sm leading-6 text-slate-700">Mentari Nusantara untuk loket. Android 1.0.11 (build 9). {LOKET_VERSION_LABEL}.</p>
         </PhoneSheet>
       )}
       {removeOpen && (
@@ -3296,12 +3296,11 @@ function PhonePrinter({ preview, onTest, onSave }: { preview: string; onTest: ()
 
   const search = async () => {
     setBusy(true);
-    setStatus("Meminta izin Bluetooth dan mencari perangkat...");
+    setStatus("Meminta izin Bluetooth dan mencari printer di sekitar...");
     try {
-      const printer = await pickBluetoothPrinter();
-      setPicked(printer);
-      setStatus(`${printer.name} siap menerima struk.`);
-      await refresh();
+      const list = await scanBluetoothPrinters();
+      setDevices(list);
+      setStatus(list.length ? `${list.length} printer ditemukan. Ketuk nama untuk menyimpan, lalu Print Test.` : "Printer tidak muncul. Pasangkan dulu di pengaturan Bluetooth HP, nyalakan printer, lalu cari lagi.");
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
       setStatus(/cancel|batal/i.test(message) ? "Pencarian dibatalkan. Izin Bluetooth tetap bisa diminta lagi." : (message || "Printer tidak ditemukan. Nyalakan Bluetooth, lalu coba lagi."));
@@ -3324,6 +3323,7 @@ function PhonePrinter({ preview, onTest, onSave }: { preview: string; onTest: ()
       <div className="rounded-2xl border border-slate-200 p-3">
         <div className="mb-2 flex items-center gap-2 text-sm font-black text-slate-900"><Bluetooth size={18} /> Printer Bluetooth</div>
         <p className="text-sm leading-6 text-slate-600">{status}</p>
+        <p className="mt-1 text-xs text-slate-500">Kertas printer mini 57 mm. Cetak berhenti setelah isi struk.</p>
         <div className="mt-3 space-y-2">
           {devices.length === 0 && <p className="rounded-xl bg-slate-50 px-3 py-3 text-sm text-slate-500">Daftar printer kosong. Cari perangkat yang sudah menyala.</p>}
           {devices.map((device) => (
@@ -3337,7 +3337,7 @@ function PhonePrinter({ preview, onTest, onSave }: { preview: string; onTest: ()
         </div>
         <div className="mt-3 grid grid-cols-1 gap-2">
           <button type="button" onClick={() => void search()} disabled={busy} className="h-12 rounded-xl bg-slate-950 text-sm font-black text-white disabled:opacity-50">{busy ? "Mencari..." : "Cari Printer"}</button>
-          <button type="button" onClick={onTest} className="h-12 rounded-xl bg-amber-400 text-sm font-black text-slate-950">Print Test</button>
+          <button type="button" onClick={() => { const sent = printThermalTest(); setStatus(sent ? `Tes cetak dikirim ke ${picked?.name || "printer"}.` : "Pilih printer terlebih dahulu, lalu tes lagi."); }} className="h-12 rounded-xl bg-amber-400 text-sm font-black text-slate-950">Print Test</button>
           <button type="button" onClick={onSave} className="h-12 rounded-xl border border-slate-300 text-sm font-black text-slate-800">Simpan</button>
         </div>
       </div>

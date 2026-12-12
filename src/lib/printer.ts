@@ -1016,6 +1016,14 @@ export function rememberThermalPrinter(printer: SavedPrinter | null) {
 }
 
 export async function bluetoothAvailability() {
+  const native = nativeAndroid();
+  if (native?.bluetoothReady) {
+    const state = native.bluetoothReady();
+    if (state === "izin") return "Izinkan Bluetooth pada dialog HP, lalu ketuk Cari Printer lagi.";
+    if (state === "mati") return "Nyalakan Bluetooth di HP, lalu cari printer.";
+    if (state === "tidak-ada") return "HP ini tidak memiliki Bluetooth.";
+    return "";
+  }
   const api = bluetoothApi();
   if (!api?.requestDevice) return "Browser ini belum menyediakan Bluetooth. Gunakan Chrome di Android dan izinkan perangkat terdekat.";
   if (!api.getAvailability) return "";
@@ -1023,7 +1031,40 @@ export async function bluetoothAvailability() {
   return ready ? "" : "Bluetooth belum aktif atau izin perangkat terdekat belum diberikan.";
 }
 
+export async function scanBluetoothPrinters(): Promise<SavedPrinter[]> {
+  const native = nativeAndroid();
+  if (native?.startScan && native.printerList) {
+    const ready = native.bluetoothReady?.() || "ok";
+    if (ready === "izin") throw new Error("Izinkan Bluetooth pada dialog HP, lalu cari lagi.");
+    if (ready === "mati") throw new Error("Nyalakan Bluetooth di HP, lalu cari printer.");
+    if (ready === "tidak-ada") throw new Error("HP ini tidak memiliki Bluetooth.");
+    const started = native.startScan();
+    if (started === "izin") throw new Error("Izinkan Bluetooth pada dialog HP, lalu cari lagi.");
+    await new Promise((resolve) => window.setTimeout(resolve, 4500));
+    const list = readNativePrinters();
+    const saved = savedThermalPrinter();
+    return saved && !list.some((item) => item.id === saved.id) ? [saved, ...list] : list;
+  }
+  const picked = await pickBluetoothPrinter();
+  return [picked];
+}
+
+export function printThermalTest() {
+  const saved = savedThermalPrinter();
+  if (!saved) return false;
+  const width = 32;
+  const centerLine = (value: string) => `${" ".repeat(Math.max(0, Math.floor((width - value.length) / 2)))}${value}`.slice(0, width);
+  const text = [centerLine("TES CETAK"), centerLine(saved.name.slice(0, width)), centerLine("57 mm"), ""].join("\n");
+  return queueThermalPrint(text);
+}
+
 export async function knownBluetoothPrinters() {
+  const native = nativeAndroid();
+  if (native?.printerList) {
+    const list = readNativePrinters();
+    const saved = savedThermalPrinter();
+    return saved && !list.some((item) => item.id === saved.id) ? [saved, ...list] : list;
+  }
   const api = bluetoothApi();
   if (!api?.getDevices) return savedThermalPrinter() ? [savedThermalPrinter() as SavedPrinter] : [];
   const devices = await api.getDevices().catch(() => []);
@@ -1042,8 +1083,29 @@ export async function pickBluetoothPrinter(): Promise<SavedPrinter> {
 
 function encodeSlip(text: string) {
   const body = text.replace(/[^\x0A\x0D\x20-\x7E]/g, " ");
-  const bytes = [0x1b, 0x40, ...new TextEncoder().encode(body), 0x0a, 0x0a, 0x0a];
+  const bytes = [0x1b, 0x40, ...new TextEncoder().encode(body), 0x1b, 0x64, 0x02];
   return new Uint8Array(bytes);
+}
+
+function nativeAndroid() {
+  return (window as Window & {
+    MentariAndroid?: {
+      bluetoothReady?: () => string;
+      printerList?: () => string;
+      startScan?: () => string;
+      printText?: (address: string, text: string) => string;
+    };
+  }).MentariAndroid;
+}
+
+function readNativePrinters() {
+  const raw = nativeAndroid()?.printerList?.() || "[]";
+  try {
+    const list = JSON.parse(raw) as { id?: string; name?: string }[];
+    return Array.isArray(list) ? list.filter((item) => item.id).map((item) => ({ id: String(item.id), name: item.name || "Printer Bluetooth" })) : [];
+  } catch {
+    return [];
+  }
 }
 
 async function writableCharacteristic(server: BtServer) {
@@ -1076,6 +1138,23 @@ async function deliverThermal(device: BtDevice, text: string) {
 function queueThermalPrint(text: string, onDone?: (ok: boolean, message: string) => void) {
   const saved = savedThermalPrinter();
   if (!saved || !text.trim()) return false;
+  const native = nativeAndroid();
+  if (native?.printText) {
+    notifyPrint({ ok: true, message: `Mengirim struk ke ${saved.name}...` });
+    void Promise.resolve().then(() => {
+      const result = native.printText?.(saved.id, text) || "gagal";
+      if (result === "ok") {
+        const message = `Struk terkirim ke ${saved.name}.`;
+        onDone?.(true, message);
+        notifyPrint({ ok: true, message });
+        return;
+      }
+      const message = result === "izin" ? "Izinkan Bluetooth, lalu cetak lagi." : result;
+      onDone?.(false, message);
+      notifyPrint({ ok: false, message });
+    });
+    return true;
+  }
   const api = bluetoothApi();
   if (!api?.requestDevice) {
     onDone?.(false, "Bluetooth printer belum tersedia di HP ini.");
@@ -1107,11 +1186,11 @@ function pdfEscape(value: string) {
 }
 
 function pdfBytes(lines: string[]) {
-  const font = 9;
-  const leading = 11;
-  const marginX = 12;
-  const marginY = 16;
-  const pageW = Math.round(marginX * 2 + 32 * font * 0.6);
+  const font = 7;
+  const leading = 8;
+  const marginY = 8;
+  const pageW = Math.round((57 * 72) / 25.4);
+  const marginX = Math.max(6, Math.round((pageW - 32 * font * 0.6) / 2));
   const pageH = Math.round(marginY * 2 + Math.max(1, lines.length) * leading);
   const commands = ["BT", `/F1 ${font} Tf`];
   lines.slice(0, 48).forEach((line, index) => {
