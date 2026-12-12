@@ -37,6 +37,7 @@ export interface ReceiptBill {
   idpel?: string;
   kwh?: string;
   detail?: string;
+  officer?: string;
 }
 
 const DEFAULTS: PrinterSettings = {
@@ -614,6 +615,18 @@ function segiLines(bill: ReceiptBill, width: number) {
   return rows;
 }
 
+export function officialSlipLines(bill: ReceiptBill) {
+  const width = 32;
+  const lines = strukLines(bill, width);
+  const officer = (bill.officer || "").trim();
+  if (officer) {
+    const at = lines.findIndex((line) => line.length > 0 && line[0] !== " ");
+    lines.splice(at < 0 ? lines.length : at, 0, center(officer, width));
+  }
+  while (lines.length > 0 && !lines[lines.length - 1].trim()) lines.pop();
+  return lines;
+}
+
 export function slipText(bill: ReceiptBill, width: number, _loket = "", copy: "STRUK" | "SEGI" = "STRUK") {
   const lines = copy === "SEGI" ? segiLines(bill, width) : strukLines(bill, width);
   return lines.map((line) => line.padEnd(width).slice(0, width)).join("\n");
@@ -914,8 +927,11 @@ export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], l
   const markup = silent ? "" : slipMarkup(rendered);
   if (window.loketDesktop) return printOnDesktop(spec, markup, stored.printer, silent, plain, plain ? () => slipMarkup(rendered) : undefined, options?.quiet === true);
   if (document.documentElement.classList.contains("handset")) {
-    const phoneText = rendered.pages.map((page) => page[0]?.customer || page[0]?.loket || "").filter(Boolean).join("\n\n");
-    const lines = phoneText.split("\n").map((line) => line.trimEnd()).filter((line) => line.trim());
+    const lines = sheets.flatMap((bill, index) => {
+      const rows = officialSlipLines(bill);
+      return index ? ["", ...rows] : rows;
+    });
+    const phoneText = lines.join("\n");
     const fileName = `struk-${Date.now()}.pdf`;
     const sheet = lines.length ? lines : ["Struk kosong"];
     const sent = queueThermalPrint(phoneText, (ok, message) => {
@@ -926,7 +942,7 @@ export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], l
     });
     if (sent) return true;
     if (options?.quiet) {
-      notifyPrint({ ok: false, message: "Printer belum diatur. Tekan Simpan PDF untuk bukti struk." });
+      notifyPrint({ ok: false, message: "Printer belum diatur. Buka struk PDF setelah transaksi sukses." });
       return false;
     }
     void downloadReceiptPdf(fileName, sheet).then(() => {
@@ -1091,16 +1107,25 @@ function pdfEscape(value: string) {
 }
 
 function pdfBytes(lines: string[]) {
-  const commands = ["BT", "/F1 11 Tf", "36 800 Td", "15 TL"];
-  for (const line of lines.slice(0, 42)) commands.push(`(${pdfEscape(line).slice(0, 86)}) Tj`, "T*");
+  const font = 9;
+  const leading = 11;
+  const marginX = 12;
+  const marginY = 16;
+  const pageW = Math.round(marginX * 2 + 32 * font * 0.6);
+  const pageH = Math.round(marginY * 2 + Math.max(1, lines.length) * leading);
+  const commands = ["BT", `/F1 ${font} Tf`];
+  lines.slice(0, 48).forEach((line, index) => {
+    const y = pageH - marginY - index * leading;
+    commands.push(`1 0 0 1 ${marginX} ${y.toFixed(2)} Tm`, `(${pdfEscape(line).slice(0, 42)}) Tj`);
+  });
   commands.push("ET");
   const stream = commands.join("\n");
   const objects = [
     "1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n",
     "2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n",
-    "3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>endobj\n",
+    `3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW} ${pageH}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>endobj\n`,
     `4 0 obj<< /Length ${stream.length} >>stream\n${stream}\nendstream\nendobj\n`,
-    "5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj\n",
+    "5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>endobj\n",
   ];
   let body = "%PDF-1.4\n";
   const offsets = [0];
@@ -1149,19 +1174,19 @@ function showPdfPreview(file: File, lines: string[]) {
   bar.append(close, save, title);
   const sheet = document.createElement("pre");
   sheet.textContent = lines.join("\n");
-  sheet.setAttribute("style", "min-height:0;flex:1;overflow:auto;margin:0;border-radius:12px;background:#fff;padding:16px;color:#0f172a;font:13px/1.45 ui-monospace,monospace;white-space:pre-wrap;");
+  sheet.setAttribute("style", "min-height:0;flex:1;overflow:auto;margin:0 auto;width:100%;max-width:28rem;border-radius:12px;background:#fff;padding:16px;color:#0f172a;font:12px/1.35 Courier,monospace;white-space:pre;");
   box.append(bar, sheet);
   document.body.appendChild(box);
 }
 
 export async function downloadReceiptPdf(name: string, lines: [string, string][] | string[]) {
   const text = lines.map((line) => {
-    if (!Array.isArray(line)) return line.trim();
+    if (!Array.isArray(line)) return line.replace(/\s+$/g, "");
     const label = line[0].slice(0, 16);
     const value = line[1].slice(0, 26);
     return `${label}${" ".repeat(Math.max(1, 42 - label.length - value.length))}${value}`;
-  }).map((line) => line.trimEnd()).filter((line) => line.trim());
-  const sheet = ["MENTARI NUSANTARA", ...text];
+  });
+  const sheet = text.filter((line, index, all) => line.trim() || all.slice(index + 1).some((item) => item.trim()));
   try {
     const bytes = pdfBytes(sheet);
     const file = new File([bytes], name.endsWith(".pdf") ? name : `${name}.pdf`, { type: "application/pdf" });

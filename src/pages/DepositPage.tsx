@@ -88,10 +88,15 @@ function DestinationAccount({ account, amount, ticket }: { account: { bank: stri
           <div className="break-words text-base font-semibold">{digits ? formatRupiah(transfer) : "Isi nominal terlebih dahulu"}</div>
           {ticket?.uniqueCode && <div className="font-mono text-xs text-slate-500">Kode {ticket.uniqueCode}</div>}
         </div>
-        <CopyChip value={digits} done="Nilai transfer tersalin." disabled={!digits} />
+        {copyableCode(ticket?.uniqueCode) ? <CopyChip value={digits} done="Nilai transfer tersalin." /> : <span className="text-[11px] font-semibold text-slate-400">Salin setelah kode unik</span>}
       </div>
     </div>
   );
+}
+
+function copyableCode(code?: string) {
+  const digits = String(code || "").replace(/\D/g, "");
+  return digits.length >= 3 && digits !== "000";
 }
 
 function scopeText(role: string) {

@@ -86,7 +86,7 @@ export function TicketTransferCard({
             <div className="text-xs text-slate-500">Nilai yang ditransfer</div>
             <div className="break-words text-base font-semibold text-slate-950 handset:text-sm">{formatRupiah(total)}</div>
           </div>
-          <CopyChip value={plainTotal} done="Nilai transfer tersalin." />
+          {String(ticket.uniqueCode || "").replace(/\D/g, "").length >= 3 && ticket.uniqueCode !== "000" ? <CopyChip value={plainTotal} done="Nilai transfer tersalin." /> : <span className="text-[11px] font-semibold text-slate-400">Salin setelah kode unik</span>}
         </div>
         <div className="text-xs text-slate-500">Dibuat {formatWaktu(ticket.transferAt)}</div>
       </div>

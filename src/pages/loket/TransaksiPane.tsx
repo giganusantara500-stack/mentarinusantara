@@ -10,7 +10,7 @@ import { ADMIN_BANK_EVENT, ADMIN_FEES, BILLER_ADMIN, loadPlnAdmin, lockedPrepaid
 import { BILLER_CATEGORIES, faceValue, findCatalogItem, productsFor } from "@/lib/billerCatalog";
 import { applyGroupAdmin, expandBillRows, payGroups } from "@/lib/billQueue";
 import { keepMeter, meterReading } from "@/lib/meterReading";
-import { downloadReceiptPdf, loadPrinterSettings, printReceipts, printsDirect, type ReceiptBill } from "@/lib/printer";
+import { downloadReceiptPdf, loadPrinterSettings, officialSlipLines, printReceipts, printsDirect, savedThermalPrinter, type ReceiptBill } from "@/lib/printer";
 import { apiUrl } from "@/lib/apiBase";
 import { peekLoketSales, rememberLoketSales } from "@/lib/loketSalesCache";
 import { PENDING_HOLD_MS } from "@/lib/pendingWindow";
@@ -226,6 +226,23 @@ function isSettled(status: string) {
 
 function isPaid(status: string) {
   return status === "success";
+}
+
+function officerOf(profile: { username?: string | null; full_name?: string | null } | null | undefined) {
+  if (!profile) return "";
+  const id = (profile.username || "").trim();
+  const source = (profile.full_name || profile.username || "").trim();
+  const words = source.split(/\s+/).filter(Boolean);
+  const letters = words.length >= 2 ? `${words[0][0] || ""}${words[words.length - 1][0] || ""}` : source.replace(/[^A-Za-z]/g, "").slice(0, 2);
+  const initials = letters.toUpperCase();
+  return [id, initials].filter(Boolean).join(" / ");
+}
+
+function tokenReadyBill(bill: ReceiptBill) {
+  const prepaid = /\bpln\b/i.test(bill.product) && /token|prabayar|prepaid/i.test(bill.product);
+  if (!prepaid) return true;
+  const digits = (bill.sn || "").replace(/\D/g, "");
+  return digits.length >= 16 && digits.length <= 24;
 }
 
 function groupMoney(group: { amount: number; denda: number; admin: number; collfee: number; total: number }[]) {
@@ -594,7 +611,7 @@ export function LoketTransaksiPage() {
   };
   const printSale = (sale: Sale) => {
     const printer = loadPrinterSettings(loketCode);
-    printReceipts(printer, [receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)))], `${loketCode} - ${loketName}`);
+    printReceipts(printer, [{ ...receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups))), officer: officerOf(profile) }], `${loketCode} - ${loketName}`);
   };
 
   const lookup = async () => {
@@ -723,6 +740,18 @@ export function LoketTransaksiPage() {
     return opened;
   };
 
+  const rememberPaid = (items: Sale[]) => {
+    const bills = items.map((sale) => ({
+      ...receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, salesRef.current, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups))),
+      officer: officerOf(profile),
+    }));
+    setPaidPhone((current) => {
+      const ids = new Set(bills.map((bill) => bill.ref || bill.id));
+      return [...bills, ...current.filter((bill) => !ids.has(bill.ref || bill.id))];
+    });
+    if (!document.documentElement.classList.contains("handset")) printPaid(items);
+  };
+
   const syncStatus = async (announce: boolean) => {
     if (syncing.current || paying.current) return;
     syncing.current = true;
@@ -752,7 +781,7 @@ export function LoketTransaksiPage() {
           const previous = before.get(sale.id);
           return previous && previous !== sale.status && (sale.status === "success" || sale.status === "failed" || sale.status === "refunded");
         });
-        if (fresh.length > 0) printPaid(fresh);
+        if (fresh.length > 0) rememberPaid(fresh);
         else if (paying.current || queueMiss || !announce) {
           /* sinkron latar belakang tidak menghentikan pembayaran di antrean */
         } else if (!response.ok) setError(body.error || "Sinkron gagal. Saldo loket tidak berubah.");
@@ -936,10 +965,8 @@ export function LoketTransaksiPage() {
     }
     if (draftRef.current !== generation) return;
     dropDone();
-    if (paid.length > 0) {
-      setPaidPhone(paid.map((sale) => receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, salesRef.current, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)))));
-      printPaid(paid);
-    }
+    if (paid.length > 0) rememberPaid(paid);
+    if (pendingKey && !stopped) stopped = "VPS belum memastikan transaksi sukses. Saldo belum dicatat lunas dan struk belum bisa dicetak. Tekan Cek status.";
     setError(stopped || "");
     if (pendingKey) setPendingRef(pendingKey);
     requestRefresh();
@@ -992,7 +1019,7 @@ export function LoketTransaksiPage() {
       }, statusText);
       if (isPaid(statusText)) {
         if (sale) rememberSale({ ...sale, status: statusText });
-        if (sale) printPaid([{ ...sale, status: statusText }]);
+        if (sale) rememberPaid([{ ...sale, status: statusText }]);
         setPendingRef("");
         setError("");
       } else if (statusText === "failed" || statusText === "refunded") {
@@ -1043,7 +1070,7 @@ export function LoketTransaksiPage() {
           payKey: pendingRef,
         }, statusText);
         if (sale) rememberSale({ ...sale, status: statusText });
-        if (isPaid(statusText) && sale) printPaid([{ ...sale, status: statusText }]);
+        if (isPaid(statusText) && sale) rememberPaid([{ ...sale, status: statusText }]);
         if (statusText === "failed" || statusText === "refunded") setError(body.error || "Pembayaran gagal. Saldo tidak dipotong.");
         requestRefresh();
       } catch {
@@ -1162,13 +1189,13 @@ export function LoketTransaksiPage() {
           {mode === "bayar" ? (
             <div className="hidden space-y-3 p-3 handset:block">
               {paidPhone.map((bill) => (
-                <PhoneSlip key={`paid-${bill.ref || bill.id}`} title="Struk pelunasan" lines={slipLines(bill, `${loketCode} - ${loketName}`)} onPdf={() => downloadReceiptPdf(`struk-${bill.id || "mentari"}.pdf`, slipLines(bill, `${loketCode} - ${loketName}`))} onPrint={() => printReceipts(loadPrinterSettings(loketCode), [bill], `${loketCode} - ${loketName}`)} />
+                <PhoneSlip key={`paid-${bill.ref || bill.id}`} title="Transaksi sukses" lines={slipLines(bill, `${loketCode} - ${loketName}`)} canPrint={Boolean(savedThermalPrinter())} ready={tokenReadyBill(bill)} onPdf={() => downloadReceiptPdf(`struk-${bill.id || "mentari"}.pdf`, officialSlipLines(bill))} onPrint={() => printReceipts(loadPrinterSettings(loketCode), [bill], `${loketCode} - ${loketName}`)} />
               ))}
               {rows.length === 0 && paidPhone.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">Belum ada tagihan. Lakukan Inquiry.</p>}
               {rows.map((row) => {
                 const name = customerLabel(row.customerId, row.name, sales, profile?.id || "", namesFromGroups(row.customerId, storedGroups));
                 const bill: ReceiptBill = { id: row.customerId, idpel: row.idpel, meter: row.meterNumber || row.meter, kwh: row.kwh, detail: row.detail, name, product: `${row.category} ${row.product}`, period: row.period, tagihan: row.amount, admin: row.admin, denda: row.denda, total: row.total, tarif: row.tarif, daya: row.daya, stand: row.stand, ref: row.providerRef, at: new Date().toISOString() };
-                return <PhoneSlip key={row.key} title="Informasi tagihan" lines={slipLines(bill, `${loketCode} - ${loketName}`)} onPdf={() => downloadReceiptPdf(`tagihan-${row.customerId}.pdf`, slipLines(bill, `${loketCode} - ${loketName}`))} onPrint={() => printReceipts(loadPrinterSettings(loketCode), [bill], `${loketCode} - ${loketName}`)} />;
+                return <PhoneSlip key={row.key} title="Informasi tagihan" lines={slipLines(bill, `${loketCode} - ${loketName}`)} />;
               })}
             </div>
           ) : (
@@ -1176,7 +1203,8 @@ export function LoketTransaksiPage() {
               {reprintHits.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">Isi nomor, tanggal, atau produk, lalu tekan CEK.</p>}
               {reprintHits.map((sale) => {
                 const bill = receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)));
-                return <PhoneSlip key={sale.id} title={paymentLabel(sale.status)} lines={slipLines(bill, `${loketCode} - ${loketName}`)} onPdf={() => downloadReceiptPdf(`struk-${sale.customerNumber}.pdf`, slipLines(bill, `${loketCode} - ${loketName}`))} onPrint={() => printSale(sale)} />;
+                const proof = sale.status === "success" ? { ...bill, officer: officerOf(profile) } : null;
+                return <PhoneSlip key={sale.id} title={paymentLabel(sale.status)} lines={slipLines(bill, `${loketCode} - ${loketName}`)} canPrint={Boolean(proof && savedThermalPrinter())} ready={Boolean(proof && tokenReadyBill(proof))} onPdf={proof ? () => downloadReceiptPdf(`struk-${sale.customerNumber}.pdf`, officialSlipLines(proof)) : undefined} onPrint={proof ? () => printSale(sale) : undefined} />;
               })}
             </div>
           )}
@@ -1289,7 +1317,7 @@ function slipLines(bill: ReceiptBill, loket = "") {
   return rows.filter((pair): pair is [string, string] => Boolean(pair[1]));
 }
 
-function PhoneSlip({ title, lines, onPdf, onPrint }: { title: string; lines: [string, string][]; onPdf: () => void | Promise<unknown>; onPrint: () => void | Promise<unknown> }) {
+function PhoneSlip({ title, lines, onPdf, onPrint, canPrint = false, ready = false }: { title: string; lines: [string, string][]; onPdf?: () => void | Promise<unknown>; onPrint?: () => void | Promise<unknown>; canPrint?: boolean; ready?: boolean }) {
   const [note, setNote] = useState("");
   const [ok, setOk] = useState(true);
   const run = (label: string, action: () => void | Promise<unknown>) => {
@@ -1309,10 +1337,13 @@ function PhoneSlip({ title, lines, onPdf, onPrint }: { title: string; lines: [st
           <span className="break-words text-right font-bold tabular-nums text-slate-950">{value}</span>
         </div>
       ))}
-      <div className="mt-3 grid grid-cols-2 gap-2">
-        <button type="button" onClick={() => run("Membuka PDF...", onPdf)} className="h-11 rounded-xl bg-slate-950 text-sm font-black text-white">Simpan PDF</button>
-        <button type="button" onClick={() => run("Mengirim cetak...", onPrint)} className="h-11 rounded-xl bg-amber-400 text-sm font-black text-slate-950">Cetak</button>
-      </div>
+      {onPdf && !ready && <p className="mt-3 text-xs font-semibold text-amber-800">Token belum lengkap. Tekan Cek status sebelum memberikan struk.</p>}
+      {onPdf && ready && (
+        <div className={`mt-3 grid gap-2 ${canPrint ? "grid-cols-2" : "grid-cols-1"}`}>
+          {canPrint && onPrint && <button type="button" onClick={() => run("Mengirim ke printer...", onPrint)} className="h-11 rounded-xl bg-amber-400 text-sm font-black text-slate-950">Cetak ke printer</button>}
+          <button type="button" onClick={() => run("Membuka struk PDF...", onPdf)} className="h-11 rounded-xl bg-slate-950 text-sm font-black text-white">Buka struk PDF</button>
+        </div>
+      )}
       {note && <p className={`mt-2 text-xs font-semibold ${ok ? "text-emerald-700" : "text-rose-600"}`}>{note}</p>}
     </article>
   );

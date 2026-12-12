@@ -62,16 +62,33 @@ export function LoketShell({ current, onNavigate, onLogout, children }: Props) {
   const overlayRef = useRef({ open: false, path: current });
   overlayRef.current = { open: depositOpen, path: current };
   useEffect(() => {
-    const win = window as Window & { mentariCloseOverlay?: () => boolean };
+    const win = window as Window & { mentariCloseOverlay?: () => boolean; mentariDepositOpen?: boolean };
     win.mentariCloseOverlay = () => {
       const state = overlayRef.current;
       if (!state.open && state.path !== "/meja/deposit") return false;
+      win.mentariDepositOpen = false;
       setDepositOpen(false);
       if (state.path !== "/meja") onNavigate("/meja");
       return true;
     };
-    return () => { delete win.mentariCloseOverlay; };
+    const onPop = () => {
+      if (!win.mentariCloseOverlay?.()) return;
+    };
+    window.addEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      delete win.mentariCloseOverlay;
+    };
   }, [onNavigate]);
+  useEffect(() => {
+    const win = window as Window & { mentariDepositOpen?: boolean };
+    const open = depositOpen || current === "/meja/deposit";
+    win.mentariDepositOpen = open;
+    if (!open) return;
+    const state = history.state as { mentariDeposit?: number } | null;
+    if (state?.mentariDeposit) return;
+    history.pushState({ mentariDeposit: 1 }, "");
+  }, [depositOpen, current]);
   const [printNote, setPrintNote] = useState({ text: "", ok: false });
   const [processLabel, setProcessLabel] = useState("");
   const processGen = useRef(0);

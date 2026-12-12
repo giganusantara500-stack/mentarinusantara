@@ -21,14 +21,15 @@ function watchHandset() {
 
 watchHandset();
 
-const phoneWindow = window as Window & { mentariBack?: () => "home" | "exit"; mentariCloseOverlay?: () => boolean };
+const phoneWindow = window as Window & { mentariBack?: () => "home" | "exit"; mentariCloseOverlay?: () => boolean; mentariDepositOpen?: boolean };
 phoneWindow.mentariBack = () => {
   const pdf = document.getElementById("mentari-pdf-view");
   if (pdf) {
     pdf.remove();
     return "home";
   }
-  if (document.getElementById("mentari-deposit")) {
+  if (document.getElementById("mentari-deposit") || phoneWindow.mentariDepositOpen) {
+    phoneWindow.mentariDepositOpen = false;
     if (!phoneWindow.mentariCloseOverlay?.()) {
       document.querySelector<HTMLButtonElement>("#mentari-deposit button")?.click();
     }

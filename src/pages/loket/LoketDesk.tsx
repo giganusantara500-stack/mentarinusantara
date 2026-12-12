@@ -3233,7 +3233,7 @@ function PhoneSettings({ onOpenPrinter, onOpenPassword }: { onOpenPrinter: () =>
       <p className="px-1 text-center text-xs leading-5 text-slate-500">Biometrik dan tampilan gelap hanya tersimpan di HP ini. Saldo, sesi, dan printer tidak diubah.</p>
       {about && (
         <PhoneSheet title="Tentang Aplikasi" onClose={() => setAbout(false)}>
-          <p className="text-sm leading-6 text-slate-700">Mentari Nusantara untuk loket. Android 1.0.9 (build 7). {LOKET_VERSION_LABEL}.</p>
+          <p className="text-sm leading-6 text-slate-700">Mentari Nusantara untuk loket. Android 1.0.10 (build 8). {LOKET_VERSION_LABEL}.</p>
         </PhoneSheet>
       )}
       {removeOpen && (

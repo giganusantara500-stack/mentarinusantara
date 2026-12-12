@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.KeyEvent;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.Toast;
@@ -20,6 +21,8 @@ import java.io.FileOutputStream;
 import java.io.OutputStream;
 
 public class MainActivity extends BridgeActivity {
+    private long lastBackMs;
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -28,12 +31,27 @@ public class MainActivity extends BridgeActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                webView.evaluateJavascript("window.mentariBack?window.mentariBack():'exit'", value -> {
-                    if (value != null && value.contains("exit")) {
-                        runOnUiThread(() -> finish());
-                    }
-                });
+                onPhoneBack(webView);
             }
+        });
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
+            WebView webView = getBridge() == null ? null : getBridge().getWebView();
+            if (webView != null) onPhoneBack(webView);
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private void onPhoneBack(WebView webView) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastBackMs < 400) return;
+        lastBackMs = now;
+        webView.evaluateJavascript("window.mentariBack?window.mentariBack():'exit'", value -> {
+            if (value != null && value.contains("exit")) runOnUiThread(this::finish);
         });
     }
 
