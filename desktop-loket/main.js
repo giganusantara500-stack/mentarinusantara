@@ -1,4 +1,4 @@
-const { app, BaseWindow, BrowserWindow, WebContentsView, Menu, ipcMain, session } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, session } = require("electron");
 const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -61,9 +61,7 @@ function sendMaximized() {
 }
 
 function layout() {
-  if (!mainWindow || mainWindow.isDestroyed() || !contentView) return;
-  const [width, height] = mainWindow.getContentSize();
-  contentView.setBounds({ x: 0, y: 0, width, height: Math.max(0, height) });
+  sendMaximized();
 }
 
 function blockDevTools(contents) {
@@ -121,7 +119,7 @@ function reveal(win) {
 }
 
 function createWindow() {
-  const win = new BaseWindow({
+  const win = new BrowserWindow({
     title: WINDOW_TITLE,
     width: 1280,
     height: 800,
@@ -132,18 +130,13 @@ function createWindow() {
     backgroundColor: "#0f172a",
     autoHideMenuBar: true,
     icon: path.join(__dirname, "build", "icon.png"),
-  });
-  mainWindow = win;
-
-  contentView = new WebContentsView({
     webPreferences: {
       ...pageOptions,
       preload: path.join(__dirname, "preload.js"),
     },
   });
-  contentView.setBackgroundColor("#0f172a");
-  win.contentView.addChildView(contentView);
-  layout();
+  mainWindow = win;
+  contentView = win;
 
   const relayout = () => {
     layout();

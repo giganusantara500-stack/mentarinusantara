@@ -1,7 +1,8 @@
 {
-  "version": "1.0.2",
-  "minVersion": "1.0.2",
+  "version": "1.0.4",
+  "minVersion": "1.0.4",
   "rollout": 100,
-  "url": "",
-  "notes": "Feed ini tetap di bawah versi desktop yang sudah terpasang sampai LOKET_SETUP_URL diisi. Aplikasi lalu mengunduh dan memasang sendiri."
+  "url": "https://github.com/giganusantara500-stack/mentarinusantara/releases/download/v1.0.4/MentariNusantara-Loket-Setup.exe",
+  "notes": "Aplikasi mengunduh dan memasang sendiri. Di bawah versi minimum, pemasangan mulai tanpa tombol. Angka rollout adalah persen loket per hari.",
+  "sha512": "zMq36WT/z1of8zPbaQNB+hxglCSVzpoWvLQQvhbujLK5CfMHo+SY8XmYYLzieNnsebYvVtvhWvflvDKQ65Xzaw=="
 }

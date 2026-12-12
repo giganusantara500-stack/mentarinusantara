@@ -3,11 +3,11 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const source = [process.env.LOKET_FEED_YML, path.join(root, "desktop-loket", "dist-v16", "latest.yml"), path.join(root, "desktop-loket", "dist", "latest.yml")].find((item) => item && fs.existsSync(item));
+const source = process.env.LOKET_FEED_YML || path.join(root, "desktop-loket", "paket", "latest.yml");
 const target = path.join(root, "public", "desktop", "latest.yml");
 const setup = process.env.LOKET_SETUP_URL || "";
 
-if (!source) {
+if (!fs.existsSync(source)) {
   console.error("latest.yml belum ada. Bangun installer dulu dari folder desktop-loket.");
   process.exit(1);
 }

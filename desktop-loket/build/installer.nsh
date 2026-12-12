@@ -4,11 +4,16 @@
 !macroend
 
 !macro customInstall
-  CreateShortCut "$DESKTOP\${SHORTCUT_NAME}.lnk" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
+  StrCpy $0 "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  IfFileExists "$0" 0 doneShortcuts
+  CreateShortCut "$DESKTOP\${SHORTCUT_NAME}.lnk" "$0" "" "$0" 0 "" "" "${APP_DESCRIPTION}"
   ClearErrors
   WinShell::SetLnkAUMI "$DESKTOP\${SHORTCUT_NAME}.lnk" "${APP_ID}"
-  CreateShortCut "$SMPROGRAMS\${SHORTCUT_NAME}.lnk" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
+  ClearErrors
+  CreateShortCut "$SMPROGRAMS\${SHORTCUT_NAME}.lnk" "$0" "" "$0" 0 "" "" "${APP_DESCRIPTION}"
   ClearErrors
   WinShell::SetLnkAUMI "$SMPROGRAMS\${SHORTCUT_NAME}.lnk" "${APP_ID}"
+  ClearErrors
   System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
+  doneShortcuts:
 !macroend
