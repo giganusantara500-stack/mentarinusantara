@@ -522,6 +522,9 @@ export async function updateSelf(authorization: string, input: Record<string, un
   if (mfaStatus !== undefined) metadata.mfa_status = mfaStatus;
   let passwordChanged = false;
   if (password) {
+    const username = typeof metadata.username === "string" ? metadata.username.trim().toLowerCase() : "";
+    const emails = [typeof row.email === "string" ? row.email : "", user.email, username ? `${username}@gigamentarinusantara.id` : ""].filter((email, index, list) => email.includes("@") && list.indexOf(email) === index);
+    if (emails.length === 0) return { status: 502, body: { error: "Email login kosong, jadi password baru tidak dipakai." } };
     const rpc = await fetch(`${env.supabaseUrl}/rest/v1/rpc/admin_set_user_password`, {
       method: "POST",
       headers,
@@ -529,19 +532,34 @@ export async function updateSelf(authorization: string, input: Record<string, un
       signal: AbortSignal.timeout(8_000),
     });
     const rpcBody = await readJson(rpc) as { message?: string; error?: string } | null;
-    if (!rpc.ok) {
-      const message = rpcBody?.message || rpcBody?.error || "Password gagal disimpan.";
-      return { status: 502, body: { error: message } };
-    }
-    const email = typeof row.email === "string" && row.email.includes("@") ? row.email : user.email;
-    if (!email) return { status: 502, body: { error: "Email login kosong, jadi password baru tidak dipakai." } };
-    const check = await fetch(`${env.supabaseUrl}/auth/v1/token?grant_type=password`, {
-      method: "POST",
-      headers: { apikey: env.anonKey, "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
+    const written = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${user.id}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ password }),
       signal: AbortSignal.timeout(8_000),
     });
-    if (!check.ok) return { status: 502, body: { error: "Password baru belum diterima login. Password lama tetap berlaku." } };
+    if (!rpc.ok && !written.ok) {
+      return { status: 502, body: { error: rpcBody?.message || rpcBody?.error || "Password gagal disimpan." } };
+    }
+    if (written.ok) {
+      await fetch(`${env.supabaseUrl}/rest/v1/rpc/admin_set_user_password`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ p_user_id: user.id, p_password: password }),
+        signal: AbortSignal.timeout(8_000),
+      }).catch(() => undefined);
+    }
+    let accepted = false;
+    for (const email of emails) {
+      const check = await fetch(`${env.supabaseUrl}/auth/v1/token?grant_type=password`, {
+        method: "POST",
+        headers: { apikey: env.anonKey, "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (check.ok) { accepted = true; break; }
+    }
+    if (!accepted) return { status: 502, body: { error: "Password baru belum diterima login. Password lama tetap berlaku." } };
     passwordChanged = true;
     metadata.must_change_password = false;
   }

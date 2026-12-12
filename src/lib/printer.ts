@@ -1088,7 +1088,12 @@ function pdfBytes(lines: string[]) {
 }
 
 export function downloadReceiptPdf(name: string, lines: [string, string][] | string[]) {
-  const text = lines.map((line) => Array.isArray(line) ? `${line[0]}: ${line[1]}` : line).map((line) => line.trim()).filter(Boolean);
+  const text = lines.map((line) => {
+    if (!Array.isArray(line)) return line.trim();
+    const label = line[0].slice(0, 16);
+    const value = line[1].slice(0, 26);
+    return `${label}${" ".repeat(Math.max(1, 42 - label.length - value.length))}${value}`;
+  }).map((line) => line.trimEnd()).filter((line) => line.trim());
   const file = new File([pdfBytes(["MENTARI NUSANTARA", ...text])], name.endsWith(".pdf") ? name : `${name}.pdf`, { type: "application/pdf" });
   const share = navigator.share?.bind(navigator);
   if (share && navigator.canShare?.({ files: [file] })) {

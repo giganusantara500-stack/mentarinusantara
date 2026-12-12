@@ -108,7 +108,7 @@ export function LoketShell({ current, onNavigate, onLogout, children }: Props) {
   return (
     <LoketRefreshContext.Provider value={{ tick, requestRefresh, loketCode, openDeposit: () => setDepositOpen(true), beginProcess, endProcess }}>
       <div className="flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-white">
-        <DeskHeader brand={LOKET_BRAND} version={LOKET_VERSION_LABEL} stats={stats} onDeposit={() => setDepositOpen(true)} onRefresh={requestRefresh} onLogout={onLogout} />
+        <DeskHeader brand={LOKET_BRAND} version={LOKET_VERSION_LABEL} stats={stats} phoneHome={current === "/meja"} onDeposit={() => setDepositOpen(true)} onRefresh={requestRefresh} onLogout={onLogout} />
         {processLabel && (
           <div className="flex h-9 shrink-0 items-center gap-2 bg-neutral-950 px-3 text-sm font-bold text-amber-300" role="status">
             <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-amber-300 border-t-transparent" />

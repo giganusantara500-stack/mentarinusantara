@@ -3027,6 +3027,11 @@ export function LoketSettingPage() {
   const { loketCode } = useLoketRefresh();
   const [panel, setPanel] = useState<"password" | "printer">("password");
   const [phonePanel, setPhonePanel] = useState<"list" | "password" | "printer">("list");
+  useEffect(() => {
+    const onPop = () => setPhonePanel("list");
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
   const [oldPassword, setOldPassword] = useState("");
   const [nextPassword, setNextPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -3050,7 +3055,8 @@ export function LoketSettingPage() {
     const signed = await supabase.auth.signInWithPassword({ email, password: oldPassword });
     if (signed.error) { setError("Password lama tidak sesuai."); return; }
     const updated = await saveOwnAccount({ password: nextPassword });
-    if (updated.error) { setError(updated.error); return; }
+    const proven = await supabase.auth.signInWithPassword({ email, password: nextPassword });
+    if (proven.error) { setError(updated.error || "Password baru belum tersimpan. Password lama tetap berlaku."); return; }
     sessionStorage.setItem("mentari-password-changed", "1");
     setOldPassword("");
     setNextPassword("");
@@ -3097,12 +3103,8 @@ export function LoketSettingPage() {
 
   return (
     <div className="w-full min-w-0 rounded-md border border-slate-300 bg-white handset:border-0 handset:bg-transparent">
-      {phonePanel === "list" && <PhoneSettings onOpenPrinter={() => { setPanel("printer"); setPhonePanel("printer"); }} onOpenPassword={() => { setPanel("password"); setPhonePanel("password"); }} />}
+      {phonePanel === "list" && <PhoneSettings onOpenPrinter={() => { history.pushState({ mentariSetting: "printer" }, ""); setPanel("printer"); setPhonePanel("printer"); }} onOpenPassword={() => { history.pushState({ mentariSetting: "password" }, ""); setPanel("password"); setPhonePanel("password"); }} />}
       <div className={phonePanel === "list" ? "handset:hidden" : ""}>
-      <button type="button" onClick={() => setPhonePanel("list")} className="sticky top-0 z-10 hidden h-14 w-full items-center gap-3 border-b border-slate-200 bg-white px-3 text-base font-black text-slate-950 handset:flex">
-        <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-slate-950 text-lg text-white" aria-hidden="true">←</span>
-        Kembali
-      </button>
       <div className="flex flex-wrap gap-2 border-b border-slate-200 p-3 handset:hidden">
         <button onClick={() => setPanel("password")} className={`rounded-md px-3 py-2 text-left text-sm font-black ${panel === "password" ? "bg-sky-700 text-white" : "bg-slate-100 text-slate-700"}`}>Ubah Password</button>
         <button onClick={() => setPanel("printer")} className={`rounded-md px-3 py-2 text-left text-sm font-black ${panel === "printer" ? "bg-sky-700 text-white" : "bg-slate-100 text-slate-700"}`}>Setting Printer</button>
@@ -3207,10 +3209,6 @@ function PhoneSettings({ onOpenPrinter, onOpenPassword }: { onOpenPrinter: () =>
 
   return (
     <div className="hidden space-y-3 py-3 handset:block">
-      <button type="button" onClick={() => { window.location.hash = "/meja"; }} className="flex h-14 w-full items-center gap-3 rounded-2xl bg-white px-3 text-base font-black text-slate-950 shadow-sm ring-1 ring-slate-200">
-        <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-slate-950 text-lg text-white" aria-hidden="true">←</span>
-        Kembali
-      </button>
       <section className="rounded-3xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
         <div className="flex items-center gap-3">
           <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-800"><UserRound size={22} /></span>
@@ -3234,7 +3232,7 @@ function PhoneSettings({ onOpenPrinter, onOpenPassword }: { onOpenPrinter: () =>
       <p className="px-1 text-center text-xs leading-5 text-slate-500">Biometrik dan tampilan gelap hanya tersimpan di HP ini. Saldo, sesi, dan printer tidak diubah.</p>
       {about && (
         <PhoneSheet title="Tentang Aplikasi" onClose={() => setAbout(false)}>
-          <p className="text-sm leading-6 text-slate-700">Mentari Nusantara untuk loket. Android 1.0.6 (build 4). {LOKET_VERSION_LABEL}.</p>
+          <p className="text-sm leading-6 text-slate-700">Mentari Nusantara untuk loket. Android 1.0.7 (build 5). {LOKET_VERSION_LABEL}.</p>
         </PhoneSheet>
       )}
       {removeOpen && (

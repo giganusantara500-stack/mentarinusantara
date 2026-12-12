@@ -615,7 +615,7 @@ export function LoketTransaksiPage() {
       response = await fetch(apiUrl("/api/biller/inquiry"), {
       method: "POST",
       headers: await authHeader(),
-      body: JSON.stringify({ mode: "digiflazz", category: activeCategory, product: activeProduct, customerNumber: customer, adminFee: appliedAdmin, months, taxYear }),
+      body: JSON.stringify({ mode: "h2h", channel: "h2h", category: activeCategory, product: activeProduct, customerNumber: customer, adminFee: appliedAdmin, months, taxYear }),
     });
     } catch {
       if (draftRef.current === generation) setError("Backend VPS tidak dapat dihubungi.");
@@ -663,7 +663,8 @@ export function LoketTransaksiPage() {
       collfee: Number(bill.collfee) || 0,
     });
     const read = keepMeter({ tarif: bill.tarif, daya: bill.daya, stand: bill.stand }, meterReading(bill));
-    const shared = { payKey: refId, providerRef: refId, provider: String(body.provider || body.billerUsed || bill.provider || ""), sku, category: activeCategory, product: activeProduct, customerId: customer, name, meter, meterNumber: String(bill.meterNumber || ""), idpel: String(bill.idpel || ""), kwh: String(bill.kwh || ""), detail: String(bill.receipt || bill.serial || ""), stand: read.stand, tarif: read.tarif, daya: read.daya, providerCost };
+    const lineText = monthLines.map((line) => [line.period, line.amount != null ? formatRupiah(line.amount) : ""].filter(Boolean).join(" ")).join(" · ");
+    const shared = { payKey: refId, providerRef: refId, provider: String(body.provider || body.billerUsed || bill.provider || ""), sku, category: activeCategory, product: activeProduct, customerId: customer, name, meter, meterNumber: String(bill.meterNumber || ""), idpel: String(bill.idpel || ""), kwh: String(bill.kwh || ""), detail: [bill.receipt, bill.serial, lineText].filter(Boolean).join("\n"), stand: read.stand, tarif: read.tarif, daya: read.daya, providerCost };
     const built: CartRow[] = slices.map((slice, index) => ({
       ...shared,
       key: `${refId}:${canonicalPeriods(slice.period).join("-") || index}`,
@@ -1060,12 +1061,9 @@ export function LoketTransaksiPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-1 overflow-hidden pb-6">
-      <div className="hidden items-center gap-2 py-2 handset:flex">
-        <button type="button" onClick={() => { window.location.hash = "/meja"; }} className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white text-lg font-black text-slate-950 ring-1 ring-slate-200" aria-label="Kembali">←</button>
-        <div className="min-w-0">
-          <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Pembayaran</p>
-          <h1 className="truncate text-lg font-black text-slate-950">{category}</h1>
-        </div>
+      <div className="hidden py-2 handset:block">
+        <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Pembayaran</p>
+        <h1 className="truncate text-lg font-black text-slate-950">{category}</h1>
       </div>
       <div className="flex gap-1 overflow-x-auto rounded-md border border-slate-300 bg-white p-0.5 handset:hidden">
         {CATEGORIES.map((item) => (
@@ -1082,7 +1080,7 @@ export function LoketTransaksiPage() {
         <button onClick={() => openMode("bayar")} className={`px-3 py-1.5 text-sm font-black ${mode === "bayar" ? "border-b-2 border-amber-500 text-amber-700" : "text-slate-500"}`}>TRANSAKSI</button>
         <button onClick={() => openMode("cetak")} className={`px-3 py-1.5 text-sm font-black ${mode === "cetak" ? "border-b-2 border-amber-500 text-amber-700" : "text-slate-500"}`}>CETAK ULANG</button>
       </div>
-      <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-slate-300 bg-white">
+      <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-slate-300 bg-white handset:h-auto handset:overflow-visible">
         {mode === "bayar" ? (
           <div className="grid h-[78px] shrink-0 grid-cols-4 items-end gap-2 overflow-visible px-2 py-1.5 handset:h-auto handset:grid-cols-1 handset:gap-3 handset:p-3">
             <Field label={productLabel}>
@@ -1118,7 +1116,14 @@ export function LoketTransaksiPage() {
                   {TAX_YEARS.map((item) => <option key={item}>{item}</option>)}
                 </Select>
               </Field>
-            ) : <div />}
+            ) : BILLER_ADMIN[category] ? (
+              <>
+                <div className="handset:hidden" />
+                <div className="hidden handset:block">
+                  <Field label="Admin"><Input value={formatRupiah(BILLER_ADMIN[category])} disabled /></Field>
+                </div>
+              </>
+            ) : <div className="handset:hidden" />}
             <Field label={idLabel}>
               <Input value={number} disabled={checking} onChange={(event) => setNumber(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void lookup(); } }} placeholder={idLabel} />
             </Field>
@@ -1157,13 +1162,13 @@ export function LoketTransaksiPage() {
           {mode === "bayar" ? (
             <div className="hidden space-y-3 p-3 handset:block">
               {paidPhone.map((bill) => (
-                <PhoneSlip key={`paid-${bill.ref || bill.id}`} title="Struk pelunasan" lines={slipLines(bill)} onPdf={() => downloadReceiptPdf(`struk-${bill.id || "mentari"}.pdf`, slipLines(bill))} onPrint={() => printReceipts(loadPrinterSettings(loketCode), [bill], `${loketCode} - ${loketName}`)} />
+                <PhoneSlip key={`paid-${bill.ref || bill.id}`} title="Struk pelunasan" lines={slipLines(bill, `${loketCode} - ${loketName}`)} onPdf={() => downloadReceiptPdf(`struk-${bill.id || "mentari"}.pdf`, slipLines(bill, `${loketCode} - ${loketName}`))} onPrint={() => printReceipts(loadPrinterSettings(loketCode), [bill], `${loketCode} - ${loketName}`)} />
               ))}
               {rows.length === 0 && paidPhone.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">Belum ada tagihan. Lakukan Inquiry.</p>}
               {rows.map((row) => {
                 const name = customerLabel(row.customerId, row.name, sales, profile?.id || "", namesFromGroups(row.customerId, storedGroups));
                 const bill: ReceiptBill = { id: row.customerId, idpel: row.idpel, meter: row.meterNumber || row.meter, kwh: row.kwh, detail: row.detail, name, product: `${row.category} ${row.product}`, period: row.period, tagihan: row.amount, admin: row.admin, denda: row.denda, total: row.total, tarif: row.tarif, daya: row.daya, stand: row.stand, ref: row.providerRef, at: new Date().toISOString() };
-                return <PhoneSlip key={row.key} title="Informasi tagihan" lines={slipLines(bill)} onPdf={() => downloadReceiptPdf(`tagihan-${row.customerId}.pdf`, slipLines(bill))} onPrint={() => printReceipts(loadPrinterSettings(loketCode), [bill], `${loketCode} - ${loketName}`)} />;
+                return <PhoneSlip key={row.key} title="Informasi tagihan" lines={slipLines(bill, `${loketCode} - ${loketName}`)} onPdf={() => downloadReceiptPdf(`tagihan-${row.customerId}.pdf`, slipLines(bill, `${loketCode} - ${loketName}`))} onPrint={() => printReceipts(loadPrinterSettings(loketCode), [bill], `${loketCode} - ${loketName}`)} />;
               })}
             </div>
           ) : (
@@ -1171,7 +1176,7 @@ export function LoketTransaksiPage() {
               {reprintHits.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">Isi nomor, tanggal, atau produk, lalu tekan CEK.</p>}
               {reprintHits.map((sale) => {
                 const bill = receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)));
-                return <PhoneSlip key={sale.id} title={paymentLabel(sale.status)} lines={slipLines(bill)} onPdf={() => downloadReceiptPdf(`struk-${sale.customerNumber}.pdf`, slipLines(bill))} onPrint={() => printSale(sale)} />;
+                return <PhoneSlip key={sale.id} title={paymentLabel(sale.status)} lines={slipLines(bill, `${loketCode} - ${loketName}`)} onPdf={() => downloadReceiptPdf(`struk-${sale.customerNumber}.pdf`, slipLines(bill, `${loketCode} - ${loketName}`))} onPrint={() => printSale(sale)} />;
               })}
             </div>
           )}
@@ -1256,11 +1261,14 @@ function filled(value: string | number | undefined) {
   return text && text !== "—" && text !== "undefined" ? text : "";
 }
 
-function slipLines(bill: ReceiptBill) {
+function slipLines(bill: ReceiptBill, loket = "") {
   const meter = filled(bill.meter);
   const idpel = filled(bill.idpel);
   const power = [filled(bill.tarif), filled(bill.daya)].filter(Boolean).join(" / ");
+  const when = bill.at ? formatWaktu(bill.at) : "";
   const rows: [string, string][] = [
+    ["Loket", filled(loket)],
+    ["Waktu", filled(when)],
     ["Produk", filled(bill.product)],
     ["Referensi", filled(bill.ref)],
     ["ID Pelanggan", filled(bill.id)],
@@ -1286,9 +1294,9 @@ function PhoneSlip({ title, lines, onPdf, onPrint }: { title: string; lines: [st
     <article className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
       <p className="text-xs font-black uppercase tracking-wide text-amber-700">{title}</p>
       {lines.map(([label, value]) => (
-        <div key={`${label}-${value}`} className="flex items-start justify-between gap-3 border-b border-slate-100 py-2 text-sm last:border-0">
-          <span className="shrink-0 text-slate-500">{label}</span>
-          <span className="min-w-0 break-words text-right font-bold text-slate-950">{value}</span>
+        <div key={`${label}-${value}`} className="grid grid-cols-[7.5rem_minmax(0,1fr)] items-start gap-3 border-b border-slate-100 py-2 text-sm last:border-0">
+          <span className="text-slate-500">{label}</span>
+          <span className="break-words text-right font-bold tabular-nums text-slate-950">{value}</span>
         </div>
       ))}
       <div className="mt-3 grid grid-cols-2 gap-2">

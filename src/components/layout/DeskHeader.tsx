@@ -120,10 +120,11 @@ interface HeaderProps {
   onRefresh: () => void;
   onLogout: () => void;
   showStats?: boolean;
+  phoneHome?: boolean;
   version?: string;
 }
 
-export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showStats = true, version }: HeaderProps) {
+export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showStats = true, phoneHome = false, version }: HeaderProps) {
   const { profile, user } = useAuth();
   const [hideStatsError, setHideStatsError] = useState(false);
   useEffect(() => {
@@ -187,7 +188,7 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
           </span>
         </div>
       )}
-      {showStats && (
+      {showStats && phoneHome && (
         <div className="hidden space-y-3 border-b border-slate-200 bg-slate-50 px-3 py-3 handset:block">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
