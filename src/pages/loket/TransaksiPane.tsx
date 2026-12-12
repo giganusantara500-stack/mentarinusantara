@@ -1060,7 +1060,7 @@ export function LoketTransaksiPage() {
   }, [pendingRef]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-1 overflow-hidden pb-6">
+    <div className="flex h-full min-h-0 flex-col gap-1 overflow-hidden pb-6 handset:block handset:h-auto handset:overflow-visible">
       <div className="hidden py-2 handset:block">
         <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Pembayaran</p>
         <h1 className="truncate text-lg font-black text-slate-950">{category}</h1>
@@ -1080,7 +1080,7 @@ export function LoketTransaksiPage() {
         <button onClick={() => openMode("bayar")} className={`px-3 py-1.5 text-sm font-black ${mode === "bayar" ? "border-b-2 border-amber-500 text-amber-700" : "text-slate-500"}`}>TRANSAKSI</button>
         <button onClick={() => openMode("cetak")} className={`px-3 py-1.5 text-sm font-black ${mode === "cetak" ? "border-b-2 border-amber-500 text-amber-700" : "text-slate-500"}`}>CETAK ULANG</button>
       </div>
-      <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-slate-300 bg-white handset:h-auto handset:overflow-visible">
+      <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-slate-300 bg-white handset:block handset:h-auto handset:overflow-visible">
         {mode === "bayar" ? (
           <div className="grid h-[78px] shrink-0 grid-cols-4 items-end gap-2 overflow-visible px-2 py-1.5 handset:h-auto handset:grid-cols-1 handset:gap-3 handset:p-3">
             <Field label={productLabel}>
@@ -1158,7 +1158,7 @@ export function LoketTransaksiPage() {
         ) : (
           <div className="h-6 shrink-0 truncate px-4 text-sm text-rose-600">{error}</div>
         )}
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div className="min-h-0 flex-1 overflow-auto handset:h-auto handset:overflow-visible">
           {mode === "bayar" ? (
             <div className="hidden space-y-3 p-3 handset:block">
               {paidPhone.map((bill) => (

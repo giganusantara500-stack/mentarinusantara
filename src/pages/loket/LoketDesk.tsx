@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { Bluetooth, ChevronRight, Fingerprint, Info, KeyRound, LogOut, Moon, Printer, Trash2, UserRound } from "lucide-react";
 import * as XLSX from "xlsx";
 import { freshAccessToken, sessionHeaders, supabase } from "@/lib/supabase";
-import { saveOwnAccount, useAuth } from "@/lib/auth";
+import { changeOwnPassword, saveOwnAccount, useAuth } from "@/lib/auth";
 import { LOKET_VERSION_LABEL } from "@/lib/brand";
 import { useLoketRefresh } from "@/components/layout/LoketShell";
 import { Button } from "@/components/ui/Button";
@@ -3028,7 +3028,11 @@ export function LoketSettingPage() {
   const [panel, setPanel] = useState<"password" | "printer">("password");
   const [phonePanel, setPhonePanel] = useState<"list" | "password" | "printer">("list");
   useEffect(() => {
-    const onPop = () => setPhonePanel("list");
+    const onPop = () => {
+      setPhonePanel("list");
+      const path = window.location.hash.replace(/^#/, "").split("?")[0];
+      if (path !== "/meja") window.location.hash = "/meja";
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
@@ -3052,11 +3056,8 @@ export function LoketSettingPage() {
     if (!profile?.username) { setError("Akun loket belum terbaca. Password tidak diubah."); return; }
     if (nextPassword.length < 6 || nextPassword !== confirm) { setError("Password baru minimal 6 karakter dan harus sama dengan konfirmasi."); return; }
     const email = `${profile.username.trim().toLowerCase()}@gigamentarinusantara.id`;
-    const signed = await supabase.auth.signInWithPassword({ email, password: oldPassword });
-    if (signed.error) { setError("Password lama tidak sesuai."); return; }
-    const updated = await saveOwnAccount({ password: nextPassword });
-    const proven = await supabase.auth.signInWithPassword({ email, password: nextPassword });
-    if (proven.error) { setError(updated.error || "Password baru belum tersimpan. Password lama tetap berlaku."); return; }
+    const updated = await changeOwnPassword(email, oldPassword, nextPassword);
+    if (updated.error) { setError(updated.error); return; }
     sessionStorage.setItem("mentari-password-changed", "1");
     setOldPassword("");
     setNextPassword("");
@@ -3232,7 +3233,7 @@ function PhoneSettings({ onOpenPrinter, onOpenPassword }: { onOpenPrinter: () =>
       <p className="px-1 text-center text-xs leading-5 text-slate-500">Biometrik dan tampilan gelap hanya tersimpan di HP ini. Saldo, sesi, dan printer tidak diubah.</p>
       {about && (
         <PhoneSheet title="Tentang Aplikasi" onClose={() => setAbout(false)}>
-          <p className="text-sm leading-6 text-slate-700">Mentari Nusantara untuk loket. Android 1.0.7 (build 5). {LOKET_VERSION_LABEL}.</p>
+          <p className="text-sm leading-6 text-slate-700">Mentari Nusantara untuk loket. Android 1.0.8 (build 6). {LOKET_VERSION_LABEL}.</p>
         </PhoneSheet>
       )}
       {removeOpen && (

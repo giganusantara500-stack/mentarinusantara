@@ -21,6 +21,14 @@ function watchHandset() {
 
 watchHandset();
 
+const phoneWindow = window as Window & { mentariBack?: () => "home" | "exit" };
+phoneWindow.mentariBack = () => {
+  const path = (window.location.hash || "#/meja").replace(/^#/, "").split("?")[0];
+  if (path === "/meja" || path === "/loket-login" || path === "/login") return "exit";
+  window.location.hash = "/meja";
+  return "home";
+};
+
 function showCrash(message: string, detail: string) {
   const paint = () => {
     let box = document.getElementById('crash-overlay');

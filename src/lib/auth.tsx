@@ -48,6 +48,38 @@ export async function saveOwnAccount(input: { city?: string; password?: string; 
   }
 }
 
+async function proveNewPassword(email: string, nextPassword: string) {
+  if (!email) return false;
+  const proven = await supabase.auth.signInWithPassword({ email, password: nextPassword });
+  return !proven.error;
+}
+
+export async function applySessionPassword(email: string, nextPassword: string) {
+  const current = await supabase.auth.getUser();
+  const loginEmail = current.data.user?.email || email;
+  if (!loginEmail) return { error: "Email login belum terbaca." };
+  const direct = await supabase.auth.updateUser({ password: nextPassword });
+  let note = direct.error?.message || "";
+  if (direct.error) {
+    const saved = await saveOwnAccount({ password: nextPassword });
+    note = saved.error || note;
+    if (saved.error) return { error: note };
+  }
+  if (await proveNewPassword(loginEmail, nextPassword) || (email !== loginEmail && await proveNewPassword(email, nextPassword))) return {};
+  if (!direct.error) {
+    const saved = await saveOwnAccount({ password: nextPassword });
+    if (!saved.error && (await proveNewPassword(loginEmail, nextPassword) || await proveNewPassword(email, nextPassword))) return {};
+    note = saved.error || note;
+  }
+  return { error: note || "Password baru belum tersimpan. Password lama tetap berlaku." };
+}
+
+export async function changeOwnPassword(email: string, oldPassword: string, nextPassword: string) {
+  const signed = await supabase.auth.signInWithPassword({ email, password: oldPassword });
+  if (signed.error) return { error: "Password lama tidak sesuai." };
+  return applySessionPassword(signed.data.user?.email || email, nextPassword);
+}
+
 function metadataText(metadata: User["user_metadata"] | undefined, key: string) {
   const value = metadata?.[key];
   return typeof value === "string" && value.trim() ? value.trim() : null;

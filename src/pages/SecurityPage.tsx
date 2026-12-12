@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { dbRoleToAppRole, mfaIssuer, saveOwnAccount, useAuth } from "@/lib/auth";
+import { applySessionPassword, dbRoleToAppRole, mfaIssuer, useAuth } from "@/lib/auth";
 import { LOKET_LOGIN, MONITOR_LOGIN } from "@/lib/access";
 import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/Form";
@@ -89,7 +89,7 @@ export function SecurityPage() {
     if (newPwd.length < 6) { setPwdError("Password minimal 6 karakter."); return; }
     if (newPwd !== confirmPwd) { setPwdError("Konfirmasi password tidak cocok."); return; }
     setPwdLoading(true);
-    const { error } = await saveOwnAccount({ password: newPwd });
+    const { error } = await applySessionPassword(user?.email || "", newPwd);
     setPwdLoading(false);
     if (error) {
       setPwdError(error);

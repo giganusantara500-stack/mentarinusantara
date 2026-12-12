@@ -1087,26 +1087,76 @@ function pdfBytes(lines: string[]) {
   return new TextEncoder().encode(body);
 }
 
-export function downloadReceiptPdf(name: string, lines: [string, string][] | string[]) {
+function bytesToBase64(bytes: Uint8Array) {
+  let raw = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    raw += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  }
+  return btoa(raw);
+}
+
+function pdfNotice(ok: boolean, message: string) {
+  window.dispatchEvent(new CustomEvent("mentari-print-failed", { detail: { ok, message } }));
+}
+
+function showPdfPreview(file: File) {
+  const url = URL.createObjectURL(file);
+  const box = document.createElement("div");
+  box.setAttribute("style", "position:fixed;inset:0;z-index:80;display:flex;flex-direction:column;gap:8px;background:rgba(15,23,42,.78);padding:12px;");
+  const bar = document.createElement("div");
+  bar.setAttribute("style", "display:flex;gap:8px;");
+  const close = document.createElement("button");
+  close.type = "button";
+  close.textContent = "Tutup";
+  close.setAttribute("style", "height:44px;border:0;border-radius:12px;background:#fff;padding:0 16px;font-weight:800;");
+  close.onclick = () => { URL.revokeObjectURL(url); box.remove(); };
+  const save = document.createElement("a");
+  save.href = url;
+  save.download = file.name;
+  save.textContent = "Simpan file";
+  save.setAttribute("style", "display:inline-flex;height:44px;align-items:center;border-radius:12px;background:#f59e0b;padding:0 16px;font-weight:800;color:#0f172a;text-decoration:none;");
+  bar.append(close, save);
+  const frame = document.createElement("iframe");
+  frame.title = "Pratinjau PDF";
+  frame.src = url;
+  frame.setAttribute("style", "min-height:0;flex:1;width:100%;border:0;border-radius:12px;background:#fff;");
+  box.append(bar, frame);
+  document.body.appendChild(box);
+}
+
+export async function downloadReceiptPdf(name: string, lines: [string, string][] | string[]) {
   const text = lines.map((line) => {
     if (!Array.isArray(line)) return line.trim();
     const label = line[0].slice(0, 16);
     const value = line[1].slice(0, 26);
     return `${label}${" ".repeat(Math.max(1, 42 - label.length - value.length))}${value}`;
   }).map((line) => line.trimEnd()).filter((line) => line.trim());
-  const file = new File([pdfBytes(["MENTARI NUSANTARA", ...text])], name.endsWith(".pdf") ? name : `${name}.pdf`, { type: "application/pdf" });
-  const share = navigator.share?.bind(navigator);
-  if (share && navigator.canShare?.({ files: [file] })) {
-    void share({ files: [file], title: "Struk Mentari Nusantara" }).catch(() => {
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(file);
-      link.download = file.name;
-      link.click();
-    });
+  const bytes = pdfBytes(["MENTARI NUSANTARA", ...text]);
+  const file = new File([bytes], name.endsWith(".pdf") ? name : `${name}.pdf`, { type: "application/pdf" });
+  const android = (window as Window & { MentariAndroid?: { savePdf?: (fileName: string, data: string) => string } }).MentariAndroid;
+  if (android?.savePdf) {
+    const saved = android.savePdf(file.name, bytesToBase64(bytes));
+    if (saved === "ok") {
+      showPdfPreview(file);
+      pdfNotice(true, "PDF siap. Pilih aplikasi untuk membuka atau menyimpan struk.");
+      return;
+    }
+    pdfNotice(false, "PDF gagal disimpan di perangkat.");
     return;
   }
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(file);
-  link.download = file.name;
-  link.click();
+  const share = navigator.share?.bind(navigator);
+  if (share && navigator.canShare?.({ files: [file] })) {
+    try {
+      await share({ files: [file], title: "Struk Mentari Nusantara" });
+      pdfNotice(true, "PDF berhasil dibagikan.");
+      return;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        pdfNotice(false, "Penyimpanan PDF dibatalkan.");
+        return;
+      }
+    }
+  }
+  showPdfPreview(file);
+  pdfNotice(true, "Pratinjau PDF dibuka. Tekan Simpan file untuk menyimpan struk.");
 }

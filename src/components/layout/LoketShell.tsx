@@ -115,7 +115,7 @@ export function LoketShell({ current, onNavigate, onLogout, children }: Props) {
             {processLabel}
           </div>
         )}
-        {printNote.text && <p className="shrink-0 truncate bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700">{printNote.text}</p>}
+        {printNote.text && <p className={cn("shrink-0 px-3 py-1 text-xs font-semibold", printNote.ok ? "bg-emerald-50 text-emerald-800" : "truncate bg-rose-50 text-rose-700")}>{printNote.text}</p>}
         <main className="loket-desk flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden px-3 pt-0">
           <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
           <div className="h-[calc(4rem+env(safe-area-inset-bottom))] shrink-0 handset:h-[calc(5rem+env(safe-area-inset-bottom))]" />

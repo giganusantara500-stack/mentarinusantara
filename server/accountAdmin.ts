@@ -525,45 +525,40 @@ export async function updateSelf(authorization: string, input: Record<string, un
     const username = typeof metadata.username === "string" ? metadata.username.trim().toLowerCase() : "";
     const emails = [typeof row.email === "string" ? row.email : "", user.email, username ? `${username}@gigamentarinusantara.id` : ""].filter((email, index, list) => email.includes("@") && list.indexOf(email) === index);
     if (emails.length === 0) return { status: 502, body: { error: "Email login kosong, jadi password baru tidak dipakai." } };
-    const rpc = await fetch(`${env.supabaseUrl}/rest/v1/rpc/admin_set_user_password`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ p_user_id: user.id, p_password: password }),
-      signal: AbortSignal.timeout(8_000),
-    });
-    const rpcBody = await readJson(rpc) as { message?: string; error?: string } | null;
+    metadata.must_change_password = false;
+    const acceptPassword = async () => {
+      for (const email of emails) {
+        const check = await fetch(`${env.supabaseUrl}/auth/v1/token?grant_type=password`, {
+          method: "POST",
+          headers: { apikey: env.anonKey, "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (check.ok) return true;
+      }
+      return false;
+    };
     const written = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${user.id}`, {
       method: "PUT",
       headers,
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, user_metadata: metadata }),
       signal: AbortSignal.timeout(8_000),
     });
-    if (!rpc.ok && !written.ok) {
-      return { status: 502, body: { error: rpcBody?.message || rpcBody?.error || "Password gagal disimpan." } };
-    }
-    if (written.ok) {
-      await fetch(`${env.supabaseUrl}/rest/v1/rpc/admin_set_user_password`, {
+    let accepted = written.ok && await acceptPassword();
+    if (!accepted) {
+      const rpc = await fetch(`${env.supabaseUrl}/rest/v1/rpc/admin_set_user_password`, {
         method: "POST",
         headers,
         body: JSON.stringify({ p_user_id: user.id, p_password: password }),
         signal: AbortSignal.timeout(8_000),
-      }).catch(() => undefined);
-    }
-    let accepted = false;
-    for (const email of emails) {
-      const check = await fetch(`${env.supabaseUrl}/auth/v1/token?grant_type=password`, {
-        method: "POST",
-        headers: { apikey: env.anonKey, "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-        signal: AbortSignal.timeout(8_000),
       });
-      if (check.ok) { accepted = true; break; }
+      const rpcBody = await readJson(rpc) as { message?: string; error?: string } | null;
+      accepted = rpc.ok && await acceptPassword();
+      if (!accepted) return { status: 502, body: { error: rpcBody?.message || rpcBody?.error || "Password baru belum diterima login. Password lama tetap berlaku." } };
     }
-    if (!accepted) return { status: 502, body: { error: "Password baru belum diterima login. Password lama tetap berlaku." } };
     passwordChanged = true;
-    metadata.must_change_password = false;
   }
-  const metadataChanged = city !== undefined || mfaEnabled !== undefined || mfaStatus !== undefined || passwordChanged;
+  const metadataChanged = !passwordChanged && (city !== undefined || mfaEnabled !== undefined || mfaStatus !== undefined);
   if (metadataChanged) {
     const saved = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${user.id}`, {
       method: "PUT",
