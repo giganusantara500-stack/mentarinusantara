@@ -18,6 +18,7 @@ export function LoginPage({ variant }: { variant: "monitor" | "loket" }) {
   const [loading, setLoading] = useState(false);
   const [mode, setMode] = useState<"login" | "recover">("login");
   const [recoverSent, setRecoverSent] = useState(false);
+  const [passwordChanged, setPasswordChanged] = useState(() => sessionStorage.getItem("mentari-password-changed") === "1");
   const [recoverEmail, setRecoverEmail] = useState("");
   const loketWindow = variant === "loket";
 
@@ -50,6 +51,8 @@ export function LoginPage({ variant }: { variant: "monitor" | "loket" }) {
       }
     }
 
+    sessionStorage.removeItem("mentari-password-changed");
+    setPasswordChanged(false);
     const res = await signIn(loginEmail, password);
     setLoading(false);
     if (res.error) {
@@ -71,6 +74,12 @@ export function LoginPage({ variant }: { variant: "monitor" | "loket" }) {
     if (res.error) setError(res.error);
     else setRecoverSent(true);
   };
+
+  const changedNote = passwordChanged ? (
+    <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+      Password sudah diganti. Masuk dengan password baru.
+    </div>
+  ) : null;
 
   const errorBox = error ? (
     <div className="flex items-start gap-2 text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
@@ -95,6 +104,7 @@ export function LoginPage({ variant }: { variant: "monitor" | "loket" }) {
           <Input type="email" value={recoverEmail} onChange={(e) => setRecoverEmail(e.target.value)} placeholder="nama@gigamentarinusantara.id" className="pl-9" required autoFocus />
         </div>
       </Field>
+      {changedNote}
       {errorBox}
       <Button type="submit" fullWidth size="lg" disabled={loading}>
         {loading ? "Mengirim..." : "Kirim Password Baru"}
@@ -142,7 +152,8 @@ export function LoginPage({ variant }: { variant: "monitor" | "loket" }) {
                   </button>
                 </div>
               </Field>
-              {errorBox}
+              {changedNote}
+      {errorBox}
               <button type="submit" disabled={loading} className="h-12 w-full rounded-lg bg-neutral-950 text-sm font-black tracking-wide text-amber-300 disabled:opacity-60">
                 {loading ? "MEMPROSES" : "LOGIN"}
               </button>
@@ -188,7 +199,8 @@ export function LoginPage({ variant }: { variant: "monitor" | "loket" }) {
                     <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" className="pl-9" required />
                   </div>
                 </Field>
-                {errorBox}
+                {changedNote}
+      {errorBox}
                 <button
                   type="submit"
                   disabled={loading}

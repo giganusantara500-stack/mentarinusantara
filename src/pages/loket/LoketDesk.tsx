@@ -20,7 +20,7 @@ import { compactMonths } from "@/lib/billQueue";
 import { jakartaDay, moneyParts, todayLocal } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
 import { keepMeter, meterReading } from "@/lib/meterReading";
-import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, bluetoothAvailability, formatForKind, knownBluetoothPrinters, loadPrinterSettings, pickBluetoothPrinter, printReceipts, rememberThermalPrinter, renderReceipts, sampleBill, savedThermalPrinter, savePrinterSettings, type PrinterSettings, type SavedPrinter } from "@/lib/printer";
+import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, bluetoothAvailability, downloadReceiptPdf, formatForKind, knownBluetoothPrinters, loadPrinterSettings, pickBluetoothPrinter, printReceipts, rememberThermalPrinter, renderReceipts, sampleBill, savedThermalPrinter, savePrinterSettings, type PrinterSettings, type SavedPrinter } from "@/lib/printer";
 export { LoketTransaksiPage } from "./TransaksiPane";
 
 const CATEGORIES = ["PLN", "Telkom", "PDAM", "BPJS", "Finance", "Gas", "Pajak PBB", "Internet & TV", "Topup", "Telco"];
@@ -2622,12 +2622,24 @@ export function LoketStatusPage() {
 
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-md border border-slate-300 bg-white">
-      <div className="flex shrink-0 gap-2 border-b border-slate-200 px-4">
+      <div className="flex shrink-0 gap-2 border-b border-slate-200 px-4 handset:hidden">
         <button onClick={() => setTab("list")} className={`px-3 py-3 text-xs font-bold ${tab === "list" ? "border-b-2 border-amber-500 text-amber-600" : "text-slate-400"}`}>List Transaksi</button>
         <button onClick={() => setTab("manual")} className={`px-3 py-3 text-xs font-bold ${tab === "manual" ? "border-b-2 border-amber-500 text-amber-600" : "text-slate-400"}`}>Cetak Ulang Manual</button>
       </div>
       {tab === "list" ? (
-        <div className="grid h-[68px] shrink-0 grid-cols-[1.2fr_9rem_9rem_auto] items-end gap-2 overflow-hidden px-2 py-1.5 handset:h-auto handset:grid-cols-1 handset:overflow-visible handset:p-3">
+        <>
+        <div className="hidden space-y-3 px-3 py-3 handset:block">
+          <div className="flex items-center gap-2">
+            <Input value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") search(); }} placeholder="Cari nomor pelanggan" className="h-12 flex-1 rounded-2xl" />
+            <button type="button" onClick={search} aria-label="Refresh" className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-slate-950 text-lg font-black text-white">↻</button>
+          </div>
+          <div className="flex gap-2 overflow-x-auto">
+            {[["semua", "Semua"], ["success", "Sukses"], ["pending", "Pending"], ["gagal", "Gagal"]].map(([value, label]) => (
+              <button key={value} type="button" onClick={() => { setStatus(value); setAppliedStatus(value); setAppliedQuery(query); setPage(1); }} className={`h-9 shrink-0 rounded-full px-4 text-sm font-black ${status === value ? "bg-amber-400 text-slate-950" : "bg-slate-100 text-slate-600"}`}>{label}</button>
+            ))}
+          </div>
+        </div>
+        <div className="grid h-[68px] shrink-0 grid-cols-[1.2fr_9rem_9rem_auto] items-end gap-2 overflow-hidden px-2 py-1.5 handset:hidden">
           <Field label="Cari nomor pelanggan"><Input value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") search(); }} placeholder="Nomor pelanggan" /></Field>
           <Field label="Jenis">
             <Select value={kind} onChange={(event) => setKind(event.target.value)}>
@@ -2645,16 +2657,12 @@ export function LoketStatusPage() {
               <option value="semua">Semua</option>
             </Select>
           </Field>
-          <div className="hidden gap-2 handset:grid handset:grid-cols-2">
-            {[["semua", "Semua"], ["success", "Sukses"], ["pending", "Pending"], ["gagal", "Gagal"]].map(([value, label]) => (
-              <button key={value} type="button" onClick={() => { setStatus(value); setAppliedStatus(value); setPage(1); }} className={`h-11 rounded-xl text-sm font-black ${status === value ? "bg-slate-950 text-white" : "bg-slate-100 text-slate-700"}`}>{label}</button>
-            ))}
-          </div>
           <div className="flex gap-2">
-            <button type="button" onClick={search} className="h-10 rounded-lg bg-amber-500 px-4 text-sm font-bold text-white handset:h-12 handset:flex-1 handset:rounded-2xl">Cari / Refresh</button>
+            <button type="button" onClick={search} className="h-10 rounded-lg bg-amber-500 px-4 text-sm font-bold text-white">Cari / Refresh</button>
             <button type="button" onClick={() => void cleanupTrials()} className="h-10 rounded-lg border border-slate-300 px-3 text-sm font-bold text-slate-700">Bersihkan percobaan</button>
           </div>
         </div>
+        </>
       ) : (
         <div className="grid h-[68px] shrink-0 grid-cols-[1fr_10rem_1fr_auto] items-end gap-2 overflow-hidden px-2 py-1.5 handset:h-auto handset:grid-cols-1 handset:overflow-visible handset:p-3">
           <Field label="ID / nomor pelanggan"><Input value={manualId} onChange={(event) => setManualId(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") search(); }} placeholder="ID pelanggan atau referensi" /></Field>
@@ -2675,21 +2683,25 @@ export function LoketStatusPage() {
       {cleanupNote && <p className="px-3 text-xs font-semibold text-slate-600">{cleanupNote}</p>}
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="hidden space-y-3 p-3 handset:block">
-          {slice.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">{tab === "manual" ? "Isi ID, tanggal, atau produk, lalu tekan Cari struk." : "Belum ada transaksi pada filter ini."}</p>}
+          {slice.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-10 text-center text-sm font-semibold text-slate-500">Belum ada transaksi.</p>}
           {slice.map((sale) => {
             const slip = receiptOf(sale);
+            const tone = sale.status === "success" ? "bg-emerald-100 text-emerald-800" : sale.status === "pending" ? "bg-amber-100 text-amber-800" : "bg-rose-100 text-rose-800";
             return (
-              <article key={sale.id} className="rounded-2xl border border-slate-200 p-3">
+              <article key={sale.id} className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200">
                 <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-black text-slate-900">{slip.product}</p>
-                    <p className="font-mono text-sm">{sale.customerNumber}</p>
-                    <p className="text-sm text-slate-600">{sale.customerName}</p>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-black text-slate-950">{slip.product}</p>
+                    <p className="truncate font-mono text-sm text-slate-700">{sale.customerNumber}</p>
+                    <p className="truncate text-sm text-slate-500">{sale.customerName || "—"}</p>
                   </div>
-                  <p className="text-sm font-black">{formatRupiah(sale.amount)}</p>
+                  <p className="shrink-0 text-sm font-black text-slate-950">{formatRupiah(sale.amount)}</p>
                 </div>
-                <p className="mt-2 text-xs text-slate-500">{statusLabel(sale.status)} · {formatWaktu(sale.createdAt)}</p>
-                <button type="button" onClick={() => reprintOne(sale)} disabled={!canReprint(sale.status)} className="mt-3 h-11 w-full rounded-xl bg-sky-700 text-sm font-black text-white disabled:opacity-40">Cetak Ulang</button>
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  <span className={`rounded-full px-2.5 py-1 text-[11px] font-black ${tone}`}>{statusLabel(sale.status)}</span>
+                  <span className="text-xs font-semibold text-slate-400">{formatWaktu(sale.createdAt)}</span>
+                  <button type="button" onClick={() => reprintOne(sale)} disabled={!canReprint(sale.status)} className="text-sm font-black text-sky-700 disabled:opacity-40">Cetak</button>
+                </div>
               </article>
             );
           })}
@@ -2740,7 +2752,7 @@ export function LoketStatusPage() {
           <button type="button" onClick={() => setPage(Math.min(pageCount, safePage + 1))} disabled={safePage >= pageCount} className="h-7 rounded-md bg-slate-100 px-2 font-semibold text-slate-600 disabled:opacity-40">Berikutnya</button>
         </div>
       </div>
-      <div className="flex h-12 shrink-0 items-center justify-between gap-2 bg-slate-800 px-3 text-white">
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 bg-slate-800 px-3 text-white handset:hidden">
         <div className="text-base font-black">{tab === "manual" ? `${selected.length} transaksi dipilih · Total ${formatRupiah(selectedTotal)}` : `${rows.length} transaksi`}</div>
         {tab === "manual" ? (
           <button type="button" onClick={reprint} disabled={selected.length === 0} className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-bold text-slate-900 disabled:opacity-40">Cetak Ulang ({selected.length})</button>
@@ -3011,7 +3023,7 @@ export function LoketReportPage() {
 }
 
 export function LoketSettingPage() {
-  const { profile } = useAuth();
+  const { profile, signOut } = useAuth();
   const { loketCode } = useLoketRefresh();
   const [panel, setPanel] = useState<"password" | "printer">("password");
   const [phonePanel, setPhonePanel] = useState<"list" | "password" | "printer">("list");
@@ -3030,18 +3042,21 @@ export function LoketSettingPage() {
   const [error, setError] = useState("");
 
   const changePassword = async () => {
-    if (!profile?.username) return;
+    setError("");
+    setMessage("");
+    if (!profile?.username) { setError("Akun loket belum terbaca. Password tidak diubah."); return; }
     if (nextPassword.length < 6 || nextPassword !== confirm) { setError("Password baru minimal 6 karakter dan harus sama dengan konfirmasi."); return; }
-    const email = `${profile.username}@gigamentarinusantara.id`;
+    const email = `${profile.username.trim().toLowerCase()}@gigamentarinusantara.id`;
     const signed = await supabase.auth.signInWithPassword({ email, password: oldPassword });
     if (signed.error) { setError("Password lama tidak sesuai."); return; }
     const updated = await saveOwnAccount({ password: nextPassword });
     if (updated.error) { setError(updated.error); return; }
-    setError("");
-    setMessage("Password berhasil diubah.");
+    sessionStorage.setItem("mentari-password-changed", "1");
     setOldPassword("");
     setNextPassword("");
     setConfirm("");
+    await signOut();
+    window.location.hash = "/loket-login";
   };
 
   const savePrinter = () => {
@@ -3084,7 +3099,10 @@ export function LoketSettingPage() {
     <div className="w-full min-w-0 rounded-md border border-slate-300 bg-white handset:border-0 handset:bg-transparent">
       {phonePanel === "list" && <PhoneSettings onOpenPrinter={() => { setPanel("printer"); setPhonePanel("printer"); }} onOpenPassword={() => { setPanel("password"); setPhonePanel("password"); }} />}
       <div className={phonePanel === "list" ? "handset:hidden" : ""}>
-      <button type="button" onClick={() => setPhonePanel("list")} className="hidden h-12 items-center px-3 text-sm font-black text-slate-800 handset:flex">Kembali</button>
+      <button type="button" onClick={() => setPhonePanel("list")} className="sticky top-0 z-10 hidden h-14 w-full items-center gap-3 border-b border-slate-200 bg-white px-3 text-base font-black text-slate-950 handset:flex">
+        <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-slate-950 text-lg text-white" aria-hidden="true">←</span>
+        Kembali
+      </button>
       <div className="flex flex-wrap gap-2 border-b border-slate-200 p-3 handset:hidden">
         <button onClick={() => setPanel("password")} className={`rounded-md px-3 py-2 text-left text-sm font-black ${panel === "password" ? "bg-sky-700 text-white" : "bg-slate-100 text-slate-700"}`}>Ubah Password</button>
         <button onClick={() => setPanel("printer")} className={`rounded-md px-3 py-2 text-left text-sm font-black ${panel === "printer" ? "bg-sky-700 text-white" : "bg-slate-100 text-slate-700"}`}>Setting Printer</button>
@@ -3189,6 +3207,10 @@ function PhoneSettings({ onOpenPrinter, onOpenPassword }: { onOpenPrinter: () =>
 
   return (
     <div className="hidden space-y-3 py-3 handset:block">
+      <button type="button" onClick={() => { window.location.hash = "/meja"; }} className="flex h-14 w-full items-center gap-3 rounded-2xl bg-white px-3 text-base font-black text-slate-950 shadow-sm ring-1 ring-slate-200">
+        <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-slate-950 text-lg text-white" aria-hidden="true">←</span>
+        Kembali
+      </button>
       <section className="rounded-3xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
         <div className="flex items-center gap-3">
           <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-800"><UserRound size={22} /></span>
@@ -3212,7 +3234,7 @@ function PhoneSettings({ onOpenPrinter, onOpenPassword }: { onOpenPrinter: () =>
       <p className="px-1 text-center text-xs leading-5 text-slate-500">Biometrik dan tampilan gelap hanya tersimpan di HP ini. Saldo, sesi, dan printer tidak diubah.</p>
       {about && (
         <PhoneSheet title="Tentang Aplikasi" onClose={() => setAbout(false)}>
-          <p className="text-sm leading-6 text-slate-700">Mentari Nusantara untuk loket. Android 1.0.4 (build 2). {LOKET_VERSION_LABEL}.</p>
+          <p className="text-sm leading-6 text-slate-700">Mentari Nusantara untuk loket. Android 1.0.6 (build 4). {LOKET_VERSION_LABEL}.</p>
         </PhoneSheet>
       )}
       {removeOpen && (
@@ -3291,9 +3313,14 @@ function PhonePrinter({ preview, onTest, onSave }: { preview: string; onTest: ()
 
   return (
     <section className="hidden space-y-3 handset:block">
-      <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+      <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3">
         <div className="mb-2 flex items-center gap-2 text-sm font-black text-slate-900"><Printer size={18} /> Pratinjau struk</div>
-        <pre className="max-h-64 overflow-auto rounded-xl bg-white p-3 text-[12px] leading-5 text-slate-950" style={{ fontFamily: "Consolas, 'Courier New', Courier, monospace" }}>{preview || "Pratinjau belum tersedia."}</pre>
+        <div className="max-h-80 space-y-1 overflow-y-auto rounded-xl bg-white p-3">
+          {(preview || "Pratinjau belum tersedia.").split("\n").map((line, index) => (
+            <p key={`${index}-${line}`} className="break-words text-sm leading-5 text-slate-950">{line || "\u00a0"}</p>
+          ))}
+        </div>
+        <button type="button" onClick={() => downloadReceiptPdf("pratinjau-struk.pdf", preview.split("\n"))} className="mt-3 h-11 w-full rounded-xl bg-slate-950 text-sm font-black text-white">Simpan PDF</button>
       </div>
       <div className="rounded-2xl border border-slate-200 p-3">
         <div className="mb-2 flex items-center gap-2 text-sm font-black text-slate-900"><Bluetooth size={18} /> Printer Bluetooth</div>

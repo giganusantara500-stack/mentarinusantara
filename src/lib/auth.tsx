@@ -37,8 +37,11 @@ export async function saveOwnAccount(input: { city?: string; password?: string; 
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify(input),
     });
-    const body = await response.json().catch(() => null) as { error?: string } | null;
+    const body = await response.json().catch(() => null) as { error?: string; passwordChanged?: boolean } | null;
     if (!response.ok) return { error: body?.error || "Profil gagal disimpan." };
+    if (input.password && body?.passwordChanged !== true) {
+      return { error: body?.error || "Password baru belum tersimpan. Password lama tetap berlaku." };
+    }
     return {};
   } catch {
     return { error: "Server belum menjawab. Profil tidak diubah." };

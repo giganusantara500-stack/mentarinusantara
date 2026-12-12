@@ -520,26 +520,54 @@ export async function updateSelf(authorization: string, input: Record<string, un
   if (city !== undefined) metadata.city = city;
   if (mfaEnabled !== undefined) metadata.mfa_enabled = mfaEnabled;
   if (mfaStatus !== undefined) metadata.mfa_status = mfaStatus;
-  const payload: Record<string, unknown> = {};
-  if (city !== undefined || mfaEnabled !== undefined || mfaStatus !== undefined) payload.user_metadata = metadata;
-  if (password) payload.password = password;
-  const saved = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${user.id}`, {
-    method: "PUT",
-    headers,
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(8_000),
-  });
-  if (!saved.ok) return { status: 502, body: { error: "Perubahan profil belum tersimpan. Coba lagi." } };
-  if (city !== undefined) {
+  let passwordChanged = false;
+  if (password) {
+    const rpc = await fetch(`${env.supabaseUrl}/rest/v1/rpc/admin_set_user_password`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ p_user_id: user.id, p_password: password }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const rpcBody = await readJson(rpc) as { message?: string; error?: string } | null;
+    if (!rpc.ok) {
+      const message = rpcBody?.message || rpcBody?.error || "Password gagal disimpan.";
+      return { status: 502, body: { error: message } };
+    }
+    const email = typeof row.email === "string" && row.email.includes("@") ? row.email : user.email;
+    if (!email) return { status: 502, body: { error: "Email login kosong, jadi password baru tidak dipakai." } };
+    const check = await fetch(`${env.supabaseUrl}/auth/v1/token?grant_type=password`, {
+      method: "POST",
+      headers: { apikey: env.anonKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!check.ok) return { status: 502, body: { error: "Password baru belum diterima login. Password lama tetap berlaku." } };
+    passwordChanged = true;
+    metadata.must_change_password = false;
+  }
+  const metadataChanged = city !== undefined || mfaEnabled !== undefined || mfaStatus !== undefined || passwordChanged;
+  if (metadataChanged) {
+    const saved = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${user.id}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ user_metadata: metadata }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!saved.ok && !passwordChanged) return { status: 502, body: { error: "Perubahan profil belum tersimpan. Coba lagi." } };
+  }
+  if (city !== undefined || passwordChanged) {
+    const profilePatch: Record<string, unknown> = {};
+    if (city !== undefined) profilePatch.city = city;
+    if (passwordChanged) profilePatch.must_change_password = false;
     await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${user.id}`, {
       method: "PATCH",
       headers: { ...headers, Prefer: "return=minimal" },
-      body: JSON.stringify({ city }),
+      body: JSON.stringify(profilePatch),
       signal: AbortSignal.timeout(4_000),
     }).catch(() => undefined);
   }
   sessionCache.delete(token);
-  return { status: 200, body: { ok: true } };
+  return { status: 200, body: { ok: true, passwordChanged } };
 }
 
 export async function assignOwnRole(_authorization: string, _requested: string, _env: Env) {

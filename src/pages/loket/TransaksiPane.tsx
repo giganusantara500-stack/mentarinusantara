@@ -10,7 +10,7 @@ import { ADMIN_BANK_EVENT, ADMIN_FEES, BILLER_ADMIN, loadPlnAdmin, lockedPrepaid
 import { BILLER_CATEGORIES, faceValue, findCatalogItem, productsFor } from "@/lib/billerCatalog";
 import { applyGroupAdmin, expandBillRows, payGroups } from "@/lib/billQueue";
 import { keepMeter, meterReading } from "@/lib/meterReading";
-import { loadPrinterSettings, printReceipts, printsDirect, type ReceiptBill } from "@/lib/printer";
+import { downloadReceiptPdf, loadPrinterSettings, printReceipts, printsDirect, type ReceiptBill } from "@/lib/printer";
 import { apiUrl } from "@/lib/apiBase";
 import { peekLoketSales, rememberLoketSales } from "@/lib/loketSalesCache";
 import { PENDING_HOLD_MS } from "@/lib/pendingWindow";
@@ -65,6 +65,10 @@ interface CartRow {
   name: string;
   period: string;
   meter: string;
+  meterNumber?: string;
+  idpel?: string;
+  kwh?: string;
+  detail?: string;
   stand?: string;
   tarif?: string;
   daya?: string;
@@ -439,6 +443,7 @@ export function LoketTransaksiPage() {
   const [taxYear, setTaxYear] = useState(String(new Date().getFullYear()));
   const [number, setNumber] = useState("");
   const [cart, setCart] = useState<CartRow[]>([]);
+  const [paidPhone, setPaidPhone] = useState<ReceiptBill[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
   const [storedGroups, setStoredGroups] = useState<unknown[]>([]);
   const [reprintId, setReprintId] = useState("");
@@ -624,7 +629,7 @@ export function LoketTransaksiPage() {
       return;
     }
     const body = await response.json().catch(() => ({}));
-    const bill = body.bill as { customerName?: string; period?: string; amount?: number; denda?: number; adminFee?: number; collfee?: number; total?: number; lines?: unknown; stand?: string; tarif?: string; daya?: string } | undefined;
+    const bill = body.bill as { customerName?: string; period?: string; amount?: number; denda?: number; adminFee?: number; collfee?: number; total?: number; lines?: unknown; stand?: string; tarif?: string; daya?: string; meterNumber?: string; idpel?: string; kwh?: string; receipt?: string; serial?: string; provider?: string } | undefined;
     if (body.statusText === "paid") {
       setError(body.message || "Tagihan sudah lunas.");
       inquiring.current = false;
@@ -658,7 +663,7 @@ export function LoketTransaksiPage() {
       collfee: Number(bill.collfee) || 0,
     });
     const read = keepMeter({ tarif: bill.tarif, daya: bill.daya, stand: bill.stand }, meterReading(bill));
-    const shared = { payKey: refId, providerRef: refId, provider: String(body.provider || body.billerUsed || ""), sku, category: activeCategory, product: activeProduct, customerId: customer, name, meter, stand: read.stand, tarif: read.tarif, daya: read.daya, providerCost };
+    const shared = { payKey: refId, providerRef: refId, provider: String(body.provider || body.billerUsed || bill.provider || ""), sku, category: activeCategory, product: activeProduct, customerId: customer, name, meter, meterNumber: String(bill.meterNumber || ""), idpel: String(bill.idpel || ""), kwh: String(bill.kwh || ""), detail: String(bill.receipt || bill.serial || ""), stand: read.stand, tarif: read.tarif, daya: read.daya, providerCost };
     const built: CartRow[] = slices.map((slice, index) => ({
       ...shared,
       key: `${refId}:${canonicalPeriods(slice.period).join("-") || index}`,
@@ -930,7 +935,10 @@ export function LoketTransaksiPage() {
     }
     if (draftRef.current !== generation) return;
     dropDone();
-    if (paid.length > 0) printPaid(paid);
+    if (paid.length > 0) {
+      setPaidPhone(paid.map((sale) => receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, salesRef.current, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)))));
+      printPaid(paid);
+    }
     setError(stopped || "");
     if (pendingKey) setPendingRef(pendingKey);
     requestRefresh();
@@ -1148,46 +1156,23 @@ export function LoketTransaksiPage() {
         <div className="min-h-0 flex-1 overflow-auto">
           {mode === "bayar" ? (
             <div className="hidden space-y-3 p-3 handset:block">
-              {rows.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">Belum ada tagihan. Lakukan Inquiry.</p>}
+              {paidPhone.map((bill) => (
+                <PhoneSlip key={`paid-${bill.ref || bill.id}`} title="Struk pelunasan" lines={slipLines(bill)} onPdf={() => downloadReceiptPdf(`struk-${bill.id || "mentari"}.pdf`, slipLines(bill))} onPrint={() => printReceipts(loadPrinterSettings(loketCode), [bill], `${loketCode} - ${loketName}`)} />
+              ))}
+              {rows.length === 0 && paidPhone.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">Belum ada tagihan. Lakukan Inquiry.</p>}
               {rows.map((row) => {
                 const name = customerLabel(row.customerId, row.name, sales, profile?.id || "", namesFromGroups(row.customerId, storedGroups));
-                const lines = [
-                  ["Produk", `${row.category} ${row.product}`],
-                  ["ID Pelanggan", row.customerId],
-                  ["Nama Pelanggan", name],
-                  ["Periode", periodLine(row.meter, row.period)],
-                  ["Tagihan", formatRupiah(row.amount)],
-                  ["Admin", formatRupiah(row.admin)],
-                  ["Denda", formatRupiah(row.denda)],
-                ];
-                return (
-                  <article key={row.key} className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
-                    {lines.map(([label, value]) => (
-                      <div key={label} className="flex items-start justify-between gap-3 border-b border-slate-100 py-2 text-sm last:border-0">
-                        <span className="text-slate-500">{label}</span>
-                        <span className="max-w-[60%] break-words text-right font-bold text-slate-900">{value}</span>
-                      </div>
-                    ))}
-                    <div className="mt-2 flex items-center justify-between rounded-xl bg-slate-950 px-3 py-3 text-white">
-                      <span className="text-xs font-bold uppercase">Total</span>
-                      <span className="text-lg font-black">{formatRupiah(row.total)}</span>
-                    </div>
-                  </article>
-                );
+                const bill: ReceiptBill = { id: row.customerId, idpel: row.idpel, meter: row.meterNumber || row.meter, kwh: row.kwh, detail: row.detail, name, product: `${row.category} ${row.product}`, period: row.period, tagihan: row.amount, admin: row.admin, denda: row.denda, total: row.total, tarif: row.tarif, daya: row.daya, stand: row.stand, ref: row.providerRef, at: new Date().toISOString() };
+                return <PhoneSlip key={row.key} title="Informasi tagihan" lines={slipLines(bill)} onPdf={() => downloadReceiptPdf(`tagihan-${row.customerId}.pdf`, slipLines(bill))} onPrint={() => printReceipts(loadPrinterSettings(loketCode), [bill], `${loketCode} - ${loketName}`)} />;
               })}
             </div>
           ) : (
             <div className="hidden space-y-3 p-3 handset:block">
               {reprintHits.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">Isi nomor, tanggal, atau produk, lalu tekan CEK.</p>}
-              {reprintHits.map((sale) => (
-                <article key={sale.id} className="rounded-2xl border border-slate-200 p-3">
-                  <p className="text-sm font-black text-slate-900">{sale.product}</p>
-                  <p className="mt-1 font-mono text-sm">{sale.customerNumber}</p>
-                  <p className="text-sm text-slate-600">{customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups))}</p>
-                  <p className="mt-2 text-lg font-black">{formatRupiah(sale.amount)}</p>
-                  <button type="button" onClick={() => printSale(sale)} className="mt-3 h-11 w-full rounded-xl bg-sky-700 text-sm font-black text-white">Cetak Ulang</button>
-                </article>
-              ))}
+              {reprintHits.map((sale) => {
+                const bill = receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)));
+                return <PhoneSlip key={sale.id} title={paymentLabel(sale.status)} lines={slipLines(bill)} onPdf={() => downloadReceiptPdf(`struk-${sale.customerNumber}.pdf`, slipLines(bill))} onPrint={() => printSale(sale)} />;
+              })}
             </div>
           )}
           {mode === "bayar" ? (
@@ -1263,5 +1248,53 @@ export function LoketTransaksiPage() {
         </div>
       </section>
     </div>
+  );
+}
+
+function filled(value: string | number | undefined) {
+  const text = String(value ?? "").trim();
+  return text && text !== "—" && text !== "undefined" ? text : "";
+}
+
+function slipLines(bill: ReceiptBill) {
+  const meter = filled(bill.meter);
+  const idpel = filled(bill.idpel);
+  const power = [filled(bill.tarif), filled(bill.daya)].filter(Boolean).join(" / ");
+  const rows: [string, string][] = [
+    ["Produk", filled(bill.product)],
+    ["Referensi", filled(bill.ref)],
+    ["ID Pelanggan", filled(bill.id)],
+    ["IDPEL", idpel && idpel !== filled(bill.id) ? idpel : ""],
+    ["Nomor Meter", meter && meter !== filled(bill.id) && meter !== idpel ? meter : ""],
+    ["Nama Pelanggan", filled(bill.name)],
+    ["Tarif / Daya", power],
+    ["Stand", filled(bill.stand)],
+    ["Periode", filled(bill.period)],
+    ["Pemakaian", filled(bill.kwh) ? `${filled(bill.kwh)} kWh` : ""],
+    ["Detail", filled(bill.detail)],
+    ["Tagihan", formatRupiah(bill.tagihan)],
+    ["Admin Bank", formatRupiah(bill.admin)],
+    ["Denda", bill.denda ? formatRupiah(bill.denda) : ""],
+    ["Token / SN", filled(bill.sn)],
+    ["Total Bayar", formatRupiah(bill.total)],
+  ];
+  return rows.filter((pair): pair is [string, string] => Boolean(pair[1]));
+}
+
+function PhoneSlip({ title, lines, onPdf, onPrint }: { title: string; lines: [string, string][]; onPdf: () => void; onPrint: () => void }) {
+  return (
+    <article className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+      <p className="text-xs font-black uppercase tracking-wide text-amber-700">{title}</p>
+      {lines.map(([label, value]) => (
+        <div key={`${label}-${value}`} className="flex items-start justify-between gap-3 border-b border-slate-100 py-2 text-sm last:border-0">
+          <span className="shrink-0 text-slate-500">{label}</span>
+          <span className="min-w-0 break-words text-right font-bold text-slate-950">{value}</span>
+        </div>
+      ))}
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <button type="button" onClick={onPdf} className="h-11 rounded-xl bg-slate-950 text-sm font-black text-white">Simpan PDF</button>
+        <button type="button" onClick={onPrint} className="h-11 rounded-xl bg-amber-400 text-sm font-black text-slate-950">Cetak</button>
+      </div>
+    </article>
   );
 }

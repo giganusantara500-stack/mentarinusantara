@@ -1057,3 +1057,51 @@ function queueThermalPrint(text: string) {
   });
   return true;
 }
+
+function pdfEscape(value: string) {
+  return value.replace(/[^\x20-\x7E]/g, " ").replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+}
+
+function pdfBytes(lines: string[]) {
+  const commands = ["BT", "/F1 11 Tf", "36 800 Td", "15 TL"];
+  for (const line of lines.slice(0, 42)) commands.push(`(${pdfEscape(line).slice(0, 86)}) Tj`, "T*");
+  commands.push("ET");
+  const stream = commands.join("\n");
+  const objects = [
+    "1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n",
+    "2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n",
+    "3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>endobj\n",
+    `4 0 obj<< /Length ${stream.length} >>stream\n${stream}\nendstream\nendobj\n`,
+    "5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj\n",
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const object of objects) {
+    offsets.push(body.length);
+    body += object;
+  }
+  const xref = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let index = 1; index < offsets.length; index += 1) body += `${String(offsets[index]).padStart(10, "0")} 00000 n \n`;
+  body += `trailer<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return new TextEncoder().encode(body);
+}
+
+export function downloadReceiptPdf(name: string, lines: [string, string][] | string[]) {
+  const text = lines.map((line) => Array.isArray(line) ? `${line[0]}: ${line[1]}` : line).map((line) => line.trim()).filter(Boolean);
+  const file = new File([pdfBytes(["MENTARI NUSANTARA", ...text])], name.endsWith(".pdf") ? name : `${name}.pdf`, { type: "application/pdf" });
+  const share = navigator.share?.bind(navigator);
+  if (share && navigator.canShare?.({ files: [file] })) {
+    void share({ files: [file], title: "Struk Mentari Nusantara" }).catch(() => {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(file);
+      link.download = file.name;
+      link.click();
+    });
+    return;
+  }
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(file);
+  link.download = file.name;
+  link.click();
+}

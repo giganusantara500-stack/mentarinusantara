@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { dbRoleToAppRole, mfaIssuer, saveOwnAccount, useAuth } from "@/lib/auth";
+import { LOKET_LOGIN, MONITOR_LOGIN } from "@/lib/access";
 import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/Form";
 import { Modal } from "@/components/ui/Modal";
@@ -92,11 +93,14 @@ export function SecurityPage() {
     setPwdLoading(false);
     if (error) {
       setPwdError(error);
-    } else {
-      setPwdSuccess(true);
-      setNewPwd(""); setConfirmPwd("");
-      setTimeout(() => setPwdSuccess(false), 3000);
+      setPwdSuccess(false);
+      return;
     }
+    sessionStorage.setItem("mentari-password-changed", "1");
+    setNewPwd("");
+    setConfirmPwd("");
+    await signOut();
+    window.location.hash = appRole === "loket" ? LOKET_LOGIN : MONITOR_LOGIN;
   };
 
   return (
