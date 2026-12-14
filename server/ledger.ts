@@ -236,7 +236,52 @@ export async function listTickets(env: LedgerEnv, actorId: string) {
 export async function listMutations(env: LedgerEnv, actorId: string) {
   const desk = await resolveDeskWallet(env, actorId);
   const result = await ledgerApi(env, "mutations", desk.walletId);
-  return result.mutations ?? [];
+  return annotateMutationActors(env, result.mutations ?? []);
+}
+
+async function annotateMutationActors(env: LedgerEnv, rows: FundMutation[]) {
+  if (!env.supabaseUrl || !env.serviceRoleKey || rows.length === 0) return rows;
+  const pending = rows.filter((row) => row.direction === "debit" && accountIdPattern.test(row.ticketId || "") && !String(row.note || "").includes("petugas ")).slice(0, 120);
+  const ids = [...new Set(pending.map((row) => row.ticketId))];
+  if (ids.length === 0) return rows;
+  try {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=in.(${ids.join(",")})&select=id,user_id,operator_id,provider_response`, {
+      headers: serviceHeaders(env),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const sales = await response.json().catch(() => null) as { id?: string; user_id?: string; operator_id?: string; provider_response?: { actor?: unknown; origin?: unknown } | null }[] | null;
+    if (!response.ok || !Array.isArray(sales)) return rows;
+    const operatorIds = [...new Set(sales.map((sale) => sale.operator_id).filter((id): id is string => typeof id === "string" && accountIdPattern.test(id)))];
+    const names = new Map<string, string>();
+    if (operatorIds.length > 0) {
+      const people = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=in.(${operatorIds.join(",")})&select=id,username`, {
+        headers: serviceHeaders(env),
+        signal: AbortSignal.timeout(8_000),
+      });
+      const profiles = await people.json().catch(() => null) as { id?: string; username?: string }[] | null;
+      if (people.ok && Array.isArray(profiles)) {
+        for (const profile of profiles) {
+          if (profile.id && profile.username) names.set(profile.id, profile.username);
+        }
+      }
+    }
+    const bySale = new Map(sales.flatMap((sale) => sale.id ? [[sale.id, sale] as const] : []));
+    return rows.map((row) => {
+      const sale = bySale.get(row.ticketId);
+      if (!sale) return row;
+      const operatorId = typeof sale.operator_id === "string" ? sale.operator_id : "";
+      const wallet = typeof sale.user_id === "string" ? sale.user_id : "";
+      const actor = names.get(operatorId) || (typeof sale.provider_response?.actor === "string" ? sale.provider_response.actor : "");
+      const origin = saleOrigin(sale.provider_response?.origin);
+      const mark = [actor ? `petugas ${actor}` : "", origin ? `asal ${origin}` : ""].filter(Boolean).join(" · ");
+      const note = String(row.note || "");
+      const actorId = operatorId && operatorId !== wallet ? operatorId : row.actorId;
+      if (!mark || note.includes(mark)) return actorId === row.actorId ? row : { ...row, actorId };
+      return { ...row, actorId, note: note ? `${note} · ${mark}` : mark };
+    });
+  } catch {
+    return rows;
+  }
 }
 
 export async function readNetworkSales(env: LedgerEnv, actorId: string): Promise<{ sales: LoketSale[] | null; error?: string; status: number }> {
@@ -336,6 +381,35 @@ export async function resolveDeskWallet(env: LedgerEnv, userId: string) {
   return { walletId, operatorId: userId, ownerUsername, actorUsername };
 }
 
+async function stampFundActor(env: LedgerEnv, saleId: string, operatorId: string, walletId: string, actorName: string, origin: string) {
+  const mark = [actorName ? `petugas ${actorName}` : "", origin ? `asal ${origin}` : ""].filter(Boolean).join(" · ");
+  if (!mark && operatorId === walletId) return;
+  try {
+    const read = await fetch(`${env.supabaseUrl}/rest/v1/fund_entries?ticket_id=eq.${saleId}&select=id,note,actor_id`, {
+      headers: serviceHeaders(env),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const rows = await read.json().catch(() => null) as { id?: string; note?: string; actor_id?: string }[] | null;
+    if (!read.ok || !Array.isArray(rows)) return;
+    for (const entry of rows) {
+      if (!entry?.id) continue;
+      const note = typeof entry.note === "string" ? entry.note : "";
+      const patch: Record<string, unknown> = {};
+      if (operatorId && operatorId !== walletId && entry.actor_id !== operatorId) patch.actor_id = operatorId;
+      if (mark && !note.includes(mark)) patch.note = note ? `${note} · ${mark}` : mark;
+      if (Object.keys(patch).length === 0) continue;
+      await fetch(`${env.supabaseUrl}/rest/v1/fund_entries?id=eq.${entry.id}`, {
+        method: "PATCH",
+        headers: serviceHeaders(env, "return=minimal"),
+        body: JSON.stringify(patch),
+        signal: AbortSignal.timeout(8_000),
+      });
+    }
+  } catch {
+    return;
+  }
+}
+
 async function stampSaleOperator(env: LedgerEnv, walletId: string, operatorId: string, clientRef: string, actorName: string, origin: string) {
   if (!env.supabaseUrl || !env.serviceRoleKey || !clientRef) return;
   const encoded = encodeURIComponent(clientRef);
@@ -358,14 +432,17 @@ async function stampSaleOperator(env: LedgerEnv, walletId: string, operatorId: s
       if (name && typeof meta.actor !== "string") meta.actor = name;
       if (place && typeof meta.origin !== "string") meta.origin = place;
       if (meta.actor !== current.actor || meta.origin !== current.origin) patch.provider_response = meta;
-      if (Object.keys(patch).length === 0) return;
-      const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=eq.${row.id}`, {
-        method: "PATCH",
-        headers: serviceHeaders(env, "return=minimal"),
-        body: JSON.stringify(patch),
-        signal: AbortSignal.timeout(8_000),
-      });
-      if (response.ok) return;
+      if (Object.keys(patch).length > 0) {
+        const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=eq.${row.id}`, {
+          method: "PATCH",
+          headers: serviceHeaders(env, "return=minimal"),
+          body: JSON.stringify(patch),
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (!response.ok) continue;
+      }
+      await stampFundActor(env, row.id, operatorId, walletId, name, place);
+      return;
     } catch {
       return;
     }

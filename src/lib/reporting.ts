@@ -17,6 +17,7 @@ export interface ReportLine {
   operatorId: string;
   operatorCode: string;
   origin: string;
+  submitraName: string;
   submitraId: string | null;
   mitraId: string | null;
   superAdminId: string | null;
@@ -153,6 +154,7 @@ export function normalizeLine(raw: Record<string, unknown>): ReportLine {
     operatorId: text(raw.operatorId || raw.loketId),
     operatorCode: text(raw.operatorCode),
     origin: text(raw.origin),
+    submitraName: text(raw.submitraName),
     submitraId: text(raw.submitraId) || null,
     mitraId: text(raw.mitraId) || null,
     superAdminId: text(raw.superAdminId) || null,
@@ -184,6 +186,7 @@ export function withDirectory(lines: ReportLine[], profiles: Profile[]) {
       loketName: line.loketName || (loket ? profileLabel(loket) : line.loketName),
       operatorCode: line.operatorCode || loket?.username || loket?.loket_code || "",
       origin: line.origin,
+      submitraName: line.submitraName || (owners.submitra ? profileLabel(owners.submitra) : ""),
       mitraId: line.mitraId || owners.mitra?.id || null,
       submitraId: line.submitraId || owners.submitra?.id || null,
     };
@@ -275,9 +278,9 @@ export function groupLines(lines: ReportLine[], mode: "tanggal" | "loket" | "lay
     const label = mode === "tanggal"
       ? key
       : mode === "loket"
-        ? [line.loketCode, line.loketName].filter(Boolean).join(" - ") || "Loket"
+        ? [line.loketCode, line.loketName, line.submitraName, line.picName].filter(Boolean).join(" · ") || "Loket"
         : mode === "petugas"
-          ? [line.operatorCode, line.origin].filter(Boolean).join(" · ") || "Petugas"
+          ? [line.operatorCode, line.origin, line.loketCode || line.loketName, line.submitraName, line.picName].filter(Boolean).join(" · ") || "Petugas"
           : line.category || "Lainnya";
     const current = grouped.get(key) ?? { label, lembar: 0, tagihan: 0, admin: 0, denda: 0, fee: 0, total: 0 };
     current.lembar += line.lembar;

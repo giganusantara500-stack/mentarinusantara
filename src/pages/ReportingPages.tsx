@@ -332,16 +332,16 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
   const exportRows = () => {
     downloadCsv(
       "detail-transaksi.csv",
-      ["ID PIC", "Nama PIC", "Kode Loket", "Nama Loket", "Petugas", "Asal", "Reference No", "Switcher Ref", "Token", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Fee", "Total", "Waktu Transaksi"],
+      ["ID PIC", "Nama PIC", "Sub Mitra", "Kode Loket", "Loket Induk", "Petugas", "Asal", "Reference No", "Switcher Ref", "Token", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Fee", "Total", "Waktu Transaksi"],
       filtered.map((row) => [
-        row.picId, row.picName, row.loketCode, row.loketName, row.operatorCode, row.origin, row.referenceNo, row.switcherRef, row.token, row.qrisReference,
+        row.picId, row.picName, row.submitraName, row.loketCode, row.loketName, row.operatorCode, row.origin, row.referenceNo, row.switcherRef, row.token, row.qrisReference,
         row.productCode, row.productName, statusLabel[row.status] || row.status, row.customerNumber, row.customerName, row.period,
         row.tagihan, row.harga, row.admin, row.denda, row.fee, row.total, formatWaktu(row.at),
       ]),
     );
   };
 
-  const heads = ["ID PIC", "Nama PIC", "Kode Loket", "Nama Loket", "Petugas", "Asal", "Reference No", "Switcher Ref", "Token", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Fee", "Total", "Waktu Transaksi", "Action"];
+  const heads = ["ID PIC", "Nama PIC", "Sub Mitra", "Kode Loket", "Loket Induk", "Petugas", "Asal", "Reference No", "Switcher Ref", "Token", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Fee", "Total", "Waktu Transaksi", "Action"];
 
   return (
     <PageContainer>
@@ -418,6 +418,7 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
                 <tr key={row.id} className="border-t border-slate-100">
                   <td className="whitespace-nowrap px-2 py-2 font-mono">{row.picId || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2">{row.picName || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{row.submitraName || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2 font-mono">{row.loketCode || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2">{row.loketName || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2 font-mono font-semibold">{row.operatorCode || "—"}</td>
@@ -459,7 +460,7 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
         )}
         {trailLine && (
           <p className="mb-3 text-xs text-slate-500">
-            {statusLabel[trailLine.status] || trailLine.status || "—"} · Loket {trailLine.loketCode || "—"} {trailLine.loketName || ""} · Petugas {trailLine.operatorCode || "—"}{trailLine.origin ? ` · ${trailLine.origin}` : ""} · Mitra {trailLine.picName || "—"} · {formatRupiah(trailLine.total)} · Fee {formatRupiah(trailLine.fee)}{trailLine.token ? ` · Token ${trailLine.token}` : ""}
+            {statusLabel[trailLine.status] || trailLine.status || "—"} · Loket induk {trailLine.loketCode || "—"} {trailLine.loketName || ""} · Sub Mitra {trailLine.submitraName || "—"} · Petugas {trailLine.operatorCode || "—"}{trailLine.origin ? ` · ${trailLine.origin}` : ""} · Mitra {trailLine.picName || "—"} · {formatRupiah(trailLine.total)} · Fee {formatRupiah(trailLine.fee)}{trailLine.token ? ` · Token ${trailLine.token}` : ""}
           </p>
         )}
         <div className="max-h-80 overflow-auto">

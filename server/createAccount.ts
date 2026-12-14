@@ -670,45 +670,55 @@ export async function resetAccountPassword(authorization: string, userId: string
   const rows = await profiles.json();
   const callerProfile = Array.isArray(rows) ? rows.find((row) => row.id === caller.id) : null;
   const target = Array.isArray(rows) ? rows.find((row) => row.id === userId) : null;
-  const callerRole = callerProfile?.role === "sub_mitra" ? "submitra" : callerProfile?.role;
-  const targetRole = target?.role === "sub_mitra" ? "submitra" : target?.role;
+  const callerRole = normalizeRole(String(callerProfile?.role || ""));
+  const targetRole = normalizeRole(String(target?.role || ""));
   if (!callerProfile || callerProfile.is_active === false || !target) {
     return { status: 403, body: { error: "Akun tidak dapat diatur." } };
   }
   const targetAuth = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${userId}`, { headers });
   const targetUser = await targetAuth.json().catch(() => null);
-  const parentId = targetUser?.user_metadata?.parent_id as string | undefined;
-  let parentOfParent: string | undefined;
+  if (!targetAuth.ok) return { status: 502, body: { error: "Data login akun tidak terbaca. Password tidak diubah." } };
+  const targetMeta = authMeta(targetUser);
+  const parentId = clean(target?.parent_id) || clean(targetMeta.parent_id);
+  let parentOfParent = "";
   if (parentId) {
+    const parentProfile = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${parentId}&select=parent_id`, { headers });
+    const parentRows = await parentProfile.json().catch(() => null);
+    const parentRow = Array.isArray(parentRows) ? parentRows[0] : null;
     const parentAuth = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${parentId}`, { headers });
-    const parentUser = await parentAuth.json().catch(() => null);
-    parentOfParent = parentUser?.user_metadata?.parent_id;
+    const parentMeta = authMeta(await parentAuth.json().catch(() => null));
+    parentOfParent = clean(parentRow?.parent_id) || clean(parentMeta.parent_id);
   }
   const allowed = callerRole === "super_admin"
     ? targetRole === "mitra" || targetRole === "submitra" || targetRole === "loket"
     : callerRole === "mitra"
-      ? (targetRole === "submitra" && parentId === caller.id) || (targetRole === "loket" && (parentId === caller.id || parentOfParent === caller.id))
+      ? (targetRole === "submitra" && parentId === caller.id) || (targetRole === "loket" && (parentId === caller.id || parentOfParent === caller.id || clean(target?.mitra_id) === caller.id))
       : callerRole === "submitra" && targetRole === "loket" && parentId === caller.id;
   if (!allowed) return { status: 403, body: { error: "Anda hanya dapat mereset akun di bawah jaringan Anda." } };
 
   const bytes = new Uint8Array(6);
   crypto.getRandomValues(bytes);
   const tempPassword = Array.from(bytes, (byte) => String(byte % 10)).join("");
+  await ensureCollectivesOffToken(env, userId);
   const updated = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${userId}`, {
     method: "PUT",
     headers,
-    body: JSON.stringify({ password: tempPassword }),
+    body: JSON.stringify({
+      password: tempPassword,
+      user_metadata: metadataForAuth(userId, targetMeta, { must_change_password: true }),
+    }),
   });
   if (!updated.ok) {
     const detail = await updated.json().catch(() => null);
-    return { status: 500, body: { error: detail?.msg || detail?.message || "Password gagal diperbarui." } };
+    return { status: 500, body: { error: detail?.msg || detail?.message || detail?.error_description || "Password gagal disimpan di database." } };
   }
   await markMustChangePassword(env, userId);
-  const contactEmail = typeof targetUser?.user_metadata?.contact_email === "string" ? targetUser.user_metadata.contact_email.trim() : "";
-  const authEmail = typeof targetUser?.email === "string" ? targetUser.email.trim() : "";
+  const contactEmail = clean(targetMeta.contact_email);
+  const nestedUser = targetUser && typeof targetUser === "object" ? (targetUser as { email?: string; user?: { email?: string } }) : null;
+  const authEmail = clean(nestedUser?.email) || clean(nestedUser?.user?.email);
   const recipient = contactEmail || (authEmail.endsWith("@gigamentarinusantara.id") ? "" : authEmail);
-  const name = targetUser?.user_metadata?.full_name || target?.username || "Pengguna";
-  const username = typeof targetUser?.user_metadata?.username === "string" ? targetUser.user_metadata.username : "";
+  const name = clean(targetMeta.full_name) || clean(target?.full_name) || clean(target?.username) || "Pengguna";
+  const username = clean(targetMeta.username) || clean(target?.username);
   const apiKey = (env.resendApiKey || readDotEnv("RESEND_API_KEY")).trim();
   if (!apiKey || !recipient) {
     return {
@@ -739,7 +749,7 @@ export async function resetAccountPassword(authorization: string, userId: string
     status: 200,
     body: {
       success: true,
-      temp_password: mailed.sent ? null : tempPassword,
+      temp_password: tempPassword,
       email_sent: mailed.sent,
       email_error: mailed.sent ? null : mailed.error,
     },

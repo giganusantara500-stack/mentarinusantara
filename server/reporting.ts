@@ -169,6 +169,7 @@ export function lineFromTransaction(row: Record<string, unknown>, people: Map<st
     operatorId,
     operatorCode: operator?.username || operator?.loket_code || text(meta.actor),
     origin: text(meta.origin),
+    submitraName: labelOf(people.get(submitraId)),
     submitraId: submitraId || null,
     mitraId: mitraId || null,
     superAdminId: superAdminId || null,

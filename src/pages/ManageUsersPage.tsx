@@ -61,13 +61,6 @@ interface CreatedAccount {
   mfaActive: boolean;
 }
 
-function plainResetEmailError(value: unknown) {
-  let text = typeof value === "string" ? value.trim() : "";
-  if (/<!doctype|<html/i.test(text)) text = "Layanan email menolak pengiriman.";
-  if (/\.env|belum ada di file/i.test(text)) text = "Pengiriman email ditolak oleh layanan email Supabase.";
-  return text || "Email belum terkirim. Fungsi tidak memberi alasan.";
-}
-
 async function invokePayload(data: unknown, error: unknown) {
   if (data && typeof data === "object") return data as Record<string, unknown>;
   const context = (error as { context?: Response })?.context;
@@ -548,17 +541,20 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
     if (!confirmReset) return;
     const email = confirmReset.email.trim().toLowerCase();
     setBusy(true);
-    const { data, error } = await supabase.functions.invoke("reset-password-temp", {
-      body: { email, user_id: confirmReset.id },
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token ?? "";
+    const response = await fetch(apiUrl("/api/reset-password"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ userId: confirmReset.id }),
     });
-    const payload = await invokePayload(data, error);
+    const parsed = await readApiJson<{ error?: string; temp_password?: string; email?: string; email_sent?: boolean }>(response);
+    const payload = parsed.body;
     setBusy(false);
     const tempPassword = typeof payload?.temp_password === "string" ? payload.temp_password : "";
-    if (!tempPassword) {
-      const detail = payload?.error
-        ? plainResetEmailError(payload.error)
-        : "Reset password gagal. Fungsi tidak mengembalikan password sementara.";
-      console.error("Reset password gagal:", payload ?? error);
+    if (!response.ok || !tempPassword) {
+      const detail = payload?.error || parsed.error || "Reset password gagal. Password di database tidak berubah.";
+      console.error("Reset password gagal:", payload);
       alert(detail);
       return;
     }
@@ -681,7 +677,12 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
   const saldoColumn: Column<Profile> = {
     key: "saldo",
     header: "Saldo",
-    render: (p) => <span className="text-sm font-semibold text-slate-800" title={p.wallet_owner_username ? `Saldo yang sama dengan ${p.wallet_owner_username}` : undefined}>{formatRupiah(shownBalance(p))}</span>,
+    render: (p) => (
+      <div title={p.wallet_owner_username ? `Saldo yang sama dengan ${p.wallet_owner_username}. Tidak dijumlah sebagai saldo kedua.` : undefined}>
+        <div className="text-sm font-semibold text-slate-800">{formatRupiah(shownBalance(p))}</div>
+        {p.wallet_owner_username && <div className="text-[11px] text-slate-500">ikut {p.wallet_owner_username}</div>}
+      </div>
+    ),
     className: "text-right",
   };
 
@@ -834,6 +835,7 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
         <div className="py-0.5">
           <div className="text-sm font-semibold leading-5 text-slate-900">{p.full_name || p.username || "Loket"}</div>
           <div className="text-xs leading-4 text-slate-500">{p.loket_code ? `Kode ${p.loket_code}` : (p.username || "")}</div>
+          {p.wallet_owner_username && <div className="text-[11px] font-semibold text-slate-600">Induk {p.wallet_owner_username}</div>}
           {!p.wallet_owner_id && (
             <button type="button" onClick={() => void createDerivative(p)} disabled={busy} className="mt-1 inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-800 disabled:opacity-50">
               <Plus size={12} /> Turunan
@@ -957,8 +959,13 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
                   <div className="min-w-0">
                     <p className="truncate text-sm font-bold text-slate-900">{account.full_name || account.username || "Akun"}</p>
                     <p className="truncate text-xs text-slate-500">{account.username || account.email}</p>
+                    {account.wallet_owner_username && <p className="text-[11px] font-semibold text-slate-600">Induk {account.wallet_owner_username}</p>}
+                    {targetRole === "loket" && <p className="text-[11px] text-slate-500">Mitra {getMitraName(account)} · {getParentName(account)}</p>}
                   </div>
-                  <p className="shrink-0 text-sm font-bold text-slate-800">{formatRupiah(shownBalance(account))}</p>
+                  <div className="shrink-0 text-right">
+                    <p className="text-sm font-bold text-slate-800">{formatRupiah(shownBalance(account))}</p>
+                    {account.wallet_owner_username && <p className="text-[11px] text-slate-500">ikut {account.wallet_owner_username}</p>}
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {targetRole === "loket" && !account.wallet_owner_id && (

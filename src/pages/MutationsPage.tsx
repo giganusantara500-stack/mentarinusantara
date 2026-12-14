@@ -114,7 +114,17 @@ export function MutationsPage() {
     {
       key: "user",
       header: "Pengguna",
-      render: (m) => <span className="text-sm text-slate-600">{userName(m.user_id)}</span>,
+      render: (m) => {
+        const account = profiles.find((item) => item.id === m.user_id);
+        const parent = account?.parent_id ? profiles.find((item) => item.id === account.parent_id) : null;
+        const parentRole = parent?.role === "mitra" ? "Mitra" : parent?.role === "submitra" ? "Sub Mitra" : "";
+        return (
+          <div>
+            <div className="text-sm text-slate-700">{userName(m.user_id)}</div>
+            {parent && parentRole && <div className="text-[11px] text-slate-500">{parentRole} {parent.full_name || parent.username || ""}</div>}
+          </div>
+        );
+      },
     },
     {
       key: "actor",
