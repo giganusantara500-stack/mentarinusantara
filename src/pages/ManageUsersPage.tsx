@@ -220,25 +220,23 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
 
   const parentDesks = useMemo(() => visibleTargets.filter((item) => !item.wallet_owner_id), [visibleTargets]);
 
+  const accountText = (account: Profile) => [account.full_name, account.email, account.username, account.phone].join(" ").toLowerCase();
+  const handsetsFor = (id: string) => visibleTargets.filter((item) => item.wallet_owner_id === id);
   const filtered = useMemo(() => {
-    return visibleTargets.filter((p) => {
-      if (statusFilter !== "semua" && p.status !== statusFilter) return false;
-      if (parentFilter && p.parent_id !== parentFilter) return false;
-      if (targetRole === "loket" && loketTypeFilter !== "semua" && (p.loket_type ?? "lainnya") !== loketTypeFilter) return false;
-      if (dateFilter) {
-        const pDate = p.created_at.slice(0, 10);
-        if (pDate !== dateFilter) return false;
-      }
-      if (search) {
-        const q = search.toLowerCase();
-        return (
-          (p.full_name || "").toLowerCase().includes(q) ||
-          p.email.toLowerCase().includes(q) ||
-          (p.username || "").toLowerCase().includes(q) ||
-          (p.phone || "").toLowerCase().includes(q)
-        );
-      }
+    const q = search.trim().toLowerCase();
+    const passes = (account: Profile, query: string) => {
+      if (statusFilter !== "semua" && account.status !== statusFilter) return false;
+      if (parentFilter && account.parent_id !== parentFilter) return false;
+      if (targetRole === "loket" && loketTypeFilter !== "semua" && (account.loket_type ?? "lainnya") !== loketTypeFilter) return false;
+      if (dateFilter && account.created_at.slice(0, 10) !== dateFilter) return false;
+      if (query && !accountText(account).includes(query)) return false;
       return true;
+    };
+    if (targetRole !== "loket") return visibleTargets.filter((account) => passes(account, q));
+    return visibleTargets.filter((account) => {
+      if (account.wallet_owner_id) return false;
+      if (passes(account, q)) return true;
+      return q.length > 0 && visibleTargets.some((child) => child.wallet_owner_id === account.id && accountText(child).includes(q));
     });
   }, [visibleTargets, statusFilter, parentFilter, dateFilter, search, targetRole, loketTypeFilter]);
 
@@ -348,7 +346,10 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
       const parsed = await readApiJson<{ error?: string; username?: string; temp_password?: string }>(response);
       const body = parsed.body;
       if (!response.ok || !body?.username || !body.temp_password) {
-        const detail = body?.error || parsed.error || "Akun turunan belum dibuat. Tidak ada perubahan di database.";
+        const raw = body?.error || parsed.error || "Akun turunan belum dibuat. Tidak ada perubahan di database.";
+        const detail = /belum selesai menjawab|tidak diubah menjadi Rp0|Penyimpanan akun belum selesai/i.test(raw)
+          ? "Penyimpanan akun belum selesai dijawab. Cek daftar loket induk sebelum mencoba lagi. Saldo tidak berubah."
+          : raw;
         setError(detail);
         return;
       }
@@ -456,9 +457,12 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
         return;
       }
       const detail = readableApiError(response.status, data as { error?: string; message?: string; msg?: string }, raw);
+      const shown = /belum selesai menjawab|tidak diubah menjadi Rp0/i.test(detail)
+        ? "Penyimpanan akun belum selesai dijawab. Cek daftar loket sebelum mencoba lagi. Saldo tidak berubah."
+        : detail;
       console.error("Supabase/API tambah akun gagal:", { status: response.status, body: data });
-      window.alert(detail);
-      setError(detail);
+      window.alert(shown);
+      setError(shown);
       setBusy(false);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Koneksi ke server gagal.";
@@ -612,7 +616,7 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
         ]);
       });
     } else {
-      headers.push("Kode Loket", "Nama Loket", "Username", ...(myRole === "superadmin" ? ["Sub Mitra", "Mitra Induk"] : []), "Nomor HP", "Jenis Loket", "Saldo", "Tanggal Daftar", "Status");
+      headers.push("Kode Loket", "Nama Loket", "Username", ...(myRole === "superadmin" ? ["Sub Mitra", "Mitra Induk"] : []), "Nomor HP", "Jenis Loket", "Saldo", "Akun turunan", "Tanggal Daftar", "Status");
       filtered.forEach((p) => {
         rows.push([
           p.loket_code || "",
@@ -621,7 +625,8 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
           ...(myRole === "superadmin" ? [getParentName(p), getMitraName(p)] : []),
           p.phone || "",
           loketTypeLabel[p.loket_type ?? "lainnya"] ?? "Lainnya",
-          String(getWalletBalance(p.id)),
+          String(shownBalance(p)),
+          handsetsFor(p.id).map((item) => item.username || "").filter(Boolean).join(" "),
           formatTanggalSingkat(p.created_at),
           statusLabel[p.status] ?? p.status,
         ]);
@@ -844,7 +849,17 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
         <div className="py-0.5">
           <div className="text-sm font-semibold leading-5 text-slate-900">{p.full_name || p.username || "Loket"}</div>
           <div className="text-xs leading-4 text-slate-500">{p.loket_code ? `Kode ${p.loket_code}` : (p.username || "")}</div>
-          {p.wallet_owner_username && <div className="text-[11px] font-semibold text-slate-600">Induk {p.wallet_owner_username}</div>}
+          {handsetsFor(p.id).length > 0 && (
+            <div className="mt-1 space-y-1">
+              {handsetsFor(p.id).map((child) => (
+                <div key={child.id} className="flex flex-wrap items-center gap-1 text-[11px] text-slate-600">
+                  <span className="font-mono font-semibold">{child.username || child.full_name}</span>
+                  <button type="button" className="rounded bg-amber-50 px-1.5 py-0.5 font-bold text-amber-800" onClick={() => setConfirmReset(child)}>Reset</button>
+                  <button type="button" className="rounded bg-slate-100 px-1.5 py-0.5 font-bold text-slate-700" onClick={() => onNavigate(`/${targetRole}/detail/${child.id}`)}>Detail</button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       ),
     };
@@ -952,7 +967,7 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
       <Card>
         <CardHeader
           title={`Daftar ${ROLE_LABELS[targetRole]}`}
-          subtitle={loading ? "Memuat..." : `${filtered.length} dari ${visibleTargets.length} ${ROLE_LABELS[targetRole].toLowerCase()}`}
+          subtitle={loading ? "Memuat..." : targetRole === "loket" ? `${filtered.length} loket induk` : `${filtered.length} dari ${visibleTargets.length} ${ROLE_LABELS[targetRole].toLowerCase()}`}
         />
         <div className="md:hidden">
           {paginated.length === 0 && <p className="px-4 py-8 text-center text-sm text-slate-500">{loading ? "Memuat data..." : "Belum ada data."}</p>}
@@ -963,8 +978,14 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
                   <div className="min-w-0">
                     <p className="truncate text-sm font-bold text-slate-900">{account.full_name || account.username || "Akun"}</p>
                     <p className="truncate text-xs text-slate-500">{account.username || account.email}</p>
-                    {account.wallet_owner_username && <p className="text-[11px] font-semibold text-slate-600">Induk {account.wallet_owner_username}</p>}
                     {targetRole === "loket" && <p className="text-[11px] text-slate-500">Mitra {getMitraName(account)} · {getParentName(account)}</p>}
+                    {handsetsFor(account.id).map((child) => (
+                      <div key={child.id} className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11px] font-semibold text-slate-600">{child.username}</span>
+                        <button type="button" className="text-[11px] font-bold text-amber-800" onClick={() => setConfirmReset(child)}>Reset</button>
+                        <button type="button" className="text-[11px] font-bold text-slate-700" onClick={() => onNavigate(`/${targetRole}/detail/${child.id}`)}>Detail</button>
+                      </div>
+                    ))}
                   </div>
                   <div className="shrink-0 text-right">
                     <p className="text-sm font-bold text-slate-800">{formatRupiah(shownBalance(account))}</p>

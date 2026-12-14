@@ -100,6 +100,10 @@ function columnName(message: string) {
     || "";
 }
 
+function timedFetch(url: string, init: RequestInit, ms = 8_000) {
+  return fetch(url, { ...init, signal: AbortSignal.timeout(ms) });
+}
+
 function serviceHeaders(env: Env, prefer?: string) {
   return {
     apikey: env.serviceRoleKey,
@@ -119,7 +123,7 @@ async function saveProfile(env: Env, userId: string, fields: Record<string, unkn
   const payload = { ...fields };
   let lastError = "Profil gagal disimpan.";
   for (let attempt = 0; attempt < 16; attempt += 1) {
-    const listed = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${userId}&select=*`, { headers: serviceHeaders(env) });
+    const listed = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${userId}&select=*`, { headers: serviceHeaders(env), signal: AbortSignal.timeout(8_000) });
     const rows = await readJson(listed);
     if (!listed.ok) {
       lastError = supabaseError(rows);
@@ -139,6 +143,7 @@ async function saveProfile(env: Env, userId: string, fields: Record<string, unkn
         method,
         headers: serviceHeaders(env, "return=representation"),
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(8_000),
       });
     };
     if (row) {
@@ -206,15 +211,24 @@ export async function createHandsetAccount(authorization: string, deskId: string
   if (!signed?.id) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
   if (!/^[0-9a-f-]{36}$/i.test(deskId)) return { status: 400, body: { error: "Loket induk tidak valid." } };
   const headers = serviceHeaders(env);
-  const profiles = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=in.(${signed.id},${deskId})&select=*`, { headers });
-  const rows = await readJson(profiles);
-  if (!profiles.ok) return { status: profiles.status || 502, body: { error: `Profil loket belum terbaca. ${supabaseError(rows)}` } };
+  let profileResponse: Response;
+  let callerAuthResponse: Response;
+  let deskAuthResponse: Response;
+  try {
+    [profileResponse, callerAuthResponse, deskAuthResponse] = await Promise.all([
+      timedFetch(`${env.supabaseUrl}/rest/v1/profiles?id=in.(${signed.id},${deskId})&select=*`, { headers }),
+      timedFetch(`${env.supabaseUrl}/auth/v1/admin/users/${signed.id}`, { headers }),
+      timedFetch(`${env.supabaseUrl}/auth/v1/admin/users/${deskId}`, { headers }),
+    ]);
+  } catch {
+    return { status: 504, body: { error: "Pembacaan loket induk terputus. Akun turunan tidak dibuat. Coba lagi." } };
+  }
+  const rows = await readJson(profileResponse);
+  if (!profileResponse.ok) return { status: profileResponse.status || 502, body: { error: `Profil loket belum terbaca. ${supabaseError(rows)}` } };
   const caller = Array.isArray(rows) ? rows.find((row) => row.id === signed.id) : null;
   const desk = Array.isArray(rows) ? rows.find((row) => row.id === deskId) : null;
-  const callerAuthResponse = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${signed.id}`, { headers });
   const callerMeta = authMeta(await readJson(callerAuthResponse));
   const callerRole = normalizeRole(clean(caller?.role) || clean(callerMeta.role));
-  const deskAuthResponse = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${deskId}`, { headers });
   const deskAuthBody = await readJson(deskAuthResponse);
   if (!deskAuthResponse.ok) return { status: deskAuthResponse.status || 502, body: { error: `Akun loket induk belum terbaca. ${supabaseError(deskAuthBody)}` } };
   const deskMeta = authMeta(deskAuthBody);
@@ -229,13 +243,19 @@ export async function createHandsetAccount(authorization: string, deskId: string
   const parentId = clean(desk?.parent_id) || clean(deskMeta.parent_id);
   const mitraId = clean(desk?.mitra_id) || clean(deskMeta.mitra_id) || (callerRole === "mitra" ? signed.id : "");
   let parentOfParent = "";
-  if (parentId) {
-    const parentProfile = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${parentId}&select=id,parent_id,mitra_id,role`, { headers });
-    const parentRows = await readJson(parentProfile);
-    const parent = Array.isArray(parentRows) ? parentRows[0] : null;
-    const parentAuth = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${parentId}`, { headers });
-    const parentMeta = authMeta(await readJson(parentAuth));
-    parentOfParent = clean(parent?.parent_id) || clean(parentMeta.parent_id);
+  if (callerRole !== "super_admin" && parentId) {
+    try {
+      const parentProfile = await timedFetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${parentId}&select=id,parent_id,mitra_id,role`, { headers });
+      const parentRows = await readJson(parentProfile);
+      const parent = Array.isArray(parentRows) ? parentRows[0] : null;
+      parentOfParent = clean(parent?.parent_id);
+      if (!parentOfParent) {
+        const parentAuth = await timedFetch(`${env.supabaseUrl}/auth/v1/admin/users/${parentId}`, { headers });
+        parentOfParent = clean(authMeta(await readJson(parentAuth)).parent_id);
+      }
+    } catch {
+      return { status: 504, body: { error: "Jalur mitra loket induk belum terbaca. Akun turunan tidak dibuat." } };
+    }
   }
   const allowed = callerRole === "super_admin"
     || (callerRole === "mitra" && (parentId === signed.id || parentOfParent === signed.id || mitraId === signed.id))
@@ -243,34 +263,32 @@ export async function createHandsetAccount(authorization: string, deskId: string
   if (!allowed) return { status: 403, body: { error: "Anda hanya dapat membuat akun turunan untuk loket di jaringan Anda." } };
 
   const base = usernameBase(clean(deskMeta.username) || clean(desk?.username) || clean(deskMeta.full_name) || "loket");
-  const listed = await fetch(`${env.supabaseUrl}/rest/v1/profiles?or=(username.eq.${encodeURIComponent(base)},username.like.${encodeURIComponent(base)}*)&select=username`, { headers });
-  const listedRows = await readJson(listed);
-  const names = Array.isArray(listedRows) ? listedRows.map((row) => clean(row?.username)).filter(Boolean) : [];
+  let listedRows: unknown = null;
+  try {
+    const listed = await timedFetch(`${env.supabaseUrl}/rest/v1/profiles?or=(username.eq.${encodeURIComponent(base)},username.like.${encodeURIComponent(base)}*)&select=username`, { headers });
+    listedRows = await readJson(listed);
+    if (!listed.ok) return { status: listed.status || 502, body: { error: `Nomor username berikutnya belum terbaca. ${supabaseError(listedRows)}` } };
+  } catch {
+    return { status: 504, body: { error: "Nomor username berikutnya belum terbaca. Akun turunan tidak dibuat." } };
+  }
+  const nameRows = Array.isArray(listedRows) ? listedRows as { username?: unknown }[] : [];
+  const names = nameRows.map((row) => clean(row.username)).filter(Boolean);
   names.push(base);
   let number = nextHandsetNumber(base, names);
   const phone = clean(deskMeta.phone) || clean(desk?.phone) || "080000000000";
   const city = clean(deskMeta.city) || clean(desk?.city) || "Loket";
   const contact = clean(deskMeta.contact_email) || clean(desk?.email);
   const fullName = clean(deskMeta.full_name) || clean(desk?.full_name) || base;
-  let users: Awaited<ReturnType<typeof listAuthUsers>> = [];
-  try {
-    users = await listAuthUsers(env);
-  } catch {
-    return { status: 503, body: { error: "Daftar akun belum terbaca. Akun turunan tidak dibuat. Coba lagi." } };
-  }
-  users.forEach((user) => {
-    const name = clean(user.user_metadata?.username);
-    if (name) names.push(name);
-  });
-  number = nextHandsetNumber(base, names);
-  const taken = new Set(users.map((user) => codeFromMetadata(user.user_metadata)).filter(Boolean));
+  const taken = new Set<string>();
 
   for (let attempt = 0; attempt < 12; attempt += 1) {
     const username = `${base}${number}`;
     const tempPassword = generatePassword();
     const loginEmail = `${username}@gigamentarinusantara.id`;
     const loketCode = makeLoketCode(taken);
-    const createdResponse = await fetch(`${env.supabaseUrl}/auth/v1/admin/users`, {
+    let createdResponse: Response;
+    try {
+      createdResponse = await timedFetch(`${env.supabaseUrl}/auth/v1/admin/users`, {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -297,7 +315,10 @@ export async function createHandsetAccount(authorization: string, deskId: string
           must_change_password: true,
         },
       }),
-    });
+    }, 10_000);
+    } catch {
+      return { status: 504, body: { error: "Penyimpanan akun login terputus. Cek daftar loket induk sebelum mencoba lagi." } };
+    }
     const created = await readJson(createdResponse);
     const userId = created?.id ?? created?.user?.id;
     if (!createdResponse.ok || !userId) {
@@ -602,6 +623,7 @@ async function markMustChangePassword(env: Env, userId: string) {
       Prefer: "return=minimal",
     },
     body: JSON.stringify({ must_change_password: true }),
+    signal: AbortSignal.timeout(8_000),
   });
   if (!response.ok) {
     const detail = await readJson(response);

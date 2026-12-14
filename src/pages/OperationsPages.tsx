@@ -766,7 +766,10 @@ export function BalanceMonitorPage() {
     [sortedRoots, accountQuery],
   );
   useEffect(() => { setAccountPage(1); }, [accountQuery, balanceSort]);
-  const scoped = profiles.filter((profile) => drill.loketIds.includes(profile.id) || (drill.leaf !== null && profile.id === drill.leaf));
+  const scoped = profiles.filter((profile) => {
+    if (profile.wallet_owner_id) return drill.leaf !== null && profile.wallet_owner_id === drill.leaf;
+    return drill.loketIds.includes(profile.id) || (drill.leaf !== null && profile.id === drill.leaf);
+  });
   const ownerOf = new Map(profiles.filter((profile) => profile.wallet_owner_id).map((profile) => [profile.id, profile.wallet_owner_id || ""]));
   const panelRows = drill.nodes.map((node) => {
     const amount = (node.role === "loket" ? [node.id] : node.loketIds).reduce((sum, id) => sum + Number(wallets[id] ?? 0), 0);
@@ -877,7 +880,7 @@ export function BalanceMonitorPage() {
                   <td className="px-2.5 py-2 break-words"><div className="font-semibold text-slate-900">{profileLabel(profile)}</div>{profile.role === "loket" && profile.loket_code ? <div className="text-xs text-slate-500">Kode {profile.loket_code}</div> : null}</td>
                   <td className="px-2.5 py-2 break-words">{ROLE_LABELS[roleToUi(profile.role)]}</td>
                   <td className="px-2.5 py-2 break-words font-mono text-xs">{profile.username || "—"}</td>
-                  <td className="px-2.5 py-2 break-words font-semibold">{formatRupiah(Number(wallets[profile.id] ?? 0))}</td>
+                  <td className="px-2.5 py-2 break-words font-semibold">{formatRupiah(profile.wallet_owner_id ? Number(wallets[profile.wallet_owner_id] ?? 0) : Number(wallets[profile.id] ?? 0))}{profile.wallet_owner_username ? <div className="text-[10px] font-medium text-sky-700">ikut {profile.wallet_owner_username}</div> : null}</td>
                 </tr>
               ))}
             </tbody>
