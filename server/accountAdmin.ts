@@ -218,6 +218,8 @@ export async function listAccounts(authorization: string, env: Env) {
       parent_of_parent: parentParentId || null,
       loket_type: meta.loket_type || null,
       loket_code: codes.get(profile.id) || meta.loket_code || null,
+      wallet_owner_id: meta.wallet_owner_id || null,
+      wallet_owner_username: meta.wallet_owner_username || null,
       status: profile.is_active === false ? "suspended" : "active",
     });
   }

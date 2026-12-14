@@ -28,6 +28,15 @@ contextBridge.exposeInMainWorld("loketDesktop", {
   printSlip(job) {
     return ipcRenderer.invoke("loket-print-slip", job);
   },
+  printPage(job) {
+    return ipcRenderer.invoke("loket-print-page", job);
+  },
+  savePage(job) {
+    return ipcRenderer.invoke("loket-save-page", job);
+  },
+  listPrinters() {
+    return ipcRenderer.invoke("loket-list-printers");
+  },
   version() {
     return ipcRenderer.invoke("app-version");
   },

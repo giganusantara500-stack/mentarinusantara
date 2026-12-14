@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, session } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, session, dialog } = require("electron");
 const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -558,20 +558,22 @@ async function sendRawDraft(printerName, buffer) {
   }
 }
 
-function matchPrinter(printers, wanted) {
+function namedPrinter(printers, wanted) {
   const list = Array.isArray(printers) ? printers : [];
   const needle = normalizePrinter(wanted);
-  if (needle) {
-    const exact = list.find((item) => normalizePrinter(item.name) === needle || normalizePrinter(item.displayName) === needle);
-    if (exact) return exact;
-    const partial = list.find((item) => {
-      const name = normalizePrinter(item.name);
-      const display = normalizePrinter(item.displayName);
-      return (name && (name.includes(needle) || needle.includes(name))) || (display && (display.includes(needle) || needle.includes(display)));
-    });
-    if (partial) return partial;
-  }
-  return list.find((item) => item.isDefault) || null;
+  if (!needle || needle === "printerwindows") return null;
+  const exact = list.find((item) => normalizePrinter(item.name) === needle || normalizePrinter(item.displayName) === needle);
+  if (exact) return exact;
+  return list.find((item) => {
+    const name = normalizePrinter(item.name);
+    const display = normalizePrinter(item.displayName);
+    const hit = (value) => value && (value.includes(needle) || needle.includes(value));
+    return hit(name) || hit(display);
+  }) || null;
+}
+
+function matchPrinter(printers, wanted) {
+  return namedPrinter(printers, wanted) || (Array.isArray(printers) ? printers : []).find((item) => item.isDefault) || null;
 }
 
 function paperFromFormat(format) {
@@ -636,12 +638,13 @@ function sendToPrinter(contents, options, timeoutMs) {
 
 let printerCache = { at: 0, list: [] };
 
-async function printerList(page) {
-  if (Date.now() - printerCache.at < 20000 && printerCache.list.length) return printerCache.list;
+async function printerList(page, force = false) {
+  if (!force && Date.now() - printerCache.at < 20000 && printerCache.list.length) return printerCache.list;
   try {
-    printerCache = { at: Date.now(), list: await page.getPrintersAsync() };
+    const list = await page.getPrintersAsync();
+    printerCache = { at: Date.now(), list: Array.isArray(list) ? list : [] };
   } catch {
-    printerCache = { at: Date.now(), list: [] };
+    if (!printerCache.list.length) printerCache = { at: Date.now(), list: [] };
   }
   return printerCache.list;
 }
@@ -702,10 +705,22 @@ async function printPrepared(page, job) {
   try {
     const [printers] = await Promise.all([listed, loadJob()]);
     if (!printers.length) logPrint("daftar printer kosong, coba printer default", job.deviceName);
-    const device = matchPrinter(printers, job.deviceName);
-    const deviceName = device && device.name ? device.name : "";
+    const named = namedPrinter(printers, job.deviceName);
+    const device = named || matchPrinter(printers, job.deviceName);
+    const deviceName = (named && named.name) || String(job.deviceName || "").trim() || (device && device.name ? device.name : "");
     const quarter = quarterSheet(job.heightMm) && Math.abs(job.widthMm - 210) < 0.2;
     const pageSize = quarter ? null : { widthMm: job.widthMm, heightMm: job.heightMm };
+    if (deviceName) {
+      showPrintSurface(printWin, false);
+      const sent = await sendToPrinter(printWin.webContents, printOptions(true, deviceName, pageSize, 0), 20000);
+      if (sent.ok) await new Promise((resolve) => setTimeout(resolve, 500));
+      else logPrint("printer pilihan gagal", sent.reason || "");
+      return {
+        ok: sent.ok,
+        reason: sent.ok ? "" : describePrintFailure(sent.reason, "Printer yang dipilih tidak menerima cetakan."),
+        printer: deviceName,
+      };
+    }
     if (!job.silent) {
       showPrintSurface(printWin, true);
       const dialog = await sendToPrinter(printWin.webContents, printOptions(false, deviceName, pageSize, 0), 20000);
@@ -753,7 +768,8 @@ async function printSlipJob(event, raw) {
   if (!page || !fromLoketPage(event)) return { ok: false, reason: "Klik Tes Print tidak sampai ke aplikasi desktop." };
   const job = readPrintJob(raw);
   if (!job) return { ok: false, reason: "Data struk tidak lengkap, tidak dikirim ke spooler." };
-  if (job.silent || (job.text && quarterSheet(job.heightMm) && Math.abs(job.widthMm - 210) < 0.2)) {
+  const fullPage = /kolektif-print|DAFTAR TAGIHAN/i.test(job.html) || job.heightMm >= 250;
+  if (!fullPage && (job.silent || (job.text && quarterSheet(job.heightMm) && Math.abs(job.widthMm - 210) < 0.2))) {
     if (!job.text || !/[A-Za-z0-9]/.test(job.text)) return { ok: false, reason: "Data struk kosong, tidak dikirim ke printer." };
     return sendDraftJob(page, job);
   }
@@ -790,9 +806,149 @@ function queuePrint(task) {
   return run;
 }
 
+function printerNames(list) {
+  const names = [];
+  for (const item of Array.isArray(list) ? list : []) {
+    const name = String((item && (item.name || item.displayName)) || "").trim();
+    if (name && !names.some((entry) => entry.toLowerCase() === name.toLowerCase())) names.push(name);
+  }
+  return names;
+}
+
+function readPageHtml(raw) {
+  const html = raw && typeof raw.html === "string" ? raw.html : "";
+  if (html.length < 40 || html.length > 4_000_000) return "";
+  return html;
+}
+
+function pageFileName(raw) {
+  const name = raw && typeof raw.fileName === "string" ? raw.fileName : "daftar-tagihan";
+  const safe = name.replace(/[\\/:*?"<>|]+/g, "-").replace(/^\.+/, "").slice(0, 80);
+  return safe || "daftar-tagihan";
+}
+
+function sheetPaper(raw) {
+  const folio = Boolean(raw && (raw.paper === "f4" || (Number(raw.heightMm) >= 320 && Number(raw.widthMm) >= 210 && Number(raw.widthMm) <= 230)));
+  return folio
+    ? { folio: true, pageSize: { width: 215000, height: 330000 }, pdfSize: { width: 215 / 25.4, height: 330 / 25.4 }, width: 812, height: 1247 }
+    : { folio: false, pageSize: "A4", pdfSize: "A4", width: 794, height: 1123 };
+}
+
+function pagePrintOptions(silent, deviceName, paper) {
+  const options = {
+    silent,
+    printBackground: true,
+    color: true,
+    landscape: false,
+    copies: 1,
+    pageSize: paper.pageSize,
+    margins: { marginType: "printableArea" },
+  };
+  if (deviceName) options.deviceName = deviceName;
+  return options;
+}
+
+async function loadPrintHtml(printWin, html) {
+  await printWin.loadURL("about:blank");
+  await printWin.webContents.executeJavaScript(`document.open();document.write(${JSON.stringify(html)});document.close();true;`);
+  await Promise.race([
+    printWin.webContents.executeJavaScript("document.fonts && document.fonts.ready ? document.fonts.ready.then(function () { return true; }) : true").catch(function () { return true; }),
+    new Promise((resolve) => setTimeout(resolve, 250)),
+  ]);
+}
+
+function openPrintWindow(paper) {
+  return new BrowserWindow({
+    show: false,
+    frame: false,
+    skipTaskbar: true,
+    width: paper.width,
+    height: paper.height,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+}
+
+async function printPageJob(event, raw) {
+  const page = pageContents();
+  if (!page || !fromLoketPage(event)) return { ok: false, reason: "Cetak daftar hanya dapat dijalankan dari aplikasi desktop." };
+  const html = readPageHtml(raw);
+  if (!html) return { ok: false, reason: "Daftar tagihan kosong, tidak dikirim ke printer." };
+  const wanted = raw && typeof raw.deviceName === "string" ? raw.deviceName.trim().slice(0, 120) : "";
+  const printers = await printerList(page, true);
+  const named = namedPrinter(printers, wanted);
+  const deviceName = (named && named.name) || wanted;
+  const paper = sheetPaper(raw);
+  const printWin = openPrintWindow(paper);
+  try {
+    await loadPrintHtml(printWin, html);
+    if (!deviceName) {
+      return { ok: false, reason: "Printer belum dipilih. Buka Setting Printer, pilih printer, lalu simpan." };
+    }
+    showPrintSurface(printWin, false);
+    const sent = await sendToPrinter(printWin.webContents, pagePrintOptions(true, deviceName, paper), 30000);
+    if (sent.ok) return { ok: true, printer: deviceName };
+    return {
+      ok: false,
+      canceled: /cancel/i.test(sent.reason || ""),
+      reason: describePrintFailure(sent.reason, "Printer yang dipilih tidak menerima daftar tagihan."),
+      printer: deviceName,
+    };
+  } catch (error) {
+    return { ok: false, reason: error && error.message ? error.message : "Cetak daftar tagihan gagal." };
+  } finally {
+    if (!printWin.isDestroyed()) printWin.close();
+  }
+}
+
+async function savePageJob(event, raw) {
+  const page = pageContents();
+  if (!page || !fromLoketPage(event)) return { ok: false, reason: "Simpan daftar hanya dapat dijalankan dari aplikasi desktop." };
+  const html = readPageHtml(raw);
+  if (!html) return { ok: false, reason: "Daftar tagihan kosong, tidak bisa disimpan." };
+  const paper = sheetPaper(raw);
+  const printWin = openPrintWindow(paper);
+  try {
+    await loadPrintHtml(printWin, html);
+    const pdf = await printWin.webContents.printToPDF({
+      pageSize: paper.pdfSize,
+      printBackground: true,
+      landscape: false,
+      margins: { marginType: "printableArea" },
+    });
+    const saveOptions = {
+      title: "Simpan Daftar Tagihan",
+      defaultPath: path.join(app.getPath("documents"), `${pageFileName(raw)}.pdf`),
+      filters: [{ name: "PDF", extensions: ["pdf"] }],
+    };
+    const parent = shellWindow(event);
+    const picked = parent && !parent.isDestroyed()
+      ? await dialog.showSaveDialog(parent, saveOptions)
+      : await dialog.showSaveDialog(saveOptions);
+    if (picked.canceled || !picked.filePath) return { ok: false, canceled: true, reason: "" };
+    await fs.promises.writeFile(picked.filePath, pdf);
+    return { ok: true, path: picked.filePath };
+  } catch (error) {
+    return { ok: false, reason: error && error.message ? error.message : "PDF daftar tagihan gagal disimpan." };
+  } finally {
+    if (!printWin.isDestroyed()) printWin.close();
+  }
+}
+
 ipcMain.handle("loket-print-raw", (event, job) => queuePrint(() => printRawJob(event, job)));
 ipcMain.handle("loket-print-slip", (event, job) => queuePrint(() => printSlipJob(event, job)));
-ipcMain.handle("loket-print-page", () => ({ ok: false, reason: "window.print dimatikan di aplikasi desktop. Struk dotmatrix hanya lewat pengirim RAW." }));
+ipcMain.handle("loket-print-page", (event, job) => queuePrint(() => printPageJob(event, job)));
+ipcMain.handle("loket-save-page", (event, job) => queuePrint(() => savePageJob(event, job)));
+ipcMain.handle("loket-list-printers", async (event) => {
+  if (!fromLoketPage(event)) return [];
+  const page = pageContents();
+  if (!page) return [];
+  return printerNames(await printerList(page, true));
+});
 
 function feedUrl() {
   const publish = DESKTOP_PACKAGE.build && DESKTOP_PACKAGE.build.publish;
@@ -1176,7 +1332,7 @@ async function scheduleSilentInstall(required) {
     phase: "available",
     message: "Ada pembaruan aplikasi",
     percent: 0,
-    required: true,
+    required: Boolean(required),
     version: release ? release.version : "",
   });
   while (Date.now() < until && updateMode !== "install") await delay(1000);
@@ -1239,7 +1395,7 @@ async function performInstall() {
     await fs.promises.rm(part, { force: true }).catch(() => undefined);
     pendingRelease = release;
     installStarted = false;
-    return finishUpdate({ ok: false, required: release.required, version: release.version, message: "Unduhan belum selesai. Periksa internet, lalu tekan Perbarui Sekarang lagi." });
+    return finishUpdate({ ok: false, required: release.required, version: release.version, message: "Unduhan belum selesai. Periksa internet, lalu tekan Perbarui lagi." });
   }
   return installDownloaded(dest, release.required, release.version);
 }

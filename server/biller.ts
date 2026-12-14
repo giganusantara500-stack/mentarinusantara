@@ -1,7 +1,7 @@
 import { effectiveAdmin, faceValue, foldLabel, resolveCollectiveProduct } from "../src/lib/billerCatalog";
 import { meterReading } from "../src/lib/meterReading";
 import { billIsPaid, callbackKeys, digiflazzReady, displayToken, inquireDigiflazz, newRefId, paidBillMessage, payDigiflazz, productKind, providerDepositExplanation, providerDepositShort, quoteFrom, resolveBuyerSku, sameSecret, statusDigiflazz, type DigiKind, type DigiQuote } from "./digiflazz";
-import { balancePayload, listNetworkSales, readNetworkSales, recordLoketSale, releaseFailedFee, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
+import { balancePayload, listNetworkSales, readNetworkSales, recordLoketSale, releaseFailedFee, resolveDeskWallet, walletBalance, type LedgerEnv, type LoketSale } from "./ledger";
 import { stampSaleBook } from "./reporting";
 import { ownerCollectives } from "./ops";
 import { inquirePln, payPln, plnPublicConfig, statusPln } from "./pln/router";
@@ -68,6 +68,7 @@ interface PayInput extends InquiryInput {
   parentId?: string;
   providerRef?: string;
   provider?: string;
+  origin?: string;
   outcome?: "pending" | "success" | "failed" | "refund";
 }
 
@@ -1024,6 +1025,7 @@ export async function handleBillerRequest(method: string, pathname: string, body
       kind: clean(body.kind),
       providerRef: clean(body.providerRef),
       provider: clean(body.provider) || clean(body.billerUsed),
+      origin: clean(body.origin),
     });
     if (result.error || !("sale" in result) || !result.sale) return { status: result.status, body: { error: result.error, mode, statusText: result.paymentStatus } };
     return { status: 200, body: { sale: result.sale, balance: result.balance, mode, statusText: result.paymentStatus, providerRef: "providerRef" in result ? result.providerRef : undefined } };
@@ -1099,6 +1101,8 @@ interface DigiMeta {
   costPrice?: number;
   sellPrice?: number;
   profit?: number;
+  actor?: string;
+  origin?: string;
 }
 
 interface StoredDigiSale {
@@ -1245,8 +1249,26 @@ async function claimDigiflazz(env: LedgerEnv, id: string, meta: DigiMeta) {
   }
 }
 
+async function keptActor(env: LedgerEnv, id: string) {
+  try {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=eq.${encodeURIComponent(id)}&select=provider_response`, {
+      headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
+      signal: AbortSignal.timeout(8_000),
+    });
+    const rows = await response.json().catch(() => null) as { provider_response?: DigiMeta | null }[] | null;
+    const meta = response.ok && Array.isArray(rows) ? rows[0]?.provider_response : null;
+    const actor = typeof meta?.actor === "string" ? meta.actor : "";
+    const origin = typeof meta?.origin === "string" ? meta.origin : "";
+    return { ...(actor ? { actor } : {}), ...(origin ? { origin } : {}) };
+  } catch {
+    return {};
+  }
+}
+
 async function rememberDigiflazz(env: LedgerEnv, id: string, meta: DigiMeta) {
   if (!env.supabaseUrl || !env.serviceRoleKey || !id) return;
+  const kept = await keptActor(env, id);
+  const next = { ...meta, ...kept };
   await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=eq.${encodeURIComponent(id)}`, {
     method: "PATCH",
     headers: {
@@ -1255,7 +1277,7 @@ async function rememberDigiflazz(env: LedgerEnv, id: string, meta: DigiMeta) {
       "Content-Type": "application/json",
       Prefer: "return=minimal",
     },
-    body: JSON.stringify({ ...(meta.refId ? { provider_reference: meta.refId } : {}), provider_response: meta }),
+    body: JSON.stringify({ ...(next.refId ? { provider_reference: next.refId } : {}), provider_response: next }),
     signal: AbortSignal.timeout(12_000),
   });
   await stampSaleBook(env, id, meta).catch(() => undefined);
@@ -1276,7 +1298,8 @@ function rowMatchesKey(row: StoredDigiSale, key: string) {
 
 async function findDigiflazzSale(env: LedgerEnv, key: string, actorId = "") {
   if (!env.supabaseUrl || !env.serviceRoleKey || !refKey(key)) return null;
-  const actor = actorId ? `&user_id=eq.${encodeURIComponent(actorId)}` : "";
+  const ownerId = actorId ? (await resolveDeskWallet(env, actorId)).walletId : "";
+  const actor = ownerId ? `&user_id=eq.${encodeURIComponent(ownerId)}` : "";
   const encoded = encodeURIComponent(key);
   const base = "id,user_id,status,amount,customer_number,product_name_snapshot,category_slug_snapshot,customer_name,provider_response,created_at";
   const attempts = [
@@ -1303,7 +1326,7 @@ async function findDigiflazzSale(env: LedgerEnv, key: string, actorId = "") {
     if (!row) continue;
     return { ...row, idempotency_key: saleRef(row) || key };
   }
-  const owner = actorId ? `user_id=eq.${encodeURIComponent(actorId)}&` : "";
+  const owner = ownerId ? `user_id=eq.${encodeURIComponent(ownerId)}&` : "";
   for (const select of [`${base},idempotency_key,provider_reference`, `${base},client_ref,provider_reference`, base]) {
     try {
       const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?${owner}select=${select}&order=created_at.desc&limit=40`, {
@@ -1945,11 +1968,12 @@ const syncAt = new Map<string, number>();
 
 async function listOpenDigiSales(env: LedgerEnv, actorId: string, status: "pending" | "failed", limit: number) {
   if (!env.supabaseUrl || !env.serviceRoleKey) return [] as StoredDigiSale[];
+  const ownerId = actorId ? (await resolveDeskWallet(env, actorId)).walletId : "";
   const base = "id,user_id,status,amount,customer_number,product_name_snapshot,category_slug_snapshot,customer_name,provider_response,created_at";
   const selects = [`${base},idempotency_key`, `${base},client_ref`, base];
   for (const select of selects) {
     try {
-      const owner = actorId ? `user_id=eq.${encodeURIComponent(actorId)}&` : "";
+      const owner = ownerId ? `user_id=eq.${encodeURIComponent(ownerId)}&` : "";
       const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?${owner}status=eq.${status}&select=${select}&order=created_at.desc&limit=${limit}`, {
         headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
         signal: AbortSignal.timeout(12_000),
@@ -1971,7 +1995,8 @@ async function findSaleByHint(env: LedgerEnv, actorId: string, hint: StatusHint)
   const customer = digitsOf(clean(hint.customerNumber));
   const trxid = billerTrxId(clean(hint.trxid));
   if (!env.supabaseUrl || !env.serviceRoleKey || (tail.length < 6 && customer.length < 5)) return null;
-  const owner = actorId ? `user_id=eq.${encodeURIComponent(actorId)}&` : "";
+  const ownerId = actorId ? (await resolveDeskWallet(env, actorId)).walletId : "";
+  const owner = ownerId ? `user_id=eq.${encodeURIComponent(ownerId)}&` : "";
   const customerFilter = customer.length >= 5 ? `customer_number=eq.${encodeURIComponent(customer)}&` : "";
   const base = "id,user_id,status,amount,customer_number,product_name_snapshot,category_slug_snapshot,customer_name,provider_response,provider_reference,idempotency_key,created_at";
   try {
@@ -2010,7 +2035,8 @@ async function findOpenByFocus(env: LedgerEnv, actorId: string, focus: string) {
   }
   const customer = key.replace(/\D/g, "");
   if (!env.supabaseUrl || !env.serviceRoleKey || customer.length < 5) return null;
-  const owner = actorId ? `user_id=eq.${encodeURIComponent(actorId)}&` : "";
+  const ownerId = actorId ? (await resolveDeskWallet(env, actorId)).walletId : "";
+  const owner = ownerId ? `user_id=eq.${encodeURIComponent(ownerId)}&` : "";
   const base = "id,user_id,status,amount,customer_number,product_name_snapshot,category_slug_snapshot,customer_name,provider_response,idempotency_key,created_at";
   try {
     const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?${owner}customer_number=eq.${encodeURIComponent(customer)}&status=in.(pending,failed)&select=${base}&order=created_at.desc&limit=1`, {
@@ -2108,15 +2134,16 @@ export async function attachSaleReceipts(env: LedgerEnv, sales: LoketSale[]) {
   if (!env.supabaseUrl || !env.serviceRoleKey || sales.length === 0) return sales;
   const ids = sales.map((sale) => sale.id).filter((id) => /^[0-9a-f-]{36}$/i.test(id));
   if (ids.length === 0) return sales;
-  const details = new Map<string, { profit?: number; cost_price?: number; sell_price?: number; provider_reference?: string; provider_response?: DigiMeta | null; idempotency_key?: string; client_ref?: string }>();
+  const details = new Map<string, { id?: string; operator_id?: string; profit?: number; cost_price?: number; sell_price?: number; provider_reference?: string; provider_response?: DigiMeta | null; idempotency_key?: string; client_ref?: string }>();
   const selects = [
+    "id,operator_id,profit,cost_price,sell_price,provider_reference,provider_response,idempotency_key",
     "id,profit,cost_price,sell_price,provider_reference,provider_response,idempotency_key",
     "id,profit,cost_price,sell_price,provider_reference,provider_response,client_ref",
     "id,profit,cost_price,sell_price,provider_reference,provider_response",
   ];
   for (let index = 0; index < ids.length; index += 80) {
     const slice = ids.slice(index, index + 80);
-    let rows: { id?: string; profit?: number; cost_price?: number; sell_price?: number; provider_reference?: string; provider_response?: DigiMeta | null; idempotency_key?: string; client_ref?: string }[] | null = null;
+    let rows: { id?: string; operator_id?: string; profit?: number; cost_price?: number; sell_price?: number; provider_reference?: string; provider_response?: DigiMeta | null; idempotency_key?: string; client_ref?: string }[] | null = null;
     for (const select of selects) {
       const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=in.(${slice.join(",")})&select=${select}`, {
         headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
@@ -2127,11 +2154,25 @@ export async function attachSaleReceipts(env: LedgerEnv, sales: LoketSale[]) {
         rows = body;
         break;
       }
-      if (!(missingColumn(body, "idempotency_key") || missingColumn(body, "client_ref"))) break;
+      if (!(missingColumn(body, "idempotency_key") || missingColumn(body, "client_ref") || missingColumn(body, "operator_id"))) break;
     }
     if (!rows) continue;
     for (const row of rows) {
       if (row && typeof row === "object" && typeof row.id === "string") details.set(row.id, row);
+    }
+  }
+  const operatorIds = [...new Set([...details.values()].map((row) => row.operator_id || "").filter((id) => /^[0-9a-f-]{36}$/i.test(id)))];
+  const operatorNames = new Map<string, string>();
+  for (let index = 0; index < operatorIds.length; index += 80) {
+    const slice = operatorIds.slice(index, index + 80);
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=in.(${slice.join(",")})&select=id,username`, {
+      headers: { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` },
+      signal: AbortSignal.timeout(8_000),
+    }).catch(() => null);
+    const body = response ? await response.json().catch(() => null) : null;
+    if (!response?.ok || !Array.isArray(body)) continue;
+    for (const row of body as { id?: string; username?: string }[]) {
+      if (row?.id && row.username) operatorNames.set(row.id, row.username);
     }
   }
   return sales.map((sale) => {
@@ -2159,6 +2200,8 @@ export async function attachSaleReceipts(env: LedgerEnv, sales: LoketSale[]) {
       profit,
       providerCost,
       sellPrice: Number(row.sell_price) || sale.amount,
+      operatorName: (row.operator_id && operatorNames.get(row.operator_id)) || meta.actor || sale.operatorName || "",
+      origin: meta.origin || sale.origin || "",
     };
   });
 }

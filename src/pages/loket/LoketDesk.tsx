@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Bluetooth, ChevronRight, Fingerprint, Info, KeyRound, LogOut, Moon, Printer, Trash2, UserRound } from "lucide-react";
 import * as XLSX from "xlsx";
 import { freshAccessToken, sessionHeaders, supabase } from "@/lib/supabase";
@@ -62,6 +63,8 @@ interface Sale {
   rawResponse?: string;
   loketCode?: string;
   loketName?: string;
+  operatorName?: string;
+  origin?: string;
   status: string;
   sn?: string;
   clientRef?: string;
@@ -453,34 +456,87 @@ const CollectiveBillRow = memo(function CollectiveBillRow({
   );
 });
 
-const SHEET_CSS = `
-.sheet{font-family:"Segoe UI",Arial,sans-serif;font-size:10pt;line-height:1.3;color:#0f172a}
-.sheet h1{margin:0;font-size:13pt;letter-spacing:.03em}
+const SHEET_A4 = { css: "A4 portrait", widthMm: 210, heightMm: 297, label: "a4" as const };
+const SHEET_F4 = { css: "215mm 330mm", widthMm: 215, heightMm: 330, label: "f4" as const };
+
+function sheetCss(pageSize: string) {
+  return `
+.sheet{box-sizing:border-box;font-family:"Segoe UI",Arial,sans-serif;font-size:10pt;line-height:1.3;color:#0f172a}
+.sheet h1{margin:0;padding-top:0;font-size:13pt;letter-spacing:.03em}
 .sheet h2{margin:1px 0 6px;font-size:11pt}
 .sheet .meta{margin:0 0 6px}
 .sheet .meta p{margin:0}
-.sheet table{width:100%;border-collapse:collapse;table-layout:fixed}
-.sheet th,.sheet td{border:1px solid #0f172a;vertical-align:middle}
+.sheet table{width:100%;max-width:100%;border-collapse:collapse;table-layout:fixed}
+.sheet th,.sheet td{border:1px solid #0f172a;vertical-align:top}
 .sheet th{background:#e2e8f0;font-weight:700;text-align:center}
-.sheet table.list{font-family:"Arial Narrow","Liberation Sans Narrow",Arial,"Segoe UI",sans-serif;font-size:10pt;line-height:1.15}
-.sheet table.list th,.sheet table.list td{padding:1px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;word-break:keep-all;overflow-wrap:normal;hyphens:manual;line-height:1.15}
+.sheet table.list{font-family:"Arial Narrow","Liberation Sans Narrow",Arial,"Segoe UI",sans-serif;font-size:8pt;line-height:1.25}
+.sheet table.list th,.sheet table.list td{padding:2px 3px;white-space:normal;overflow:visible;text-overflow:clip;word-break:break-word;overflow-wrap:anywhere;hyphens:manual;line-height:1.25}
 .sheet table.list tr{break-inside:avoid;page-break-inside:avoid}
 .sheet table.list thead{display:table-header-group}
-.sheet td.num,.sheet th.num{text-align:right;font-variant-numeric:tabular-nums}
+.sheet td.num,.sheet th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;word-break:keep-all;overflow-wrap:normal}
 .sheet tr.total td{font-weight:700;background:#f8fafc}
-.sheet .recap{margin-top:8px;font-size:10pt}
-.sheet .recap th,.sheet .recap td{padding:2px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.2}
-.sheet .signs{display:flex;justify-content:space-between;margin-top:18px;page-break-inside:avoid}
-.sheet .signs section{width:42%;text-align:center}
-.sheet .signs .space{height:42px}
-.sheet .signs .line{border-top:1px solid #0f172a;margin:0 18px;padding-top:3px}
-@page{size:A4 portrait;margin:6mm}
+.sheet .recap{width:100%;max-width:100%;margin-top:8px;font-size:9pt}
+.sheet .recap th,.sheet .recap td{padding:2px 4px;white-space:normal;overflow:visible;text-overflow:clip;word-break:break-word;line-height:1.25}
+@page{size:${pageSize};margin:0}
 @media print{
-  .kolektif-toolbar{display:none !important}
-  .kolektif-zoom{zoom:1 !important}
-  #kolektif-print{width:auto !important;min-height:0 !important;padding:0 !important;box-shadow:none !important}
+  html,body{margin:0;padding:0;background:#fff}
+  .kolektif-toolbar,.kolektif-preview{display:none !important}
+  .kolektif-zoom{zoom:1 !important;width:auto !important}
+  #kolektif-print{width:100% !important;max-width:100% !important;min-height:0 !important;margin:0 !important;padding:16mm 7mm 10mm !important;box-shadow:none !important;box-sizing:border-box !important}
 }
 `;
+}
+
+function sheetFileName(group: { collector?: string; name?: string }) {
+  const safe = (group.collector || group.name || "kolektif").replace(/[^\w.-]+/g, "-").replace(/^-|-$/g, "") || "kolektif";
+  return `daftar-tagihan-${safe}`;
+}
+
+function sheetDocument(inner: string, pageSize: string) {
+  const fit = `html,body{margin:0;padding:0;background:#fff}#kolektif-print{width:100% !important;max-width:100% !important;min-height:0 !important;margin:0 !important;padding:16mm 7mm 10mm !important;box-sizing:border-box !important;box-shadow:none !important}@page{size:${pageSize};margin:0}`;
+  return `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Daftar Tagihan Kolektif</title><style>${sheetCss(pageSize)}${fit}</style></head><body>${inner}</body></html>`;
+}
+
+function downloadSheetFile(name: string, html: string) {
+  try {
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${name}.html`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function openSheetWindow(html: string, print: boolean) {
+  const popup = window.open("about:blank", "mentari-kolektif-sheet", "width=980,height=760");
+  if (!popup) return false;
+  try {
+    popup.document.open();
+    popup.document.write(html);
+    popup.document.close();
+  } catch {
+    popup.close();
+    return false;
+  }
+  if (print) window.setTimeout(() => { try { popup.focus(); popup.print(); } catch { /* dialog cetak jendela baru */ } }, 300);
+  return true;
+}
+
+function sheetCanceled(result: { canceled?: boolean; reason?: string } | void) {
+  if (!result) return false;
+  if (result.canceled) return true;
+  return /cancel|dibatalkan|ditutup/i.test(result.reason || "");
+}
+
+function printHooked() {
+  return (window as Window & { __mentariPrintHook?: string }).__mentariPrintHook === "raw-only";
+}
 
 function sheetMoney(rows: GroupBill[]) {
   return {
@@ -493,6 +549,10 @@ function sheetMoney(rows: GroupBill[]) {
 
 function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Group; code: string; loketName: string; onClose: () => void }) {
   const [zoom, setZoom] = useState(1);
+  const [notice, setNotice] = useState("");
+  const [sheetTask, setSheetTask] = useState<"" | "print" | "save">("");
+  const sheetLock = useRef(false);
+  const sheet = loadPrinterSettings(code).kind === "tinta" ? SHEET_F4 : SHEET_A4;
   const period = group.bills.map((bill) => monthOf(bill.period)).find((item) => item && item !== "Memuat" && item !== "-" && item !== "Tagihan" && item !== "Lunas") || new Date().toLocaleDateString("id-ID", { month: "long", year: "numeric" });
   const due = sheetMoney(group.bills.filter((bill) => billKind(bill) === "due"));
   const paid = sheetMoney(group.bills.filter((bill) => billKind(bill) === "paid"));
@@ -506,17 +566,87 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
     ["GAGAL", failed],
     ["TOTAL", all],
   ] as const;
-  const saveCopy = () => {
+  const paperHtml = () => {
     const paper = document.getElementById("kolektif-print");
-    if (!paper) return;
-    const html = `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Daftar Tagihan Kolektif</title><style>${SHEET_CSS}</style></head><body>${paper.outerHTML}</body></html>`;
-    const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
-    const link = document.createElement("a");
-    const safe = (group.collector || group.name || "kolektif").replace(/[^\w.-]+/g, "-").replace(/^-|-$/g, "") || "kolektif";
-    link.href = url;
-    link.download = `daftar-tagihan-${safe}.html`;
-    link.click();
-    URL.revokeObjectURL(url);
+    return paper ? sheetDocument(paper.outerHTML, sheet.css) : "";
+  };
+  const runPrint = async () => {
+    const html = paperHtml();
+    if (!html) return "Daftar tagihan belum siap dicetak.";
+    const desktop = window.loketDesktop;
+    const stored = loadPrinterSettings(code);
+    const deviceName = stored.printer.trim();
+    const fileName = sheetFileName(group);
+    if (!deviceName) return "Printer belum dipilih. Buka Setting Printer, pilih printer, lalu simpan.";
+    let blocked = "";
+    if (desktop?.printPage) {
+      try {
+        const result = await desktop.printPage({ html, deviceName, silent: true, fileName, paper: sheet.label, widthMm: sheet.widthMm, heightMm: sheet.heightMm });
+        if (result?.ok) return `Daftar dikirim ke ${deviceName}.`;
+        if (sheetCanceled(result)) return "Cetak dibatalkan.";
+        return result?.reason || "Printer tidak menerima daftar tagihan.";
+      } catch (error) {
+        return error instanceof Error ? error.message : "Printer tidak menerima daftar tagihan.";
+      }
+    }
+    if (desktop?.printSlip) {
+      try {
+        const result = await desktop.printSlip({ html, text: "", lines: 36, deviceName, widthMm: sheet.widthMm, heightMm: sheet.heightMm, silent: false });
+        if (result?.ok) return `Daftar dikirim ke ${deviceName}.`;
+        if (sheetCanceled(result)) return "Cetak dibatalkan.";
+        blocked = result?.reason || blocked;
+      } catch (error) {
+        blocked = error instanceof Error ? error.message : blocked;
+      }
+    }
+    if (!desktop && !printHooked()) {
+      window.print();
+      return "Dialog cetak browser terbuka.";
+    }
+    if (openSheetWindow(html, true)) return "Jendela cetak terbuka. Pilih printer atau Microsoft Print to PDF.";
+    return blocked ? `Cetak gagal: ${blocked}` : "Cetak diblokir. Izinkan jendela baru, lalu tekan Cetak lagi.";
+  };
+  const runSave = async () => {
+    const html = paperHtml();
+    if (!html) return "Daftar tagihan belum siap disimpan.";
+    const name = sheetFileName(group);
+    const save = window.loketDesktop?.savePage;
+    let blocked = "";
+    if (save) {
+      try {
+        const result = await save({ html, fileName: name, paper: sheet.label, widthMm: sheet.widthMm, heightMm: sheet.heightMm });
+        if (result?.ok) return "PDF daftar tagihan disimpan.";
+        if (sheetCanceled(result)) return "Penyimpanan dibatalkan.";
+        blocked = result?.reason || blocked;
+      } catch (error) {
+        blocked = error instanceof Error ? error.message : blocked;
+      }
+    }
+    const downloaded = downloadSheetFile(name, html);
+    if (window.loketDesktop || printHooked()) {
+      if (openSheetWindow(html, true)) return downloaded ? "Dialog PDF terbuka. File HTML juga diunduh." : "Dialog PDF terbuka. Pilih Microsoft Print to PDF.";
+      if (downloaded) return "File HTML diunduh.";
+      return blocked ? `Simpan gagal: ${blocked}` : "Simpan diblokir. Izinkan unduhan atau jendela baru, lalu tekan Simpan lagi.";
+    }
+    if (downloaded) return "File daftar tagihan diunduh.";
+    if (openSheetWindow(html, false)) return "Jendela daftar terbuka. Simpan dari menu browser.";
+    return "Simpan diblokir. Izinkan unduhan, lalu tekan Simpan lagi.";
+  };
+  const pressSheet = (task: "print" | "save") => (event: { preventDefault: () => void; stopPropagation: () => void }) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (sheetLock.current) return;
+    sheetLock.current = true;
+    setSheetTask(task);
+    setNotice(task === "print" ? "Mencetak daftar tagihan..." : "Menyimpan daftar tagihan...");
+    void (task === "print" ? runPrint() : runSave()).then((message) => {
+      setNotice(message);
+    }).catch((error: unknown) => {
+      setNotice(error instanceof Error ? error.message : "Daftar tagihan gagal diproses.");
+    }).finally(() => {
+      sheetLock.current = false;
+      setSheetTask("");
+    });
   };
   useEffect(() => {
     const style = document.createElement("style");
@@ -529,7 +659,7 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
       if (!paper) return;
       host = document.createElement("div");
       host.id = "kolektif-print-host";
-      host.innerHTML = `<style>${SHEET_CSS}</style>${paper.outerHTML}`;
+      host.innerHTML = `<style>${sheetCss(sheet.css)}</style>${paper.outerHTML}`;
       document.body.appendChild(host);
       document.body.classList.add("printing-kolektif");
     };
@@ -546,27 +676,28 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
       finish();
       style.remove();
     };
-  }, []);
-  return (
-    <div className="kolektif-preview fixed inset-0 z-50 flex flex-col bg-slate-300">
-      <style>{`${SHEET_CSS}
+  }, [sheet.css]);
+  return createPortal(
+    <div className="kolektif-preview loket-no-drag fixed inset-0 z-[200000] flex flex-col bg-slate-300" style={{ pointerEvents: "auto" }}>
+      <style>{`${sheetCss(sheet.css)}
 @media print{
-  body *{visibility:hidden}
-  #kolektif-print-host,#kolektif-print-host *,#kolektif-print,#kolektif-print *{visibility:visible}
+  body.printing-kolektif > *:not(#kolektif-print-host){display:none !important}
+  #kolektif-print-host,#kolektif-print-host *{visibility:visible}
 }`}</style>
       <div className="kolektif-toolbar flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-300 bg-white px-3 py-2 shadow-sm">
-        <button type="button" onClick={() => window.print()} className="rounded-md bg-amber-500 px-3 py-1.5 text-sm font-bold text-slate-950">Cetak</button>
-        <button type="button" onClick={saveCopy} className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-800">Simpan</button>
+        <button type="button" onClick={pressSheet("print")} disabled={sheetTask !== ""} className="loket-no-drag rounded-md bg-amber-500 px-3 py-1.5 text-sm font-bold text-slate-950 disabled:opacity-60">{sheetTask === "print" ? "Mencetak..." : "Cetak"}</button>
+        <button type="button" onClick={pressSheet("save")} disabled={sheetTask !== ""} className="loket-no-drag rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-800 disabled:opacity-60">{sheetTask === "save" ? "Menyimpan..." : "Simpan"}</button>
         <div className="ml-1 flex items-center gap-1">
           <button type="button" onClick={() => setZoom((value) => Math.max(0.6, Math.round((value - 0.1) * 10) / 10))} className="rounded-md border border-slate-300 px-2 py-1.5 text-sm font-bold text-slate-800">−</button>
           <button type="button" onClick={() => setZoom(1)} className="min-w-16 rounded-md border border-slate-300 px-2 py-1.5 text-sm font-semibold text-slate-800">{Math.round(zoom * 100)}%</button>
           <button type="button" onClick={() => setZoom((value) => Math.min(1.6, Math.round((value + 0.1) * 10) / 10))} className="rounded-md border border-slate-300 px-2 py-1.5 text-sm font-bold text-slate-800">+</button>
         </div>
-        <button type="button" onClick={onClose} className="ml-auto rounded-md border border-slate-300 px-3 py-1.5 text-sm font-semibold text-slate-800">Tutup</button>
+        <button type="button" onClick={onClose} className="loket-no-drag ml-auto rounded-md border border-slate-300 px-3 py-1.5 text-sm font-semibold text-slate-800">Tutup</button>
+        {notice && <p className="basis-full truncate text-xs font-semibold text-slate-800" role="status">{notice}</p>}
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-4 py-6">
-        <div className="kolektif-zoom mx-auto" style={{ width: "210mm", zoom }}>
-          <article id="kolektif-print" className="sheet bg-white shadow-xl" style={{ width: "210mm", minHeight: "297mm", padding: "6mm", boxSizing: "border-box" }}>
+        <div className="kolektif-zoom mx-auto" style={{ width: sheet.widthMm === 215 ? "215mm" : "210mm", zoom }}>
+          <article id="kolektif-print" className="sheet bg-white shadow-xl" style={{ width: sheet.widthMm === 215 ? "215mm" : "210mm", minHeight: sheet.heightMm === 330 ? "330mm" : "297mm", padding: "16mm 7mm 10mm", boxSizing: "border-box" }}>
             <h1>MENTARI NUSANTARA</h1>
             <h2>DAFTAR TAGIHAN PELANGGAN</h2>
             <div className="meta">
@@ -577,15 +708,15 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
             </div>
             <table className="list">
               <colgroup>
-                <col style={{ width: "3.3%" }} />
-                <col style={{ width: "12.5%" }} />
-                <col style={{ width: "18.9%" }} />
-                <col style={{ width: "10.6%" }} />
-                <col style={{ width: "11.5%" }} />
-                <col style={{ width: "9.3%" }} />
-                <col style={{ width: "10.7%" }} />
-                <col style={{ width: "9.6%" }} />
-                <col style={{ width: "13.6%" }} />
+                <col style={{ width: "4%" }} />
+                <col style={{ width: "12%" }} />
+                <col style={{ width: "16%" }} />
+                <col style={{ width: "10%" }} />
+                <col style={{ width: "15%" }} />
+                <col style={{ width: "11%" }} />
+                <col style={{ width: "11%" }} />
+                <col style={{ width: "11%" }} />
+                <col style={{ width: "10%" }} />
               </colgroup>
               <thead>
                 <tr>
@@ -645,22 +776,11 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
                 ))}
               </tbody>
             </table>
-            <div className="signs">
-              <section>
-                <div>Dibuat Oleh</div>
-                <div className="space" />
-                <div className="line">(........................)</div>
-              </section>
-              <section>
-                <div>Diperiksa Oleh</div>
-                <div className="space" />
-                <div className="line">(........................)</div>
-              </section>
-            </div>
           </article>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -1398,6 +1518,7 @@ export function LoketKolektifPage() {
               tarif: row.tarif || "",
               daya: row.daya || "",
               loketName,
+              origin: deskOrigin(),
             }),
           }, 95_000);
         } catch {
@@ -2488,6 +2609,16 @@ function canReprint(status?: string | null) {
   return isProductionSuccess(status) || /^sukses$/i.test(String(status || ""));
 }
 
+function actorLine(sale: { operatorName?: string; origin?: string }) {
+  return [sale.operatorName, sale.origin].filter(Boolean).join(" · ");
+}
+
+function deskOrigin() {
+  if (document.documentElement.classList.contains("handset")) return "HP";
+  if (window.loketDesktop) return "Desktop";
+  return "Web";
+}
+
 export function LoketStatusPage() {
   const { profile } = useAuth();
   const { tick, loketCode, beginProcess, endProcess } = useLoketRefresh();
@@ -2703,6 +2834,7 @@ export function LoketStatusPage() {
                     <p className="truncate text-sm font-black text-slate-950">{slip.product}</p>
                     <p className="truncate font-mono text-sm text-slate-700">{sale.customerNumber}</p>
                     <p className="truncate text-sm text-slate-500">{sale.customerName || "—"}</p>
+                    {actorLine(sale) && <p className="truncate text-xs font-bold text-sky-800">{actorLine(sale)}</p>}
                   </div>
                   <p className="shrink-0 text-sm font-black text-slate-950">{formatRupiah(sale.amount)}</p>
                 </div>
@@ -2720,10 +2852,10 @@ export function LoketStatusPage() {
         </div>
         <table className="w-full table-fixed text-left text-xs handset:hidden">
           <thead className="sticky top-0 z-10 bg-slate-100 text-slate-500">
-            <tr>{(tab === "manual" ? ["Aksi", "Produk", "ID Pelanggan", "Token/SN", "Ref", "Total", "Tanggal/Jam"] : ["Aksi", "Produk", "ID Pelanggan", "Nama Pelanggan", "Nominal", "Status", "Tanggal/Jam"]).map((head) => <th key={head} className="px-3 py-2 font-semibold">{head}</th>)}</tr>
+            <tr>{(tab === "manual" ? ["Aksi", "Produk", "ID Pelanggan", "Token/SN", "Ref", "Total", "Petugas", "Tanggal/Jam"] : ["Aksi", "Produk", "ID Pelanggan", "Nama Pelanggan", "Nominal", "Status", "Petugas", "Tanggal/Jam"]).map((head) => <th key={head} className="px-3 py-2 font-semibold">{head}</th>)}</tr>
           </thead>
           <tbody>
-            {slice.length === 0 && <tr><td colSpan={7} className="px-3 py-8 text-center text-slate-400">{tab === "manual" ? "Isi ID, tanggal, atau produk, lalu tekan Cari struk." : "Belum ada transaksi pada filter ini."}</td></tr>}
+            {slice.length === 0 && <tr><td colSpan={8} className="px-3 py-8 text-center text-slate-400">{tab === "manual" ? "Isi ID, tanggal, atau produk, lalu tekan Cari struk." : "Belum ada transaksi pada filter ini."}</td></tr>}
             {slice.map((sale) => {
               const on = picked.includes(sale.id);
               const slip = receiptOf(sale);
@@ -2750,6 +2882,7 @@ export function LoketStatusPage() {
                       <td className="px-3 py-2">{statusLabel(sale.status)}{isPrepaidSale(sale) && sale.sn ? <div className="font-mono text-[11px] text-slate-500">SN ····{sale.sn.replace(/\D/g, "").slice(-4)}</div> : null}</td>
                     </>
                   )}
+                  <td className="px-3 py-2 font-semibold text-sky-800">{actorLine(sale) || "—"}</td>
                   <td className="px-3 py-2">{formatWaktu(sale.createdAt)}</td>
                 </tr>
               );
@@ -2795,6 +2928,8 @@ function saleFromReportLine(raw: Record<string, unknown>): Sale | null {
     clientRef: String(raw.referenceNo || ""),
     loketCode: String(raw.loketCode || ""),
     loketName: String(raw.loketName || ""),
+    operatorName: String(raw.operatorCode || raw.operatorName || ""),
+    origin: String(raw.origin || ""),
     createdAt,
   };
 }
@@ -2858,6 +2993,8 @@ export function LoketReportPage() {
               period: sale.period || previous.period,
               product: sale.product || previous.product,
               category: sale.category || previous.category,
+              operatorName: sale.operatorName || previous.operatorName,
+              origin: sale.origin || previous.origin,
             } : sale);
           }
         }
@@ -2921,7 +3058,7 @@ export function LoketReportPage() {
     const lines = [...header, "", "Waktu                Produk                 ID Pelanggan       Total"];
     filtered.forEach((sale) => {
       const money = moneyParts({ amount: Number(sale.amount), tagihan: sale.tagihan, admin: sale.adminFee, denda: sale.denda });
-      lines.push(`${formatWaktu(sale.createdAt).padEnd(20)}${sale.product.padEnd(23)}${sale.customerNumber.padEnd(18)} tagihan ${formatRupiah(money.tagihan)} admin ${formatRupiah(money.admin)} denda ${formatRupiah(money.denda)} total ${formatRupiah(money.total)}`);
+      lines.push(`${formatWaktu(sale.createdAt).padEnd(20)}${sale.product.padEnd(23)}${sale.customerNumber.padEnd(18)} petugas ${actorLine(sale) || "—"} tagihan ${formatRupiah(money.tagihan)} admin ${formatRupiah(money.admin)} denda ${formatRupiah(money.denda)} total ${formatRupiah(money.total)}`);
     });
     setPreview(lines.join("\n"));
   };
@@ -2972,10 +3109,10 @@ export function LoketReportPage() {
           <div className="max-h-80 overflow-auto rounded-md border border-slate-200">
             <table className="w-full text-left text-xs">
               <thead className="sticky top-0 bg-slate-100 text-slate-500">
-                <tr>{["Waktu", "Produk", "ID Pelanggan", "Tagihan", "Admin", "Total"].map((head) => <th key={head} className="px-2 py-1.5 font-semibold">{head}</th>)}</tr>
+                <tr>{["Waktu", "Produk", "ID Pelanggan", "Petugas", "Tagihan", "Admin", "Total"].map((head) => <th key={head} className="px-2 py-1.5 font-semibold">{head}</th>)}</tr>
               </thead>
               <tbody>
-                {filtered.length === 0 && <tr><td colSpan={6} className="px-2 py-6 text-center text-slate-500">Belum ada transaksi sukses pada tanggal ini.</td></tr>}
+                {filtered.length === 0 && <tr><td colSpan={7} className="px-2 py-6 text-center text-slate-500">Belum ada transaksi sukses pada tanggal ini.</td></tr>}
                 {filtered.map((sale) => {
                   const money = moneyParts({ amount: Number(sale.amount), tagihan: sale.tagihan, admin: sale.adminFee, denda: sale.denda, period: sale.period, status: sale.status });
                   return (
@@ -2983,6 +3120,7 @@ export function LoketReportPage() {
                       <td className="whitespace-nowrap px-2 py-1.5">{formatWaktu(sale.createdAt)}</td>
                       <td className="px-2 py-1.5">{sale.product}</td>
                       <td className="px-2 py-1.5 font-mono">{sale.customerNumber}</td>
+                      <td className="px-2 py-1.5 font-semibold text-sky-800">{actorLine(sale) || "—"}</td>
                       <td className="px-2 py-1.5">{formatRupiah(money.tagihan)}</td>
                       <td className="px-2 py-1.5">{formatRupiah(money.admin)}</td>
                       <td className="px-2 py-1.5 font-semibold">{formatRupiah(money.total)}</td>
@@ -3053,12 +3191,38 @@ export function LoketSettingPage() {
   const [confirm, setConfirm] = useState("");
   const [printerForm, setPrinterForm] = useState<PrinterSettings>(() => loadPrinterSettings(loketCode));
   const [savedPrinter, setSavedPrinter] = useState<PrinterSettings>(() => loadPrinterSettings(loketCode));
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [systemPrinters, setSystemPrinters] = useState<string[]>([]);
+  const [printerHint, setPrinterHint] = useState("");
   useEffect(() => {
     const next = loadPrinterSettings(loketCode);
     setPrinterForm(next);
     setSavedPrinter(next);
   }, [loketCode]);
+  const readInstalledPrinters = async () => {
+    const load = window.loketDesktop?.listPrinters;
+    if (!load) {
+      setSystemPrinters([]);
+      setPrinterHint("Mode web memakai preset. Pilih nama printer, lalu simpan.");
+      return;
+    }
+    try {
+      const names = await load();
+      const list = Array.isArray(names) ? names.map((name) => String(name || "").trim()).filter(Boolean) : [];
+      setSystemPrinters(list);
+      setPrinterHint(list.length ? "Cetak langsung memakai printer yang disimpan, tanpa dialog pilihan printer." : "Printer terpasang belum terbaca. Preset tetap bisa dipilih.");
+    } catch {
+      setSystemPrinters([]);
+      setPrinterHint("Printer terpasang belum terbaca. Preset tetap bisa dipilih.");
+    }
+  };
+  useEffect(() => {
+    if (panel !== "printer") return;
+    let stop = false;
+    void readInstalledPrinters().catch(() => {
+      if (!stop) setPrinterHint("Printer terpasang belum terbaca. Preset tetap bisa dipilih.");
+    });
+    return () => { stop = true; };
+  }, [panel]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
@@ -3084,17 +3248,18 @@ export function LoketSettingPage() {
     setPrinterForm(stored);
     setSavedPrinter(stored);
     setError("");
+    const label = PRINT_KINDS.find((item) => item.id === stored.kind)?.label || "Printer Tinta";
     setMessage(stored.kind === "dotmatrix"
-      ? `Tersimpan: Dotmatrix / Termal · ${stored.format}.`
-      : `Tersimpan: ${PRINT_KINDS.find((item) => item.id === stored.kind)?.label || "Printer Tinta"} · ${stored.format}.`);
+      ? `Tersimpan: Dotmatrix / Termal · ${stored.printer} · ${stored.format}.`
+      : `Tersimpan: ${label} · ${stored.printer} · ${stored.format}.`);
   };
   const refreshPrinter = () => {
     const stored = loadPrinterSettings(loketCode);
     setPrinterForm(stored);
     setSavedPrinter(stored);
-    setPickerOpen(false);
     setError("");
     setMessage("Pengaturan printer dimuat ulang.");
+    void readInstalledPrinters();
   };
   const testPrint = () => {
     const draft: PrinterSettings = {
@@ -3111,6 +3276,10 @@ export function LoketSettingPage() {
       setError("Tes Print berhenti sebelum data dikirim ke spooler.");
     }
   };
+  const printerChoices = [
+    ...systemPrinters,
+    ...PRINTER_PRESETS.filter((name) => !systemPrinters.some((item) => item.toLowerCase() === name.toLowerCase())),
+  ];
   const previewPage = renderReceipts(printerForm, [sampleBill()], identityLine(loketCode, profile?.full_name || profile?.username || "Loket"));
   const previewSlip = previewPage.pages[0]?.[0];
 
@@ -3139,20 +3308,14 @@ export function LoketSettingPage() {
             <h1 className="text-lg font-black">Setting Printer</h1>
             <PhonePrinter preview={previewSlip?.customer || ""} onTest={testPrint} onSave={savePrinter} />
             <div className="handset:hidden">
-            <p className="max-w-2xl text-sm text-slate-600">Mode tersimpan: <span className="font-bold text-slate-900">{PRINT_KINDS.find((item) => item.id === savedPrinter.kind)?.label}</span> · {savedPrinter.format}. Pengaturan ini yang dipakai Tes Print dan transaksi Postpaid.</p>
-            <Field label="Nama printer" className="max-w-lg" hint="Khusus dotmatrix. Untuk printer tinta pilih Printer Tinta.">
-              <div className="flex gap-2">
-                <Input className="h-10" value={printerForm.printer} onChange={(event) => setPrinterForm((form) => ({ ...form, printer: event.target.value }))} placeholder="EPSON LX-300+II ESC/P" />
-                <button type="button" onClick={() => setPickerOpen((open) => !open)} className="shrink-0 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700">Pilih Printer</button>
-              </div>
+            <p className="max-w-2xl text-sm text-slate-600">Mode tersimpan: <span className="font-bold text-slate-900">{PRINT_KINDS.find((item) => item.id === savedPrinter.kind)?.label}</span> · {savedPrinter.printer} · {savedPrinter.format}. Pengaturan ini yang dipakai Tes Print, struk, dan cetak daftar kolektif.</p>
+            <Field label="Nama printer" className="max-w-lg" hint={printerHint || "Pilih printer yang terpasang, atau preset bila daftar komputer kosong. Cetak memakai nama yang disimpan."}>
+              <Select className="h-10" value={printerForm.printer} onChange={(event) => setPrinterForm((form) => ({ ...form, printer: event.target.value }))}>
+                {printerForm.printer && !printerChoices.includes(printerForm.printer) && <option value={printerForm.printer}>{printerForm.printer}</option>}
+                {systemPrinters.map((name) => <option key={`win-${name}`} value={name}>{name}</option>)}
+                {PRINTER_PRESETS.filter((name) => !systemPrinters.some((item) => item.toLowerCase() === name.toLowerCase())).map((name) => <option key={name} value={name}>{name}</option>)}
+              </Select>
             </Field>
-            {pickerOpen && (
-              <div className="max-w-lg rounded-xl border border-slate-200 bg-slate-50 p-2">
-                {PRINTER_PRESETS.map((name) => (
-                  <button key={name} type="button" onClick={() => { setPrinterForm((form) => ({ ...form, printer: name })); setPickerOpen(false); }} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-white">{name}</button>
-                ))}
-              </div>
-            )}
             <Field label="Jenis cetak">
               <div className="flex w-full max-w-2xl flex-wrap gap-2">
                 {PRINT_KINDS.map((item) => (

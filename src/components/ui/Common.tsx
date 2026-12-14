@@ -25,16 +25,18 @@ export function PageHeader({
   title,
   description,
   children,
+  dense = false,
 }: {
   title: string;
   description?: string;
   children?: ReactNode;
+  dense?: boolean;
 }) {
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5">
-      <div>
-        <h1 className="text-xl font-semibold text-slate-900">{title}</h1>
-        {description && <p className="text-sm text-slate-500 mt-1">{description}</p>}
+    <div className={dense ? "mb-2 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between" : "flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5"}>
+      <div className="min-w-0">
+        <h1 className={dense ? "text-base font-semibold text-slate-900" : "text-xl font-semibold text-slate-900"}>{title}</h1>
+        {description && <p className={dense ? "truncate text-xs text-slate-500" : "text-sm text-slate-500 mt-1"}>{description}</p>}
       </div>
       {children && <div className="flex items-center gap-2 flex-wrap">{children}</div>}
     </div>

@@ -5,7 +5,7 @@ import { networkLoketIds, touchActivity } from "./accountAdmin";
 import { attachSaleReceipts, omitFeeBreakdown, requestedMode, runBillerPayment, syncPendingSales } from "./biller";
 import { digiflazzDeposit } from "./digiflazz";
 import { rajabillerBalance } from "./pln/rajabiller";
-import { balancePayload, cancelOwnTicket, claimTicket, createTicket, decideTicket, distributeBalance, listMutations, moneySnapshot, PUSAT_ACCOUNT, readNetworkSales, readTickets, readWalletBalance, syncProviderDeposit, walletBalance, type DepositTicket, type LoketSale } from "./ledger";
+import { balancePayload, cancelOwnTicket, claimTicket, createTicket, decideTicket, distributeBalance, listMutations, moneySnapshot, PUSAT_ACCOUNT, readNetworkSales, readTickets, readWalletBalance, resolveDeskWallet, syncProviderDeposit, walletBalance, type DepositTicket, type LoketSale } from "./ledger";
 import { loketCodeFor } from "./loketCode";
 import { recentNetworkSales } from "./reporting";
 import { releaseJwtCollectives } from "./ops";
@@ -312,6 +312,7 @@ export async function networkReconcile(env: Env, fresh = false) {
 export async function handleDepositRequest(method: string, pathname: string, body: Record<string, unknown>, caller: Caller, env: Env, authorization = "", search = "") {
   if (pathname === "/api/deposits" && method === "GET") {
     const loketCode = caller.role === "loket" ? await loketCodeFor(env, caller.id).catch(() => "") : "";
+    const bookId = caller.role === "loket" ? (await resolveDeskWallet(env, caller.id)).walletId : caller.id;
     const [ticketRead, mutations, balanceRead] = await Promise.all([
       readTickets(env, caller.id),
       listMutations(env, caller.id),
@@ -323,11 +324,11 @@ export async function handleDepositRequest(method: string, pathname: string, bod
     const tickets = ticketRead.tickets;
     const visibleTickets = !tickets ? null : caller.role === "super_admin"
       ? tickets.filter((ticket) => !applicantWithdrew(ticket))
-      : tickets.filter((ticket) => ticket.loketId === caller.id || ticket.status !== "pending");
+      : tickets.filter((ticket) => ticket.loketId === bookId || ticket.loketId === caller.id || ticket.status !== "pending");
     const visibleMutations = caller.role === "super_admin"
       ? mutations
       : mutations
-        .filter((row) => row.accountId === caller.id)
+        .filter((row) => row.accountId === bookId || row.accountId === caller.id)
         .map((row) => ({ ...row, note: String(row.note ?? "").replace(/super\s*admin/gi, "pusat") }));
     return {
       status: 200,
@@ -342,13 +343,14 @@ export async function handleDepositRequest(method: string, pathname: string, bod
   }
 
   if (pathname === "/api/transactions" && method === "GET") {
+    const bookId = caller.role === "loket" ? (await resolveDeskWallet(env, caller.id)).walletId : caller.id;
     const scope = caller.role === "super_admin"
       ? ""
       : caller.role === "mitra"
         ? `&or=(mitra_id.eq.${caller.id},user_id.eq.${caller.id})`
         : caller.role === "submitra"
           ? `&or=(submitra_id.eq.${caller.id},user_id.eq.${caller.id})`
-          : `&or=(loket_id.eq.${caller.id},user_id.eq.${caller.id})`;
+          : `&or=(loket_id.eq.${bookId},user_id.eq.${bookId},operator_id.eq.${bookId},loket_id.eq.${caller.id},user_id.eq.${caller.id})`;
     try {
       const select = "id,invoice_code,user_id,product_id,product_name_snapshot,category_slug_snapshot,customer_number,amount,cost_price,sell_price,profit,status,provider_reference,note,created_at,completed_at,submitra_id,mitra_id,super_admin_id";
       const headers = { apikey: env.serviceRoleKey, Authorization: `Bearer ${env.serviceRoleKey}` };
@@ -382,7 +384,8 @@ export async function handleDepositRequest(method: string, pathname: string, bod
     const cached = deskCache.get(caller.id);
     if (cached && Date.now() - cached.at < 8_000) return { status: 200, body: cached.body };
     const dayStart = encodeURIComponent(jakartaDayStartIso());
-    const owner = `user_id=eq.${caller.id}&channel=eq.production`;
+    const bookId = caller.role === "loket" ? (await resolveDeskWallet(env, caller.id)).walletId : caller.id;
+    const owner = `user_id=eq.${bookId}&channel=eq.production`;
     const [balanceRead, today, pending, identity] = await Promise.all([
       readWalletBalance(env, caller.id),
       amountsFor(env, `${owner}&status=eq.success&created_at=gte.${dayStart}`),
@@ -441,7 +444,8 @@ export async function handleDepositRequest(method: string, pathname: string, bod
 
   if (pathname === "/api/loket-sales/cleanup" && method === "POST") {
     if (caller.role !== "loket") return { status: 403, body: { error: "Hanya Loket yang dapat membersihkan percobaan di riwayatnya." } };
-    await syncPendingSales(env, caller.id, true).catch(() => 0);
+    const desk = await resolveDeskWallet(env, caller.id);
+    await syncPendingSales(env, desk.walletId, true).catch(() => 0);
     const cutoff = new Date(Date.now() - 15 * 60 * 1000).toISOString();
     const headers = {
       apikey: env.serviceRoleKey,
@@ -454,7 +458,7 @@ export async function handleDepositRequest(method: string, pathname: string, bod
       headers,
       signal: AbortSignal.timeout(12_000),
     }).then(async (response) => response.ok ? await response.json().catch(() => []) : []).catch(() => []);
-    const closed = await fetch(`${env.supabaseUrl}/rest/v1/transactions?user_id=eq.${encodeURIComponent(caller.id)}&status=eq.pending&created_at=lt.${encodeURIComponent(cutoff)}`, {
+    const closed = await fetch(`${env.supabaseUrl}/rest/v1/transactions?user_id=eq.${encodeURIComponent(desk.walletId)}&status=eq.pending&created_at=lt.${encodeURIComponent(cutoff)}`, {
       method: "PATCH",
       headers,
       body: JSON.stringify({ status: "failed", completed_at: new Date().toISOString() }),
@@ -517,6 +521,7 @@ export async function handleDepositRequest(method: string, pathname: string, bod
       kind: clean(body.kind),
       providerRef: clean(body.providerRef),
       provider: clean(body.provider) || clean(body.billerUsed),
+      origin: clean(body.origin),
     });
     let balance = typeof result.balance === "number" && Number.isFinite(result.balance) ? result.balance : null;
     if (balance == null) balance = await walletBalance(env, caller.id);

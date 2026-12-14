@@ -127,6 +127,8 @@ function withAccountMetadata(profile: Profile, metadata: User["user_metadata"] |
     parent_id: metadataText(metadata, "parent_id") || profile.parent_id,
     loket_type: metadataText(metadata, "loket_type") || profile.loket_type,
     loket_code: metadataText(metadata, "loket_code") || profile.loket_code,
+    wallet_owner_id: metadataText(metadata, "wallet_owner_id") || profile.wallet_owner_id,
+    wallet_owner_username: metadataText(metadata, "wallet_owner_username") || profile.wallet_owner_username,
   };
 }
 

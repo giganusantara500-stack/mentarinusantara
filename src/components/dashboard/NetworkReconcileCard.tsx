@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { apiUrl } from "@/lib/apiBase";
 import { formatRupiah } from "@/lib/format";
-import { Card, CardHeader } from "@/components/ui/Card";
+import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 
 interface ProviderBalance {
@@ -72,75 +72,57 @@ export function NetworkReconcileCard() {
   const safetyLabel = safety === "aman" ? "Aman" : safety === "topup" ? "Perlu Top-Up H2H" : "Belum terbaca";
   const shortfall = data?.safety === "topup" && data.gap != null ? Math.abs(data.gap) : null;
 
+  const providerBox = (name: string) => {
+    const found = data?.providers?.find((item) => item.name.toLowerCase().includes(name.toLowerCase()));
+    if (!data) return { value: "—", hint: `Saldo ${name}. Saldo nyata penyedia, bukan angka simulasi.` };
+    if (!found) return { value: "Belum terbaca", hint: `Saldo ${name} belum terbaca.` };
+    return { value: money(found.balance), hint: found.error || `${found.name}${found.role ? ` · ${found.role}` : ""}. Saldo nyata penyedia.` };
+  };
+  const raja = providerBox("raja");
+  const digi = providerBox("digi");
+  const boxes = [
+    { label: "Total Saldo Beredar", value: data ? formatRupiah(data.network) : "—", hint: "Saldo aktif Mitra + Sub Mitra + Loket. Bukan Saldo Utama." },
+    { label: "Saldo Utama", value: data ? formatRupiah(data.utama) : "—", hint: "Saldo platform. Fee hanya bertambah dari transaksi sukses." },
+    { label: "Total Saldo H2H", value: money(data?.h2h ?? null), hint: data?.h2hError || "RajaBiller (Jalur Utama) + DigiFlazz (Cadangan)." },
+    { label: "Saldo Loket", value: data ? formatRupiah(data.loket) : "—", hint: "Jumlah saldo operasional seluruh loket." },
+    { label: "Saldo Sub Mitra", value: data ? formatRupiah(data.submitra) : "—", hint: "Jumlah saldo operasional seluruh sub mitra." },
+    { label: "Saldo Mitra", value: data ? formatRupiah(data.mitra) : "—", hint: "Jumlah saldo operasional seluruh mitra." },
+    { label: "Outstanding Aktif", value: data ? (data.outstandingReady ? formatRupiah(data.outstanding) : "Belum terbaca") : "—", hint: data?.outstandingReady ? `${data.outstandingCount} transaksi pending. Hilang dari OS saat sukses atau gagal.` : "Transaksi pending belum terbaca." },
+    { label: "RajaBiller", value: raja.value, hint: raja.hint },
+    { label: "DigiFlazz", value: digi.value, hint: digi.hint },
+  ];
+  const safetyHelp = shortfall != null
+    ? `Perlu Top-Up H2H sebesar ${formatRupiah(shortfall)}. Status Aman bila saldo RajaBiller ditambah DigiFlazz menutup saldo beredar. Saldo Utama tidak dijumlahkan ke saldo beredar.`
+    : "Status Aman bila saldo RajaBiller ditambah DigiFlazz menutup saldo beredar. Saldo Utama tidak dijumlahkan ke saldo beredar dan tidak berkurang saat deposit disetujui.";
+
   return (
-    <Card className="mb-4">
-      <CardHeader
-        title="Rekonsiliasi saldo jaringan"
-        subtitle="Ringkasan saldo aktif. Kartu ini hanya membaca angka dan tidak mengubah deposit atau potongan saldo."
-        action={<Button variant="outline" onClick={() => void load(true)} disabled={loading}>{loading ? "Memuat..." : "Muat ulang"}</Button>}
-      />
-      <div className="space-y-4 p-4">
-        {error && <p className="text-sm text-rose-600">{error}</p>}
-        <div className="grid gap-3 lg:grid-cols-3">
-          <div className="rounded-xl border border-slate-200 px-3 py-3">
-            <div className="text-xs text-slate-500">Total Saldo Beredar di Jaringan</div>
-            <div className="text-2xl font-black text-slate-950">{data ? formatRupiah(data.network) : "—"}</div>
-            <p className="mt-1 text-xs text-slate-500">Saldo aktif Mitra + Sub Mitra + Loket. Bukan Saldo Utama.</p>
-          </div>
-          <div className="rounded-xl border border-slate-200 px-3 py-3">
-            <div className="text-xs text-slate-500">Saldo Utama Super Admin</div>
-            <div className="text-2xl font-black text-slate-950">{data ? formatRupiah(data.utama) : "—"}</div>
-            <p className="mt-1 text-xs text-slate-500">Saldo platform. Fee hanya bertambah dari transaksi sukses.</p>
-          </div>
-          <div className="rounded-xl border border-slate-200 px-3 py-3">
-            <div className="text-xs text-slate-500">Total Saldo Penyedia H2H</div>
-            <div className="text-2xl font-black text-slate-950">{money(data?.h2h ?? null)}</div>
-            <p className="mt-1 text-xs text-slate-500">{data?.h2hError || "RajaBiller (Jalur Utama) + DigiFlazz (Cadangan)."}</p>
-          </div>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <Metric label="Saldo Loket" value={data ? formatRupiah(data.loket) : "—"} />
-          <Metric label="Saldo Sub Mitra" value={data ? formatRupiah(data.submitra) : "—"} />
-          <Metric label="Saldo Mitra" value={data ? formatRupiah(data.mitra) : "—"} />
-          <Metric
-            label="Outstanding aktif"
-            value={data ? (data.outstandingReady ? formatRupiah(data.outstanding) : "Belum terbaca") : "—"}
-            hint={data?.outstandingReady ? `${data.outstandingCount} transaksi pending. Hilang dari OS saat sukses atau gagal.` : "Transaksi pending belum terbaca"}
-          />
-        </div>
-        {data?.providers && data.providers.length > 0 && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {data.providers.map((provider) => (
-              <Metric key={provider.name} label={`${provider.name}${provider.role ? ` · ${provider.role}` : ""}`} value={money(provider.balance)} hint={provider.error || "Saldo nyata penyedia. Bukan angka simulasi."} />
-            ))}
-          </div>
-        )}
-        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-semibold text-slate-800">Posisi rekonsiliasi</div>
-            <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${safetyTone}`}>{safetyLabel}</span>
-          </div>
-          <p className="mt-2 text-sm leading-6 text-slate-700">
-            Saldo penyedia H2H {money(data?.h2h ?? null)}. Saldo beredar {data ? formatRupiah(data.users) : "—"}. Selisih {money(data?.gap ?? null)}.
-          </p>
-          {shortfall != null && (
-            <p className="mt-1 text-sm font-semibold text-amber-900">Perlu Top-Up H2H sebesar {formatRupiah(shortfall)}.</p>
+    <Card className="mb-2">
+      <div className="flex h-9 items-center gap-2 border-b border-slate-100 px-2.5">
+        <h3 className="shrink-0 text-sm font-semibold text-slate-800">Rekonsiliasi saldo jaringan</h3>
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-xs text-slate-600" title={error || safetyHelp}>
+          {error ? <span className="truncate font-medium text-rose-600">{error}</span> : (
+            <>
+              <span className="truncate">H2H <b className="text-slate-900">{money(data?.h2h ?? null)}</b></span>
+              <span className="text-slate-300">·</span>
+              <span className="truncate">Beredar <b className="text-slate-900">{data ? formatRupiah(data.users) : "—"}</b></span>
+              <span className="text-slate-300">·</span>
+              <span className="truncate">Selisih <b className="text-slate-900">{money(data?.gap ?? null)}</b></span>
+              <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${safetyTone}`}>{safetyLabel}</span>
+            </>
           )}
-          <p className="mt-1 text-xs leading-5 text-slate-500">
-            Status Aman bila saldo RajaBiller ditambah DigiFlazz menutup saldo beredar. Saldo Utama tidak dijumlahkan ke saldo beredar dan tidak berkurang saat deposit disetujui.
-          </p>
+        </div>
+        <Button variant="outline" size="sm" className="shrink-0" onClick={() => void load(true)} disabled={loading}>{loading ? "Memuat..." : "Muat ulang"}</Button>
+      </div>
+      <div className="overflow-x-auto">
+        <div className="grid min-w-[980px] grid-cols-9 gap-1 px-1.5 py-1.5">
+          {boxes.map((box) => (
+            <div key={box.label} title={box.hint} className="min-w-0 rounded-md border border-slate-200 px-2 py-1.5">
+              <div className="truncate text-[10px] font-medium uppercase tracking-wide text-slate-500">{box.label}</div>
+              <div className="truncate text-sm font-bold text-slate-950">{box.value}</div>
+            </div>
+          ))}
         </div>
       </div>
     </Card>
-  );
-}
-
-function Metric({ label, value, hint }: { label: string; value: string; hint?: string }) {
-  return (
-    <div className="rounded-xl border border-slate-200 px-3 py-2">
-      <div className="text-xs text-slate-500">{label}</div>
-      <div className="text-lg font-bold text-slate-900">{value}</div>
-      {hint && <div className="mt-0.5 text-xs leading-5 text-slate-500">{hint}</div>}
-    </div>
   );
 }

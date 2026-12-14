@@ -145,7 +145,8 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
   const mfaOn = profile.role === "mitra" || user?.user_metadata?.mfa_enabled === true || user?.user_metadata?.mfa_status === true || user?.user_metadata?.mfa_status === "active";
   const code = stats.loketCode || profile.loket_code || "";
   const deskName = profile.business_name || profile.full_name || profile.username || "Loket";
-  const identity = code ? `${code} - ${deskName}` : deskName;
+  const sharedDesk = typeof user?.user_metadata?.wallet_owner_username === "string" ? user.user_metadata.wallet_owner_username : "";
+  const identity = sharedDesk ? `${profile.username || deskName} · saldo ${sharedDesk}` : (code ? `${code} - ${deskName}` : deskName);
 
   return (
     <header className="shrink-0 handset:pt-[env(safe-area-inset-top,0px)]">

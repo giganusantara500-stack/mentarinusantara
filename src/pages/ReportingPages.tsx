@@ -66,7 +66,7 @@ function blankDetail(status = "success"): DetailQuery {
   return { from, to, mitraId: "semua", submitra: "", loketId: "semua", operatorId: "semua", product: "", status, search: "" };
 }
 
-function SummaryCards({ lines }: { lines: ReportLine[] }) {
+function SummaryCards({ lines, compact = false }: { lines: ReportLine[]; compact?: boolean }) {
   const summary = summarize(lines);
   const cards = [
     ["Total Transaksi", formatRupiah(summary.nominal)],
@@ -77,6 +77,20 @@ function SummaryCards({ lines }: { lines: ReportLine[] }) {
     ["Denda", formatRupiah(summary.denda)],
     ["Fee", formatRupiah(summary.fee)],
   ];
+  if (compact) {
+    return (
+      <div className="mb-2 overflow-x-auto">
+        <div className="grid min-w-[760px] grid-cols-7 gap-1.5">
+          {cards.map(([label, value]) => (
+            <div key={label} title={label} className="rounded-md border border-slate-200 bg-white p-2.5">
+              <div className="truncate text-[10px] font-medium uppercase tracking-wide text-slate-500">{label}</div>
+              <div className="truncate text-sm font-bold text-slate-900">{value}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-7">
       {cards.map(([label, value]) => (
@@ -123,13 +137,14 @@ export function TransactionRecap() {
   const [draft, setDraft] = useState<RecapQuery>(blankRecap);
   const [applied, setApplied] = useState<RecapQuery>(blankRecap);
   const { role, directory, lines, loading, error } = useScopedDirectory(applied, "success");
-  const [mode, setMode] = useState<"tanggal" | "loket" | "layanan">("tanggal");
+  const [mode, setMode] = useState<"tanggal" | "loket" | "layanan" | "petugas">("tanggal");
   const showMitra = role === "superadmin" || role === "mitra";
   const mitras = directory.filter((item) => item.role === "mitra");
   const lokets = loketsFor(directory, draft.mitraId);
   const filtered = useMemo(() => recapLines(lines, applied), [lines, applied]);
   const groups = useMemo(() => groupLines(filtered, mode), [filtered, mode]);
   const summary = summarize(filtered);
+  const compact = role === "superadmin";
 
   const reset = () => {
     const next = blankRecap();
@@ -150,60 +165,60 @@ export function TransactionRecap() {
 
   return (
     <PageContainer>
-      <PageHeader title="Rekap Transaksi" description="Lembar, tagihan, admin, denda, dan total dihitung dari transaksi berhasil yang sama dengan Detail Transaksi.">
-        <Button variant="outline" onClick={exportRows}>Export</Button>
+      <PageHeader dense={compact} title="Rekap Transaksi" description={compact ? undefined : "Lembar, tagihan, admin, denda, dan total dihitung dari transaksi berhasil yang sama dengan Detail Transaksi."}>
+        <Button variant="outline" size={compact ? "sm" : "md"} onClick={exportRows}>Export</Button>
       </PageHeader>
-      {error && <p className="mb-3 text-sm text-amber-700">{error}</p>}
-      <Card className="mb-4 p-4">
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+      {error && <p className={compact ? "mb-2 text-xs text-amber-700" : "mb-3 text-sm text-amber-700"}>{error}</p>}
+      <Card className={compact ? "mb-2 p-2" : "mb-4 p-4"}>
+        <div className={compact ? "grid grid-cols-2 gap-2 lg:grid-cols-3 xl:grid-cols-6" : "grid gap-3 md:grid-cols-2 xl:grid-cols-4"}>
           {showMitra && (
-            <Field label="Mitra">
-              <Select value={draft.mitraId} onChange={(event) => setDraft({ ...draft, mitraId: event.target.value, loketId: "semua" })}>
+            <Field dense={compact} label="Mitra">
+              <Select compact={compact} value={draft.mitraId} onChange={(event) => setDraft({ ...draft, mitraId: event.target.value, loketId: "semua" })}>
                 <option value="semua">{role === "mitra" ? "Mitra beserta downline" : "Semua jaringan"}</option>
                 {role === "superadmin" && mitras.map((item) => <option key={item.id} value={item.id}>{profileLabel(item)} beserta downline</option>)}
               </Select>
             </Field>
           )}
-          <Field label="Sub Mitra">
-            <Input value={draft.submitra} onChange={(event) => setDraft({ ...draft, submitra: event.target.value })} placeholder="Nama atau kode" />
+          <Field dense={compact} label="Sub Mitra">
+            <Input compact={compact} value={draft.submitra} onChange={(event) => setDraft({ ...draft, submitra: event.target.value })} placeholder="Nama atau kode" />
           </Field>
-          <Field label="Loket">
-            <Input value={draft.loketId === "semua" ? "" : draft.loketId} onChange={(event) => setDraft({ ...draft, loketId: event.target.value || "semua" })} placeholder="Kode atau nama loket" list="rekap-loket" />
+          <Field dense={compact} label="Loket">
+            <Input compact={compact} value={draft.loketId === "semua" ? "" : draft.loketId} onChange={(event) => setDraft({ ...draft, loketId: event.target.value || "semua" })} placeholder="Kode atau nama loket" list="rekap-loket" />
             <datalist id="rekap-loket">
               {lokets.slice(0, 30).map((item) => <option key={item.id} value={item.loket_code || profileLabel(item)} />)}
             </datalist>
           </Field>
-          <Field label="Periode">
-            <Select value={draft.period} onChange={(event) => setDraft({ ...draft, period: event.target.value as RecapQuery["period"] })}>
+          <Field dense={compact} label="Periode">
+            <Select compact={compact} value={draft.period} onChange={(event) => setDraft({ ...draft, period: event.target.value as RecapQuery["period"] })}>
               <option value="bulan">Bulanan</option>
               <option value="hari">Harian</option>
               <option value="rentang">Rentang Tanggal</option>
             </Select>
           </Field>
-          {draft.period === "bulan" && <Field label="Bulan"><Input type="month" value={draft.month} onChange={(event) => setDraft({ ...draft, month: event.target.value })} /></Field>}
-          {draft.period === "hari" && <Field label="Tanggal"><Input type="date" value={draft.day} onChange={(event) => setDraft({ ...draft, day: event.target.value })} /></Field>}
-          {draft.period === "rentang" && <Field label="Tanggal Mulai"><Input type="date" value={draft.from} onChange={(event) => setDraft({ ...draft, from: event.target.value })} /></Field>}
-          {draft.period === "rentang" && <Field label="Tanggal Selesai"><Input type="date" value={draft.to} onChange={(event) => setDraft({ ...draft, to: event.target.value })} /></Field>}
-          <Field label="Cari Produk"><Input value={draft.product} onChange={(event) => setDraft({ ...draft, product: event.target.value })} placeholder="Nama atau kode produk" /></Field>
+          {draft.period === "bulan" && <Field dense={compact} label="Bulan"><Input compact={compact} type="month" value={draft.month} onChange={(event) => setDraft({ ...draft, month: event.target.value })} /></Field>}
+          {draft.period === "hari" && <Field dense={compact} label="Tanggal"><Input compact={compact} type="date" value={draft.day} onChange={(event) => setDraft({ ...draft, day: event.target.value })} /></Field>}
+          {draft.period === "rentang" && <Field dense={compact} label="Tanggal Mulai"><Input compact={compact} type="date" value={draft.from} onChange={(event) => setDraft({ ...draft, from: event.target.value })} /></Field>}
+          {draft.period === "rentang" && <Field dense={compact} label="Tanggal Selesai"><Input compact={compact} type="date" value={draft.to} onChange={(event) => setDraft({ ...draft, to: event.target.value })} /></Field>}
+          <Field dense={compact} label="Cari Produk"><Input compact={compact} value={draft.product} onChange={(event) => setDraft({ ...draft, product: event.target.value })} placeholder="Nama atau kode produk" /></Field>
         </div>
-        <div className="mt-3 flex gap-2">
-          <Button variant="outline" onClick={reset}>Reset</Button>
-          <Button onClick={() => setApplied(draft)}>Tampilkan</Button>
+        <div className={compact ? "mt-2 flex gap-2" : "mt-3 flex gap-2"}>
+          <Button variant="outline" size={compact ? "sm" : "md"} onClick={reset}>Reset</Button>
+          <Button size={compact ? "sm" : "md"} onClick={() => setApplied(draft)}>Tampilkan</Button>
         </div>
       </Card>
-      <SummaryCards lines={filtered} />
-      {summary.gap > 0 && <p className="mb-3 text-sm text-amber-700">{summary.gap} transaksi memiliki selisih komponen. Jejaknya ada di Detail Transaksi.</p>}
-      <div className="mb-3 flex flex-wrap gap-2">
-        {(["tanggal", "loket", "layanan"] as const).map((item) => (
+      <SummaryCards lines={filtered} compact={compact} />
+      {summary.gap > 0 && <p className={compact ? "mb-2 text-xs text-amber-700" : "mb-3 text-sm text-amber-700"}>{summary.gap} transaksi memiliki selisih komponen. Jejaknya ada di Detail Transaksi.</p>}
+      <div className={compact ? "mb-2 flex flex-wrap gap-2" : "mb-3 flex flex-wrap gap-2"}>
+        {(["tanggal", "loket", "petugas", "layanan"] as const).map((item) => (
           <Button key={item} size="sm" variant={mode === item ? "primary" : "outline"} onClick={() => setMode(item)}>
-            {item === "tanggal" ? "Per Tanggal" : item === "loket" ? "Per Loket" : "Per Layanan"}
+            {item === "tanggal" ? "Per Tanggal" : item === "loket" ? "Per Loket" : item === "petugas" ? "Per Petugas" : "Per Layanan"}
           </Button>
         ))}
       </div>
       <Card>
-        <div className="w-full overflow-x-auto">
+        <div className={compact ? "max-h-[calc(100vh-300px)] w-full overflow-auto" : "w-full overflow-x-auto"}>
           <table className="w-full min-w-[720px] text-sm">
-            <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
+            <thead className="sticky top-0 z-10 bg-slate-50 text-left text-xs uppercase text-slate-500">
               <tr>{["Kelompok", "Lembar", "Tagihan", "Admin", "Denda", "Fee", "Total"].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}</tr>
             </thead>
             <tbody>
@@ -266,6 +281,7 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
   const [trailError, setTrailError] = useState("");
   const openedTrail = useRef(false);
   const showMitra = role === "superadmin" || role === "mitra";
+  const compact = role === "superadmin";
   const mitras = directory.filter((item) => item.role === "mitra");
   const filtered = useMemo(() => detailLines(lines, applied), [lines, applied]);
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
@@ -316,24 +332,24 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
   const exportRows = () => {
     downloadCsv(
       "detail-transaksi.csv",
-      ["ID PIC", "Nama PIC", "Kode Loket", "Nama Loket", "Kode Operator", "Reference No", "Switcher Ref", "Token", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Fee", "Total", "Waktu Transaksi"],
+      ["ID PIC", "Nama PIC", "Kode Loket", "Nama Loket", "Petugas", "Asal", "Reference No", "Switcher Ref", "Token", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Fee", "Total", "Waktu Transaksi"],
       filtered.map((row) => [
-        row.picId, row.picName, row.loketCode, row.loketName, row.operatorCode, row.referenceNo, row.switcherRef, row.token, row.qrisReference,
+        row.picId, row.picName, row.loketCode, row.loketName, row.operatorCode, row.origin, row.referenceNo, row.switcherRef, row.token, row.qrisReference,
         row.productCode, row.productName, statusLabel[row.status] || row.status, row.customerNumber, row.customerName, row.period,
         row.tagihan, row.harga, row.admin, row.denda, row.fee, row.total, formatWaktu(row.at),
       ]),
     );
   };
 
-  const heads = ["ID PIC", "Nama PIC", "Kode Loket", "Nama Loket", "Kode Operator", "Reference No", "Switcher Ref", "Token", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Fee", "Total", "Waktu Transaksi", "Action"];
+  const heads = ["ID PIC", "Nama PIC", "Kode Loket", "Nama Loket", "Petugas", "Asal", "Reference No", "Switcher Ref", "Token", "QRIS Reference", "Kode Produk", "Nama Produk", "Status", "Nomor Pelanggan", "Nama Pelanggan", "Periode", "Jumlah Tagihan", "Harga", "Admin Bank", "Denda", "Fee", "Total", "Waktu Transaksi", "Action"];
 
   return (
     <PageContainer>
-      <PageHeader title={riwayat ? "Riwayat Transaksi" : "Detail Transaksi"} description="Setiap baris adalah transaksi asal. Filter peran hanya mempersempit jangkauan, tanpa mengubah angka.">
-        <Button variant="outline" onClick={exportRows}>Export</Button>
+      <PageHeader dense={compact} title={riwayat ? "Riwayat Transaksi" : "Detail Transaksi"} description={compact ? undefined : "Setiap baris adalah transaksi asal. Filter peran hanya mempersempit jangkauan, tanpa mengubah angka."}>
+        <Button variant="outline" size={compact ? "sm" : "md"} onClick={exportRows}>Export</Button>
       </PageHeader>
       {error && !hideLoadError && (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+        <div className={compact ? "mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-800" : "mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800"}>
           <span>{error}</span>
           <span className="flex gap-2">
             <button type="button" className="font-bold underline" onClick={() => setHideLoadError(true)}>Tutup</button>
@@ -341,31 +357,31 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
           </span>
         </div>
       )}
-      <SummaryCards lines={filtered} />
-      <Card className="mb-4 p-4">
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-          <Field label="Tanggal Mulai"><Input type="date" value={draft.from} onChange={(event) => setDraft({ ...draft, from: event.target.value })} /></Field>
-          <Field label="Tanggal Selesai"><Input type="date" value={draft.to} onChange={(event) => setDraft({ ...draft, to: event.target.value })} /></Field>
+      {!compact && <SummaryCards lines={filtered} />}
+      <Card className={compact ? "mb-2 p-2" : "mb-4 p-4"}>
+        <div className={compact ? "grid grid-cols-2 gap-2 lg:grid-cols-4 xl:grid-cols-5" : "grid gap-3 md:grid-cols-2 xl:grid-cols-4"}>
+          <Field dense={compact} label="Tanggal Mulai"><Input compact={compact} type="date" value={draft.from} onChange={(event) => setDraft({ ...draft, from: event.target.value })} /></Field>
+          <Field dense={compact} label="Tanggal Selesai"><Input compact={compact} type="date" value={draft.to} onChange={(event) => setDraft({ ...draft, to: event.target.value })} /></Field>
           {showMitra && (
-            <Field label="Mitra">
-              <Select value={draft.mitraId} onChange={(event) => setDraft({ ...draft, mitraId: event.target.value, loketId: "semua", operatorId: "semua" })}>
+            <Field dense={compact} label="Mitra">
+              <Select compact={compact} value={draft.mitraId} onChange={(event) => setDraft({ ...draft, mitraId: event.target.value, loketId: "semua", operatorId: "semua" })}>
                 <option value="semua">{role === "mitra" ? "Mitra beserta downline" : "Semua jaringan"}</option>
                 {role === "superadmin" && mitras.map((item) => <option key={item.id} value={item.id}>{profileLabel(item)} beserta downline</option>)}
               </Select>
             </Field>
           )}
-          <Field label="Sub Mitra">
-            <Input value={draft.submitra} onChange={(event) => setDraft({ ...draft, submitra: event.target.value })} placeholder="Nama atau kode" />
+          <Field dense={compact} label="Sub Mitra">
+            <Input compact={compact} value={draft.submitra} onChange={(event) => setDraft({ ...draft, submitra: event.target.value })} placeholder="Nama atau kode" />
           </Field>
-          <Field label="Loket">
-            <Input value={draft.loketId === "semua" ? "" : draft.loketId} onChange={(event) => setDraft({ ...draft, loketId: event.target.value || "semua" })} placeholder="Kode atau nama loket" />
+          <Field dense={compact} label="Loket">
+            <Input compact={compact} value={draft.loketId === "semua" ? "" : draft.loketId} onChange={(event) => setDraft({ ...draft, loketId: event.target.value || "semua" })} placeholder="Kode atau nama loket" />
           </Field>
-          <Field label="Operator">
-            <Input value={draft.operatorId === "semua" ? "" : draft.operatorId} onChange={(event) => setDraft({ ...draft, operatorId: event.target.value || "semua" })} placeholder="Nama atau kode operator" />
+          <Field dense={compact} label="Operator">
+            <Input compact={compact} value={draft.operatorId === "semua" ? "" : draft.operatorId} onChange={(event) => setDraft({ ...draft, operatorId: event.target.value || "semua" })} placeholder="Nama atau kode operator" />
           </Field>
-          <Field label="Produk"><Input value={draft.product} onChange={(event) => setDraft({ ...draft, product: event.target.value })} placeholder="Nama atau kode produk" /></Field>
-          <Field label="Status">
-            <Select value={draft.status} onChange={(event) => setDraft({ ...draft, status: event.target.value })}>
+          <Field dense={compact} label="Produk"><Input compact={compact} value={draft.product} onChange={(event) => setDraft({ ...draft, product: event.target.value })} placeholder="Nama atau kode produk" /></Field>
+          <Field dense={compact} label="Status">
+            <Select compact={compact} value={draft.status} onChange={(event) => setDraft({ ...draft, status: event.target.value })}>
               <option value="semua">Semua status</option>
               <option value="success">Berhasil</option>
               <option value="pending">Pending</option>
@@ -373,13 +389,14 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
               <option value="refunded">Refund</option>
             </Select>
           </Field>
-          <Field label="Pencarian Umum"><Input value={draft.search} onChange={(event) => setDraft({ ...draft, search: event.target.value })} placeholder="Referensi, pelanggan, loket..." /></Field>
+          <Field dense={compact} label="Pencarian Umum"><Input compact={compact} value={draft.search} onChange={(event) => setDraft({ ...draft, search: event.target.value })} placeholder="Referensi, pelanggan, loket..." /></Field>
         </div>
-        <div className="mt-3 flex gap-2">
-          <Button variant="outline" onClick={reset}>Reset</Button>
-          <Button onClick={() => { setApplied(draft); setPage(1); }}>Terapkan</Button>
+        <div className={compact ? "mt-2 flex gap-2" : "mt-3 flex gap-2"}>
+          <Button variant="outline" size={compact ? "sm" : "md"} onClick={reset}>Reset</Button>
+          <Button size={compact ? "sm" : "md"} onClick={() => { setApplied(draft); setPage(1); }}>Terapkan</Button>
         </div>
       </Card>
+      {compact && <SummaryCards lines={filtered} compact />}
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-2 text-sm">
           <div className="text-slate-500">{loading ? "Memuat..." : `${filtered.length} transaksi · halaman ${safePage}/${pageCount}`}</div>
@@ -390,9 +407,9 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
             </select>
           </label>
         </div>
-        <div className="w-full overflow-x-auto">
+        <div className={compact ? "max-h-[calc(100vh-320px)] w-full overflow-auto" : "w-full overflow-x-auto"}>
           <table className="w-max min-w-full text-xs">
-            <thead className="bg-slate-50 text-left uppercase text-slate-500">
+            <thead className="sticky top-0 z-10 bg-slate-50 text-left uppercase text-slate-500">
               <tr>{heads.map((head) => <th key={head} className="whitespace-nowrap px-2 py-2">{head}</th>)}</tr>
             </thead>
             <tbody>
@@ -403,7 +420,8 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
                   <td className="whitespace-nowrap px-2 py-2">{row.picName || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2 font-mono">{row.loketCode || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2">{row.loketName || "—"}</td>
-                  <td className="whitespace-nowrap px-2 py-2 font-mono">{row.operatorCode || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2 font-mono font-semibold">{row.operatorCode || "—"}</td>
+                  <td className="whitespace-nowrap px-2 py-2">{row.origin || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2 font-mono">{row.referenceNo || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2 font-mono">{row.switcherRef || "—"}</td>
                   <td className="whitespace-nowrap px-2 py-2 font-mono">{row.token || "—"}</td>
@@ -441,7 +459,7 @@ export function TransactionDetailPage({ riwayat = false }: { riwayat?: boolean }
         )}
         {trailLine && (
           <p className="mb-3 text-xs text-slate-500">
-            {statusLabel[trailLine.status] || trailLine.status || "—"} · Loket {trailLine.loketCode || "—"} {trailLine.loketName || ""} · Mitra {trailLine.picName || "—"} · {formatRupiah(trailLine.total)} · Fee {formatRupiah(trailLine.fee)}{trailLine.token ? ` · Token ${trailLine.token}` : ""}
+            {statusLabel[trailLine.status] || trailLine.status || "—"} · Loket {trailLine.loketCode || "—"} {trailLine.loketName || ""} · Petugas {trailLine.operatorCode || "—"}{trailLine.origin ? ` · ${trailLine.origin}` : ""} · Mitra {trailLine.picName || "—"} · {formatRupiah(trailLine.total)} · Fee {formatRupiah(trailLine.fee)}{trailLine.token ? ` · Token ${trailLine.token}` : ""}
           </p>
         )}
         <div className="max-h-80 overflow-auto">

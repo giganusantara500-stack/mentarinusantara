@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { supabase } from "@/lib/supabase";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { supabase, type Profile } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { useProfiles, useTransactions, roleToUi } from "@/lib/hooks";
 import { TransactionRecap } from "@/pages/ReportingPages";
@@ -19,17 +19,17 @@ import { networkOwners, profileLabel, profilesWithSelf } from "@/lib/network";
 import { HierarchyPanel, useDrill } from "@/lib/hierarchy";
 import { isOutstanding } from "@/lib/saleWindow";
 import { NetworkReconcileCard } from "@/components/dashboard/NetworkReconcileCard";
-import { Users, Pencil, Trash2, Plus } from "lucide-react";
+import { Users, Pencil, Trash2, Plus, ChevronDown, ChevronRight } from "lucide-react";
 
 async function authHeader() {
   const session = await supabase.auth.getSession();
   return { Authorization: `Bearer ${session.data.session?.access_token ?? ""}`, "Content-Type": "application/json" };
 }
 
-function Shell({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+function Shell({ title, description, children, dense = false }: { title: string; description: string; children: ReactNode; dense?: boolean }) {
   return (
     <PageContainer>
-      <PageHeader title={title} description={description} />
+      <PageHeader title={title} description={dense ? undefined : description} dense={dense} />
       {children}
     </PageContainer>
   );
@@ -305,14 +305,15 @@ export function ManageSetoranPage() {
     <Shell
       title="Persetujuan Deposit"
       description="Menyetujui tiket menambah saldo Loket, Sub Mitra, atau Mitra. Saldo Utama tidak berkurang. Tiket yang sudah disetujui tidak dikredit dua kali."
+      dense
     >
       <NetworkReconcileCard />
-      {decideError && <div className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{decideError}</div>}
-      {error && <div className="mb-3 text-sm text-rose-600">{error}</div>}
-      {note && <div className="mb-3 text-sm text-emerald-700">{note}</div>}
-      <div className={`mb-4 grid gap-3 rounded-xl border border-slate-200 bg-white p-3 ${globalQueue ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
-        <Field label="Status">
-          <Select value={status} onChange={(event) => setStatus(event.target.value)}>
+      {decideError && <div className="mb-2 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-xs text-rose-700">{decideError}</div>}
+      {error && <div className="mb-2 text-xs text-rose-600">{error}</div>}
+      {note && <div className="mb-2 text-xs text-emerald-700">{note}</div>}
+      <div className={`mb-2 grid gap-2 rounded-lg border border-slate-200 bg-white px-2 py-1.5 ${globalQueue ? "grid-cols-2 xl:grid-cols-4" : "grid-cols-2 lg:grid-cols-3"}`}>
+        <Field dense label="Status">
+          <Select compact value={status} onChange={(event) => setStatus(event.target.value)}>
             <option value="pending">Menunggu diperiksa</option>
             <option value="semua">Semua kecuali batal pemohon</option>
             <option value="approved">Approved</option>
@@ -320,28 +321,31 @@ export function ManageSetoranPage() {
             <option value="reversed">Dibatalkan</option>
           </Select>
         </Field>
-        <Field label="Sumber bank">
-          <Select value={bank} onChange={(event) => setBank(event.target.value)}>
+        <Field dense label="Sumber bank">
+          <Select compact value={bank} onChange={(event) => setBank(event.target.value)}>
             <option value="semua">Semua bank</option>
             {banks.map((item) => <option key={item} value={item}>{item}</option>)}
           </Select>
         </Field>
         {globalQueue && (
-          <Field label="Tanggal transfer">
-            <Input type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+          <Field dense label="Tanggal transfer">
+            <Input compact type="date" value={date} onChange={(event) => setDate(event.target.value)} />
           </Field>
         )}
-        <Field label="Cari">
-          <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="ID CMS, loket, atau bank" />
+        <Field dense label="Cari">
+          <Input compact value={query} onChange={(event) => setQuery(event.target.value)} placeholder="ID CMS, loket, atau bank" />
         </Field>
       </div>
       <Card>
-        <CardHeader title={globalQueue ? "Antrean rekening pusat" : "Antrean jaringan Anda"} subtitle={globalQueue ? `${rows.length} tiket pada filter ini. Tiket yang dibatalkan loket atau mitra tidak masuk antrean maupun rekap.` : `${rows.length} tiket · ${profile?.full_name || profile?.username || "Jaringan"}`} />
-        <div className="w-full max-w-full">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-3 py-1.5">
+          <h3 className="text-sm font-semibold text-slate-800">{globalQueue ? "Antrean rekening pusat" : "Antrean jaringan Anda"}</h3>
+          <span className="truncate text-xs text-slate-500" title={globalQueue ? "Tiket yang dibatalkan loket atau mitra tidak masuk antrean maupun rekap." : undefined}>{rows.length} tiket</span>
+        </div>
+        <div className="max-h-[calc(100vh-248px)] w-full max-w-full overflow-auto">
           <table className="w-full table-fixed text-sm">
-            <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
+            <thead className="sticky top-0 z-10 bg-slate-50 text-left text-xs uppercase text-slate-500">
               <tr>
-                {["Pemohon", "Peran", "Jaringan", "Bank", "Transfer", "Status", "Diproses oleh", "Aksi"].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}
+                {["Pemohon", "Peran", "Jaringan", "Bank", "Transfer", "Status", "Diproses oleh", "Aksi"].map((head) => <th key={head} className="px-2 py-2">{head}</th>)}
               </tr>
             </thead>
             <tbody>
@@ -577,12 +581,173 @@ export function BalanceAllocationPage() {
   );
 }
 
+const SALDO_PAGE = 50;
+const SALDO_CHILD_PAGE = 40;
+const LOW_BALANCE = 50000;
+
+interface SaldoNode {
+  id: string;
+  name: string;
+  username: string;
+  code: string;
+  role: "mitra" | "submitra" | "loket";
+  balance: number;
+  shown: number;
+  ownerLabel: string;
+  children: SaldoNode[];
+  forceOpen?: boolean;
+}
+
+function saldoRole(role: string): SaldoNode["role"] | "" {
+  if (role === "sub_mitra" || role === "submitra") return "submitra";
+  if (role === "mitra" || role === "loket") return role;
+  return "";
+}
+
+function buildSaldoTree(profiles: Profile[], wallets: Record<string, number>): SaldoNode[] {
+  const byId = new Map(profiles.map((profile) => [profile.id, profile]));
+  const nodeOf = (profile: Profile, children: SaldoNode[] = []): SaldoNode => {
+    const owner = profile.wallet_owner_id ? byId.get(profile.wallet_owner_id) : undefined;
+    const balance = Number(wallets[profile.id] ?? 0);
+    return {
+      id: profile.id,
+      name: profileLabel(profile),
+      username: profile.username || "",
+      code: profile.loket_code || "",
+      role: saldoRole(profile.role) as SaldoNode["role"],
+      balance,
+      shown: owner ? Number(wallets[owner.id] ?? 0) : balance,
+      ownerLabel: owner ? (owner.username || profileLabel(owner)) : "",
+      children,
+    };
+  };
+  const mitraIdOf = (profile: Profile) => {
+    if (saldoRole(profile.role) === "mitra") return profile.id;
+    const seen = new Set<string>();
+    let cursor: Profile | undefined = profile;
+    while (cursor && !seen.has(cursor.id)) {
+      seen.add(cursor.id);
+      if (!cursor.parent_id) break;
+      const next = byId.get(cursor.parent_id);
+      if (!next) break;
+      if (saldoRole(next.role) === "mitra") return next.id;
+      cursor = next;
+    }
+    if (profile.mitra_id) {
+      const mitra = byId.get(profile.mitra_id);
+      if (mitra && saldoRole(mitra.role) === "mitra") return mitra.id;
+    }
+    return "";
+  };
+  const submitraIdOf = (profile: Profile) => {
+    const parent = profile.parent_id ? byId.get(profile.parent_id) : undefined;
+    if (parent && saldoRole(parent.role) === "submitra") return parent.id;
+    const creator = profile.created_by ? byId.get(profile.created_by) : undefined;
+    if (creator && saldoRole(creator.role) === "submitra") return creator.id;
+    return "";
+  };
+  const mitras = profiles.filter((profile) => saldoRole(profile.role) === "mitra");
+  const submitras = profiles.filter((profile) => saldoRole(profile.role) === "submitra");
+  const lokets = profiles.filter((profile) => saldoRole(profile.role) === "loket");
+  const submitraByMitra = new Map<string, Profile[]>();
+  const looseSubmitra: Profile[] = [];
+  submitras.forEach((profile) => {
+    const mitraId = mitraIdOf(profile);
+    if (!mitraId || mitraId === profile.id) {
+      looseSubmitra.push(profile);
+      return;
+    }
+    const list = submitraByMitra.get(mitraId) ?? [];
+    list.push(profile);
+    submitraByMitra.set(mitraId, list);
+  });
+  const loketBySubmitra = new Map<string, Profile[]>();
+  const loketByMitra = new Map<string, Profile[]>();
+  const handsets = new Map<string, Profile[]>();
+  const looseLoket: Profile[] = [];
+  lokets.forEach((profile) => {
+    if (profile.wallet_owner_id) {
+      const list = handsets.get(profile.wallet_owner_id) ?? [];
+      list.push(profile);
+      handsets.set(profile.wallet_owner_id, list);
+      return;
+    }
+    const submitraId = submitraIdOf(profile);
+    if (submitraId) {
+      const list = loketBySubmitra.get(submitraId) ?? [];
+      list.push(profile);
+      loketBySubmitra.set(submitraId, list);
+      return;
+    }
+    const mitraId = mitraIdOf(profile);
+    if (mitraId) {
+      const list = loketByMitra.get(mitraId) ?? [];
+      list.push(profile);
+      loketByMitra.set(mitraId, list);
+      return;
+    }
+    looseLoket.push(profile);
+  });
+  const withHandsets = (profile: Profile) => nodeOf(profile, (handsets.get(profile.id) ?? []).map((item) => nodeOf(item)));
+  const branch = (submitraList: Profile[], directLokets: Profile[]) => {
+    const children = submitraList.map((profile) => nodeOf(profile, (loketBySubmitra.get(profile.id) ?? []).map((loket) => withHandsets(loket))));
+    directLokets.forEach((profile) => children.push(withHandsets(profile)));
+    return children;
+  };
+  return [
+    ...mitras.map((profile) => nodeOf(profile, branch(submitraByMitra.get(profile.id) ?? [], loketByMitra.get(profile.id) ?? []))),
+    ...looseSubmitra.map((profile) => nodeOf(profile, (loketBySubmitra.get(profile.id) ?? []).map((loket) => withHandsets(loket)))),
+    ...looseLoket.map((profile) => withHandsets(profile)),
+  ];
+}
+
+function sortSaldo(nodes: SaldoNode[], dir: "asc" | "desc"): SaldoNode[] {
+  const factor = dir === "asc" ? 1 : -1;
+  return [...nodes]
+    .sort((a, b) => (a.shown - b.shown) * factor || a.name.localeCompare(b.name, "id"))
+    .map((node) => ({ ...node, children: sortSaldo(node.children, dir) }));
+}
+
+function saldoHaystack(node: SaldoNode) {
+  return `${node.name} ${node.username} ${node.code}`.toLowerCase();
+}
+
+function filterSaldo(nodes: SaldoNode[], query: string): SaldoNode[] {
+  if (!query) return nodes;
+  const out: SaldoNode[] = [];
+  nodes.forEach((node) => {
+    if (saldoHaystack(node).includes(query)) {
+      out.push(node);
+      return;
+    }
+    const children = filterSaldo(node.children, query);
+    if (children.length) out.push({ ...node, children, forceOpen: true });
+  });
+  return out;
+}
+
+function roleBadge(role: SaldoNode["role"]) {
+  const tone = role === "mitra" ? "bg-sky-50 text-sky-800" : role === "submitra" ? "bg-violet-50 text-violet-800" : "bg-emerald-50 text-emerald-800";
+  const label = role === "mitra" ? "Mitra" : role === "submitra" ? "Sub Mitra" : "Loket";
+  return <span className={`inline-flex rounded px-1.5 py-0.5 text-[10px] font-semibold ${tone}`}>{label}</span>;
+}
+
+function saldoAmount(value: number) {
+  const low = value < LOW_BALANCE;
+  return <span className={low ? "font-bold text-amber-700" : "font-semibold text-slate-900"} title={low ? "Saldo di bawah Rp50.000" : undefined}>{formatRupiah(value)}</span>;
+}
+
 export function BalanceMonitorPage() {
   const { isSuperAdmin } = useAuth();
   const { profiles, loading } = useProfiles();
   const drill = useDrill(profiles);
   const [nodeSearch, setNodeSearch] = useState("");
   const [wallets, setWallets] = useState<Record<string, number>>({});
+  const [accountQuery, setAccountQuery] = useState("");
+  const [balanceSort, setBalanceSort] = useState<"desc" | "asc">("desc");
+  const [accountPage, setAccountPage] = useState(1);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [childPages, setChildPages] = useState<Record<string, number>>({});
   useEffect(() => {
     let stop = false;
     const load = async () => {
@@ -594,15 +759,109 @@ export function BalanceMonitorPage() {
     const timer = window.setInterval(load, 8000);
     return () => { stop = true; window.clearInterval(timer); };
   }, []);
+  const saldoRoots = useMemo(() => buildSaldoTree(profiles, wallets), [profiles, wallets]);
+  const sortedRoots = useMemo(() => sortSaldo(saldoRoots, balanceSort), [saldoRoots, balanceSort]);
+  const visibleRoots = useMemo(
+    () => filterSaldo(sortedRoots, accountQuery.trim().toLowerCase()),
+    [sortedRoots, accountQuery],
+  );
+  useEffect(() => { setAccountPage(1); }, [accountQuery, balanceSort]);
   const scoped = profiles.filter((profile) => drill.loketIds.includes(profile.id) || (drill.leaf !== null && profile.id === drill.leaf));
-  const panelRows = drill.nodes.map((node) => ({
-    ...node,
-    count: node.loketIds.length,
-    amount: (node.role === "loket" ? [node.id] : node.loketIds).reduce((sum, id) => sum + Number(wallets[id] ?? 0), 0),
-  }));
+  const ownerOf = new Map(profiles.filter((profile) => profile.wallet_owner_id).map((profile) => [profile.id, profile.wallet_owner_id || ""]));
+  const panelRows = drill.nodes.map((node) => {
+    const amount = (node.role === "loket" ? [node.id] : node.loketIds).reduce((sum, id) => sum + Number(wallets[id] ?? 0), 0);
+    const ownerId = node.role === "loket" ? ownerOf.get(node.id) : "";
+    const displayAmount = ownerId ? Number(wallets[ownerId] ?? 0) : undefined;
+    return { ...node, count: node.loketIds.length, amount, displayAmount };
+  });
+  if (isSuperAdmin) {
+    const pageCount = Math.max(1, Math.ceil(visibleRoots.length / SALDO_PAGE));
+    const safePage = Math.min(accountPage, pageCount);
+    const pageRows = visibleRoots.slice((safePage - 1) * SALDO_PAGE, safePage * SALDO_PAGE);
+    const toggle = (id: string) => setExpanded((current) => ({ ...current, [id]: !current[id] }));
+    const renderNodes = (nodes: SaldoNode[], depth: number): ReactNode => nodes.map((node) => {
+      const kids = node.children;
+      const opened = kids.length > 0 && (node.forceOpen || !!expanded[node.id]);
+      const childCount = Math.max(1, Math.ceil(kids.length / SALDO_CHILD_PAGE));
+      const childPage = Math.min(childPages[node.id] ?? 1, childCount);
+      const slice = kids.slice((childPage - 1) * SALDO_CHILD_PAGE, childPage * SALDO_CHILD_PAGE);
+      return (
+        <Fragment key={node.id}>
+          <tr
+            className={`border-t border-slate-100 ${kids.length ? "cursor-pointer" : ""} ${depth === 0 ? "hover:bg-amber-50/60" : depth === 1 ? "bg-slate-50 hover:bg-amber-50/40" : "bg-slate-50/70"}`}
+            onClick={() => { if (kids.length) toggle(node.id); }}
+          >
+            <td className="py-2 pr-2" style={{ paddingLeft: 8 + depth * 16 }}>
+              <div className="flex items-start gap-1">
+                {kids.length > 0 ? (opened ? <ChevronDown size={14} className="mt-0.5 shrink-0 text-slate-500" /> : <ChevronRight size={14} className="mt-0.5 shrink-0 text-slate-500" />) : <span className="inline-block w-3.5 shrink-0" />}
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-slate-900">{node.name}</div>
+                  {node.code ? <div className="text-[11px] text-slate-500">Kode {node.code}</div> : null}
+                </div>
+              </div>
+            </td>
+            <td className="px-2 py-2">{roleBadge(node.role)}</td>
+            <td className="px-2 py-2 font-mono text-xs text-slate-600">{node.username || "—"}</td>
+            <td className="px-2 py-2 text-right" title={node.ownerLabel ? `Saldo yang sama dengan ${node.ownerLabel}` : undefined}>{saldoAmount(node.shown)}{node.ownerLabel ? <div className="text-[10px] font-medium text-sky-700">ikut {node.ownerLabel}</div> : null}</td>
+          </tr>
+          {opened && renderNodes(slice, depth + 1)}
+          {opened && childCount > 1 && (
+            <tr className="border-t border-slate-100 bg-white">
+              <td colSpan={4} className="px-3 py-1.5 text-right text-xs text-slate-500">
+                <button type="button" className="mr-2 font-semibold text-sky-700 disabled:text-slate-300" disabled={childPage <= 1} onClick={(event) => { event.stopPropagation(); setChildPages((current) => ({ ...current, [node.id]: childPage - 1 })); }}>Sebelumnya</button>
+                {childPage}/{childCount} · {kids.length} akun
+                <button type="button" className="ml-2 font-semibold text-sky-700 disabled:text-slate-300" disabled={childPage >= childCount} onClick={(event) => { event.stopPropagation(); setChildPages((current) => ({ ...current, [node.id]: childPage + 1 })); }}>Berikutnya</button>
+              </td>
+            </tr>
+          )}
+        </Fragment>
+      );
+    });
+    return (
+      <Shell title="Saldo Mitra/Loket" description="Saldo operasional akun di jaringan Anda." dense>
+        <NetworkReconcileCard />
+        <Card>
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-2 py-1.5">
+            <h3 className="text-sm font-semibold text-slate-800">Daftar Mitra & Loket</h3>
+            <input
+              value={accountQuery}
+              onChange={(event) => setAccountQuery(event.target.value)}
+              placeholder="Cari nama, username, atau kode loket"
+              className="h-8 min-w-[12rem] flex-1 rounded-md border border-slate-300 px-2 text-sm"
+            />
+            <select value={balanceSort} onChange={(event) => setBalanceSort(event.target.value as "desc" | "asc")} className="h-8 rounded-md border border-slate-300 bg-white px-2 text-sm">
+              <option value="desc">Saldo terbesar</option>
+              <option value="asc">Saldo terkecil</option>
+            </select>
+            <span className="text-xs text-slate-500">{loading ? "Memuat..." : `${visibleRoots.length} akun induk`}</span>
+          </div>
+          <div className="max-h-[calc(100vh-230px)] overflow-auto">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 z-10 bg-slate-50 text-left text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="px-2 py-2">Nama</th>
+                  <th className="px-2 py-2">Peran</th>
+                  <th className="px-2 py-2">Username</th>
+                  <th className="px-2 py-2 text-right">Saldo</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pageRows.length === 0 && <tr><td colSpan={4} className="px-3 py-8 text-center text-slate-500">{loading ? "Memuat..." : "Tidak ada akun pada pencarian ini."}</td></tr>}
+                {renderNodes(pageRows, 0)}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex items-center justify-end gap-2 border-t border-slate-100 px-3 py-1.5 text-xs text-slate-600">
+            <span>Halaman {safePage}/{pageCount}</span>
+            <Button size="sm" variant="outline" disabled={safePage <= 1} onClick={() => setAccountPage(safePage - 1)}>Sebelumnya</Button>
+            <Button size="sm" variant="outline" disabled={safePage >= pageCount} onClick={() => setAccountPage(safePage + 1)}>Berikutnya</Button>
+          </div>
+        </Card>
+      </Shell>
+    );
+  }
   return (
     <Shell title="Saldo Mitra/Loket" description="Saldo operasional akun di jaringan Anda.">
-      {isSuperAdmin && <NetworkReconcileCard />}
       <HierarchyPanel drill={drill} rows={panelRows} search={nodeSearch} onSearch={setNodeSearch} />
       {drill.showNodes ? null : <Card>
         <CardHeader title="Daftar saldo" subtitle={loading ? "Memuat..." : `${scoped.length} akun`} />

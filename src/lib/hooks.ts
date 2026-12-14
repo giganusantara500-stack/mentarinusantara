@@ -148,6 +148,8 @@ function mapProfileRow(row: Record<string, unknown>): Profile {
     deleted_at: (row.deleted_at as string | null) ?? null,
     last_login_at: (row.last_login_at as string | null) ?? null,
     created_by: (row.created_by as string | null) ?? null,
+    wallet_owner_id: (row.wallet_owner_id as string | null) ?? null,
+    wallet_owner_username: (row.wallet_owner_username as string | null) ?? null,
     created_at: String(row.created_at ?? ""),
     updated_at: String(row.updated_at ?? ""),
   };
@@ -530,9 +532,9 @@ function mapSale(sale: SaleWire): TransactionRow | null {
   };
 }
 
-function saleInRole(role: string, selfId: string, sale: TransactionRow) {
+function saleInRole(role: string, selfId: string, sale: TransactionRow, ownerId = "") {
   if (role === "super_admin") return true;
-  if (role === "loket") return sale.user_id === selfId;
+  if (role === "loket") return sale.user_id === selfId || (ownerId !== "" && sale.user_id === ownerId);
   if (role === "submitra") return !sale.submitra_id || sale.submitra_id === selfId;
   if (role === "mitra") return !sale.mitra_id || sale.mitra_id === selfId;
   return sale.user_id === selfId;
@@ -558,7 +560,7 @@ export function useNetworkLoketSales() {
       const merged = new Map<string, TransactionRow>();
       for (const sale of (body.sales ?? []) as SaleWire[]) {
         const row = mapSale(sale);
-        if (row && saleInRole(role, profile.id, row)) merged.set(row.id, row);
+        if (row && saleInRole(role, profile.id, row, profile.wallet_owner_id || "")) merged.set(row.id, row);
       }
       setRows([...merged.values()]);
       } catch {

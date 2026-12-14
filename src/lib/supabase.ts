@@ -98,6 +98,8 @@ export interface Profile {
   deleted_at: string | null;
   last_login_at: string | null;
   created_by: string | null;
+  wallet_owner_id?: string | null;
+  wallet_owner_username?: string | null;
   created_at: string;
   updated_at: string;
 }

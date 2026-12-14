@@ -1,5 +1,5 @@
 import { saneMentariFee, sheetCount } from "../src/lib/billQueue";
-import type { LedgerEnv, LoketSale } from "./ledger";
+import { resolveDeskWallet, type LedgerEnv, type LoketSale } from "./ledger";
 
 interface Caller {
   id: string;
@@ -167,7 +167,8 @@ export function lineFromTransaction(row: Record<string, unknown>, people: Map<st
     loketCode: text(row.loket_code) || loket?.loket_code || "",
     loketName: text(row.loket_name) || labelOf(loket),
     operatorId,
-    operatorCode: operator?.username || operator?.loket_code || "",
+    operatorCode: operator?.username || operator?.loket_code || text(meta.actor),
+    origin: text(meta.origin),
     submitraId: submitraId || null,
     mitraId: mitraId || null,
     superAdminId: superAdminId || null,
@@ -186,9 +187,18 @@ export function lineFromTransaction(row: Record<string, unknown>, people: Map<st
   };
 }
 
-function visible(caller: Caller, line: { loketId: string; operatorId: string; submitraId: string | null; mitraId: string | null }, network?: { loket: Set<string>; submitra: Set<string> }) {
+async function loketDeskId(env: LedgerEnv, caller: Caller) {
+  if (caller.role !== "loket") return caller.id;
+  const desk = await resolveDeskWallet(env, caller.id);
+  return desk.walletId || caller.id;
+}
+
+function visible(caller: Caller, line: { loketId: string; operatorId: string; submitraId: string | null; mitraId: string | null }, network?: { loket: Set<string>; submitra: Set<string> }, deskId = "") {
   if (caller.role === "super_admin") return true;
-  if (caller.role === "loket") return line.loketId === caller.id || line.operatorId === caller.id;
+  if (caller.role === "loket") {
+    const desk = deskId || caller.id;
+    return line.loketId === desk || line.loketId === caller.id || line.operatorId === desk || line.operatorId === caller.id;
+  }
   if (caller.role === "submitra") return line.submitraId === caller.id || Boolean(network?.loket.has(line.loketId) || network?.loket.has(line.operatorId));
   if (caller.role === "mitra") return line.mitraId === caller.id || Boolean(network?.loket.has(line.loketId) || network?.loket.has(line.operatorId) || (line.submitraId && network?.submitra.has(line.submitraId)));
   return false;
@@ -391,6 +401,8 @@ function linkedSale(row: Record<string, unknown>): LoketSale & { submitraId: str
     collfee: num(row.collfee) || num(meta.collfee),
     period: text(row.period) || text(meta.period),
     clientRef: text(row.client_ref) || text(row.reference_no) || text(row.idempotency_key),
+    operatorName: text(meta.actor),
+    origin: text(meta.origin),
     sn: text(meta.sn) || text(meta.token),
     status: status === "success" || status === "pending" || status === "failed" || status === "refunded" ? status : "pending",
     channel: text(row.channel) === "simulation" ? "simulation" : "production",
@@ -408,7 +420,11 @@ export async function recentNetworkSales(env: LedgerEnv, caller: Caller) {
   const network = await downline(env, caller);
   const groups = ["or(channel.eq.production,channel.is.null)"];
   const scope = (column: string, ids: string[]) => ids.length === 1 ? `${column}.eq.${ids[0]}` : `${column}.in.(${ids.slice(0, 80).join(",")})`;
-  if (caller.role === "loket") groups.push(`or(loket_id.eq.${caller.id},user_id.eq.${caller.id})`);
+  if (caller.role === "loket") {
+    const desk = await loketDeskId(env, caller);
+    const ids = [...new Set([desk, caller.id].filter(Boolean))];
+    groups.push(`or(${ids.flatMap((id) => [`loket_id.eq.${id}`, `user_id.eq.${id}`, `operator_id.eq.${id}`]).join(",")})`);
+  }
   if (caller.role === "submitra" || caller.role === "mitra") {
     const ids = [...network.loket].slice(0, 80);
     const parts = [`user_id.eq.${caller.id}`];
@@ -442,7 +458,8 @@ export async function saleCurve(env: LedgerEnv, caller: Caller) {
   if (!["super_admin", "mitra", "submitra", "loket"].includes(caller.role)) {
     return { status: 403, body: { error: "Anda tidak dapat melihat kurva ini." } };
   }
-  const key = `${caller.role}:${caller.id}`;
+  const actor = caller.role === "loket" ? await loketDeskId(env, caller) : caller.id;
+  const key = `${caller.role}:${actor}`;
   const cached = curveCache.get(key);
   if (cached && Date.now() - cached.at < 20_000) return { status: 200, body: cached.body };
   const since = jakartaDay(new Date(Date.now() - 100 * 24 * 60 * 60 * 1000));
@@ -451,7 +468,7 @@ export async function saleCurve(env: LedgerEnv, caller: Caller) {
     response = await fetch(`${env.supabaseUrl}/rest/v1/rpc/sale_curve`, {
       method: "POST",
       headers: { ...headers(env), "Content-Type": "application/json" },
-      body: JSON.stringify({ p_actor: caller.id, p_role: caller.role, p_since: since }),
+      body: JSON.stringify({ p_actor: actor, p_role: caller.role, p_since: since }),
       signal: AbortSignal.timeout(4_000),
     });
   } catch {
@@ -535,6 +552,7 @@ async function reportLines(env: LedgerEnv, caller: Caller, search: string) {
   params.set("order", "created_at.desc");
   const scope = (column: string, ids: string[]) => ids.length === 1 ? `${column}.eq.${ids[0]}` : `${column}.in.(${ids.join(",")})`;
   const network = caller.role === "mitra" || caller.role === "submitra" ? await downline(env, caller) : { loket: new Set<string>(), submitra: new Set<string>() };
+  const deskId = caller.role === "loket" ? await loketDeskId(env, caller) : "";
   const ownScope = (ids: string[]) => ids.length === 1 ? `loket_id.eq.${ids[0]},user_id.eq.${ids[0]}` : `${scope("loket_id", ids)},${scope("user_id", ids)}`;
   const groups: string[] = ["or(channel.neq.simulation,channel.is.null)"];
   if (caller.role === "mitra") {
@@ -551,8 +569,10 @@ async function reportLines(env: LedgerEnv, caller: Caller, search: string) {
     if (ids.length) parts.push(ownScope(ids));
     groups.push(`or(${parts.join(",")})`);
   } else if (!submitra.open) groups.push(`or(${scope("submitra_id", submitra.ids)})`);
-  if (caller.role === "loket") groups.push(`or(loket_id.eq.${caller.id},user_id.eq.${caller.id})`);
-  else if (!loket.open) groups.push(`or(${scope("loket_id", loket.ids)},${scope("user_id", loket.ids)})`);
+  if (caller.role === "loket") {
+    const ids = [...new Set([deskId, caller.id].filter(Boolean))];
+    groups.push(`or(${ids.flatMap((id) => [`loket_id.eq.${id}`, `user_id.eq.${id}`, `operator_id.eq.${id}`]).join(",")})`);
+  } else if (!loket.open) groups.push(`or(${scope("loket_id", loket.ids)},${scope("user_id", loket.ids)})`);
   const operator = quoted(query.get("operator") || query.get("operatorId") || "");
   if (operator && operator !== "semua") {
     const matched = await accountIds(env, "loket", operator);
@@ -606,7 +626,7 @@ async function reportLines(env: LedgerEnv, caller: Caller, search: string) {
   const lines = rows
     .filter((row) => text(row.channel) !== "simulation")
     .map((row) => lineFromTransaction(row, people))
-    .filter((line) => visible(caller, line, network));
+    .filter((line) => visible(caller, line, network, deskId));
   return {
     status: 200,
     body: {
@@ -642,7 +662,8 @@ export async function handleReporting(method: string, pathname: string, search: 
       ...audits.rows.map((item) => text(item.actor_id)),
     ]);
     const line = lineFromTransaction(row, people);
-    if (!visible(caller, line)) return { status: 403, body: { error: "Transaksi ini di luar jangkauan akun Anda." } };
+    const deskId = caller.role === "loket" ? await loketDeskId(env, caller) : "";
+    if (!visible(caller, line, undefined, deskId)) return { status: 403, body: { error: "Transaksi ini di luar jangkauan akun Anda." } };
     const events: { at: string; actorId: string; actorName: string; kind: string; detail: string; originId: string }[] = [];
     const statusEvents = new Map<string, { at: string; actorId: string; actorName: string; kind: string; detail: string; originId: string }>();
     for (const item of history.rows) {

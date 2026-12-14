@@ -21,7 +21,7 @@ import type { Role } from "@/lib/types";
 import { ROLE_LABELS } from "@/lib/nav";
 import {
   Plus, Pencil, Power, Eye, AlertCircle, CheckCircle2,
-  Trash2, Download, KeyRound, Copy, Ban, ShieldCheck,
+  Trash2, Download, KeyRound, Copy, Ban, ShieldCheck, Smartphone,
 } from "lucide-react";
 
 interface Props {
@@ -273,9 +273,10 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
   }
 
   const getWalletBalance = (uid: string) => {
-    const w = wallets.find((w) => w.user_id === uid);
+    const w = wallets.find((item) => item.user_id === uid);
     return w ? Number(w.balance) : 0;
   };
+  const shownBalance = (account: Profile) => account.wallet_owner_id ? getWalletBalance(account.wallet_owner_id) : getWalletBalance(account.id);
 
   const getParentName = (p: Profile) => {
     if (!p.parent_id) return "—";
@@ -514,6 +515,33 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
     });
   };
 
+  const makeHandset = async (loket: Profile) => {
+    setBusy(true);
+    setError("");
+    const session = await supabase.auth.getSession();
+    const response = await fetch("/api/create-account", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.data.session?.access_token ?? ""}`,
+      },
+      body: JSON.stringify({ role: "loket", handsetOf: loket.id }),
+    });
+    const body = await response.json().catch(() => null);
+    setBusy(false);
+    if (!response.ok || !body?.username || !body?.temp_password) {
+      setError(body?.error || "Akun HP belum dibuat.");
+      return;
+    }
+    setResetResult({
+      name: `${body.username} · saldo ${loket.username || loket.full_name || "induk"}`,
+      email: `${body.username}@gigamentarinusantara.id`,
+      tempPassword: body.temp_password,
+      emailSent: false,
+    });
+    refresh();
+  };
+
   const exportCSV = () => {
     const headers: string[] = [];
     const rows: string[][] = [];
@@ -622,7 +650,7 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
   const saldoColumn: Column<Profile> = {
     key: "saldo",
     header: "Saldo",
-    render: (p) => <span className="text-sm font-semibold text-slate-800">{formatRupiah(getWalletBalance(p.id))}</span>,
+    render: (p) => <span className="text-sm font-semibold text-slate-800" title={p.wallet_owner_username ? `Saldo yang sama dengan ${p.wallet_owner_username}` : undefined}>{formatRupiah(shownBalance(p))}</span>,
     className: "text-right",
   };
 
@@ -665,6 +693,17 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
         >
           <Pencil size={15} />
         </button>
+        {targetRole === "loket" && !p.wallet_owner_id && (
+          <button
+            type="button"
+            onClick={() => void makeHandset(p)}
+            disabled={busy}
+            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-sky-700 transition disabled:opacity-50"
+            title="Buat akun HP berikutnya. Saldo tetap milik loket ini."
+          >
+            <Smartphone size={15} />
+          </button>
+        )}
         <button
           onClick={() => setConfirmReset(p)}
           className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-amber-600 transition"
@@ -764,6 +803,12 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
         <div className="py-0.5">
           <div className="text-sm font-semibold leading-5 text-slate-900">{p.full_name || p.username || "Loket"}</div>
           <div className="text-xs leading-4 text-slate-500">{p.loket_code ? `Kode ${p.loket_code}` : (p.username || "")}</div>
+          {p.wallet_owner_username && <div className="text-[11px] font-semibold text-sky-700">HP · saldo {p.wallet_owner_username}</div>}
+          {!p.wallet_owner_id && (
+            <button type="button" onClick={() => void makeHandset(p)} disabled={busy} className="mt-1 inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-800 disabled:opacity-50">
+              <Smartphone size={12} /> Akun HP
+            </button>
+          )}
         </div>
       ),
     };
@@ -867,7 +912,35 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
           title={`Daftar ${ROLE_LABELS[targetRole]}`}
           subtitle={loading ? "Memuat..." : `${filtered.length} dari ${visibleTargets.length} ${ROLE_LABELS[targetRole].toLowerCase()}`}
         />
-        <Table columns={columns} data={paginated} rowKey={(p) => p.id} empty={loading ? "Memuat data..." : "Belum ada data."} />
+        <div className="md:hidden">
+          {paginated.length === 0 && <p className="px-4 py-8 text-center text-sm text-slate-500">{loading ? "Memuat data..." : "Belum ada data."}</p>}
+          <div className="divide-y divide-slate-100">
+            {paginated.map((account) => (
+              <div key={account.id} className="space-y-2 px-4 py-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-slate-900">{account.full_name || account.username || "Akun"}</p>
+                    <p className="truncate text-xs text-slate-500">{account.username || account.email}</p>
+                    {account.wallet_owner_username && <p className="text-[11px] font-semibold text-sky-700">HP · saldo {account.wallet_owner_username}</p>}
+                  </div>
+                  <p className="shrink-0 text-sm font-bold text-slate-800">{formatRupiah(shownBalance(account))}</p>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {targetRole === "loket" && !account.wallet_owner_id && (
+                    <button type="button" onClick={() => void makeHandset(account)} disabled={busy} className="col-span-2 inline-flex h-10 items-center justify-center gap-1 rounded-lg bg-sky-700 text-sm font-bold text-white disabled:opacity-50">
+                      <Smartphone size={15} /> Buat akun HP
+                    </button>
+                  )}
+                  <button type="button" onClick={() => setConfirmReset(account)} className="h-10 rounded-lg bg-amber-50 text-sm font-bold text-amber-800">Reset password</button>
+                  <button type="button" onClick={() => onNavigate(`/${targetRole}/detail/${account.id}`)} className="h-10 rounded-lg bg-slate-100 text-sm font-bold text-slate-700">Detail</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="hidden md:block">
+          <Table columns={columns} data={paginated} rowKey={(p) => p.id} empty={loading ? "Memuat data..." : "Belum ada data."} />
+        </div>
         <Pagination page={currentPage} totalPages={totalPages} onPageChange={setPage} />
       </Card>
 

@@ -69,6 +69,8 @@ export interface LoketSale {
   status: "pending" | "success" | "failed" | "refunded" | "simulated";
   channel?: "production" | "simulation";
   createdAt: string;
+  operatorName?: string;
+  origin?: string;
 }
 
 export interface LedgerEnv {
@@ -172,7 +174,24 @@ export function balancePayload(balance: number | null): { balance?: number; bala
 }
 
 export async function readWalletBalance(env: LedgerEnv, actorId: string, userId = actorId): Promise<BalanceRead> {
-  const result = await ledgerApi(env, "balance", actorId, { userId });
+  const asked = userId || actorId;
+  if (asked !== PUSAT_ACCOUNT && asked !== "__fee__") {
+    const desk = await resolveDeskWallet(env, asked);
+    if (desk.walletId !== asked) {
+    const result = await ledgerApi(env, "balance", desk.walletId, { userId: desk.walletId });
+    const balance = moneyNumber(result.balance);
+    if (result.error || (result.status && result.status >= 400) || balance == null) {
+      return {
+        balance: null,
+        unavailable: true,
+        error: result.error || "Saldo belum terbaca. Angka sebelumnya tidak diubah.",
+        status: result.status && result.status >= 400 ? result.status : 503,
+      };
+    }
+    return { balance, unavailable: false, status: 200 };
+    }
+  }
+  const result = await ledgerApi(env, "balance", actorId, { userId: asked });
   const balance = moneyNumber(result.balance);
   if (result.error || (result.status && result.status >= 400) || balance == null) {
     return {
@@ -201,7 +220,8 @@ export async function latestLedgerActivity(env: LedgerEnv, actorId: string) {
 }
 
 export async function readTickets(env: LedgerEnv, actorId: string): Promise<{ tickets: DepositTicket[] | null; error?: string; status: number }> {
-  const result = await ledgerApi(env, "tickets", actorId);
+  const desk = await resolveDeskWallet(env, actorId);
+  const result = await ledgerApi(env, "tickets", desk.walletId);
   if (result.error || (result.status && result.status >= 400)) {
     return { tickets: null, error: result.error || "Daftar tiket belum terbaca.", status: result.status && result.status >= 400 ? result.status : 503 };
   }
@@ -214,12 +234,14 @@ export async function listTickets(env: LedgerEnv, actorId: string) {
 }
 
 export async function listMutations(env: LedgerEnv, actorId: string) {
-  const result = await ledgerApi(env, "mutations", actorId);
+  const desk = await resolveDeskWallet(env, actorId);
+  const result = await ledgerApi(env, "mutations", desk.walletId);
   return result.mutations ?? [];
 }
 
 export async function readNetworkSales(env: LedgerEnv, actorId: string): Promise<{ sales: LoketSale[] | null; error?: string; status: number }> {
-  const result = await ledgerApi(env, "sales", actorId);
+  const desk = await resolveDeskWallet(env, actorId);
+  const result = await ledgerApi(env, "sales", desk.walletId);
   if (result.error || (result.status && result.status >= 400)) {
     return { sales: null, error: result.error || "Transaksi belum terbaca.", status: result.status && result.status >= 400 ? result.status : 503 };
   }
@@ -231,14 +253,16 @@ export async function listNetworkSales(env: LedgerEnv, actorId: string) {
   return read.sales ?? [];
 }
 
-export function createTicket(env: LedgerEnv, actorId: string, ticket: DepositTicket) {
-  return ledgerApi(env, "create_ticket", actorId, {
+export async function createTicket(env: LedgerEnv, actorId: string, ticket: DepositTicket) {
+  const desk = await resolveDeskWallet(env, actorId);
+  const name = desk.walletId === actorId || !desk.ownerUsername ? ticket.loketName : `${ticket.loketName} · saldo ${desk.ownerUsername}`;
+  return ledgerApi(env, "create_ticket", desk.walletId, {
     amount: ticket.amount,
     uniqueCode: ticket.uniqueCode,
     bank: ticket.bank,
     accountNumber: ticket.accountNumber,
     accountHolder: ticket.accountHolder,
-    loketName: ticket.loketName,
+    loketName: name,
     loketCode: ticket.loketCode,
     uplineName: ticket.uplineName,
     uplineRole: ticket.uplineRole,
@@ -246,8 +270,9 @@ export function createTicket(env: LedgerEnv, actorId: string, ticket: DepositTic
   });
 }
 
-export function cancelOwnTicket(env: LedgerEnv, actorId: string, ticketId: string) {
-  return ledgerApi(env, "cancel_ticket", actorId, { id: ticketId });
+export async function cancelOwnTicket(env: LedgerEnv, actorId: string, ticketId: string) {
+  const desk = await resolveDeskWallet(env, actorId);
+  return ledgerApi(env, "cancel_ticket", desk.walletId, { id: ticketId });
 }
 
 export function claimTicket(env: LedgerEnv, actorId: string, ticketId: string) {
@@ -261,6 +286,90 @@ function serviceHeaders(env: LedgerEnv, prefer = "") {
     "Content-Type": "application/json",
     ...(prefer ? { Prefer: prefer } : {}),
   };
+}
+
+const accountIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const deskMemo = new Map<string, { at: number; walletId: string; ownerUsername: string; actorUsername: string }>();
+
+export function saleOrigin(value: unknown) {
+  const text = String(value ?? "").trim();
+  if (/^hp$/i.test(text)) return "HP";
+  if (/^desktop$/i.test(text)) return "Desktop";
+  if (/^web$/i.test(text)) return "Web";
+  return "";
+}
+
+async function authMetadata(env: LedgerEnv, userId: string) {
+  if (!env.supabaseUrl || !env.serviceRoleKey || !accountIdPattern.test(userId)) return null;
+  try {
+    const response = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${userId}`, {
+      headers: serviceHeaders(env),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const body = await response.json().catch(() => null) as { user_metadata?: Record<string, unknown>; user?: { user_metadata?: Record<string, unknown> } } | null;
+    if (!response.ok || !body) return null;
+    return body.user?.user_metadata ?? body.user_metadata ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveDeskWallet(env: LedgerEnv, userId: string) {
+  const self = { walletId: userId, operatorId: userId, ownerUsername: "", actorUsername: "" };
+  if (!accountIdPattern.test(userId)) return self;
+  const cached = deskMemo.get(userId);
+  if (cached && Date.now() - cached.at < 20_000) return { walletId: cached.walletId, operatorId: userId, ownerUsername: cached.ownerUsername, actorUsername: cached.actorUsername };
+  const meta = await authMetadata(env, userId);
+  const owner = typeof meta?.wallet_owner_id === "string" ? meta.wallet_owner_id : "";
+  const actorUsername = typeof meta?.username === "string" ? meta.username.trim() : "";
+  let walletId = userId;
+  let ownerUsername = "";
+  if (accountIdPattern.test(owner) && owner !== userId) {
+    const ownerMeta = await authMetadata(env, owner);
+    const nested = typeof ownerMeta?.wallet_owner_id === "string" ? ownerMeta.wallet_owner_id : "";
+    if (ownerMeta && !accountIdPattern.test(nested)) {
+      walletId = owner;
+      ownerUsername = typeof ownerMeta.username === "string" ? ownerMeta.username : "";
+    }
+  }
+  deskMemo.set(userId, { at: Date.now(), walletId, ownerUsername, actorUsername });
+  return { walletId, operatorId: userId, ownerUsername, actorUsername };
+}
+
+async function stampSaleOperator(env: LedgerEnv, walletId: string, operatorId: string, clientRef: string, actorName: string, origin: string) {
+  if (!env.supabaseUrl || !env.serviceRoleKey || !clientRef) return;
+  const encoded = encodeURIComponent(clientRef);
+  const filters = [`idempotency_key=eq.${encoded}`, `client_ref=eq.${encoded}`];
+  const name = actorName.trim();
+  const place = saleOrigin(origin);
+  for (const filter of filters) {
+    try {
+      const read = await fetch(`${env.supabaseUrl}/rest/v1/transactions?user_id=eq.${walletId}&${filter}&select=id,operator_id,provider_response&limit=1`, {
+        headers: serviceHeaders(env),
+        signal: AbortSignal.timeout(8_000),
+      });
+      const rows = await read.json().catch(() => null) as { id?: string; operator_id?: string; provider_response?: Record<string, unknown> | null }[] | null;
+      if (!read.ok || !Array.isArray(rows) || !rows[0]?.id) continue;
+      const row = rows[0];
+      const current = row.provider_response && typeof row.provider_response === "object" ? row.provider_response : {};
+      const meta = { ...current };
+      const patch: Record<string, unknown> = {};
+      if (operatorId && operatorId !== walletId && row.operator_id !== operatorId) patch.operator_id = operatorId;
+      if (name && typeof meta.actor !== "string") meta.actor = name;
+      if (place && typeof meta.origin !== "string") meta.origin = place;
+      if (meta.actor !== current.actor || meta.origin !== current.origin) patch.provider_response = meta;
+      if (Object.keys(patch).length === 0) return;
+      const response = await fetch(`${env.supabaseUrl}/rest/v1/transactions?id=eq.${row.id}`, {
+        method: "PATCH",
+        headers: serviceHeaders(env, "return=minimal"),
+        body: JSON.stringify(patch),
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (response.ok) return;
+    } catch {
+      return;
+    }
+  }
 }
 
 function depositFailure(text: string, status = 409): LedgerResult {
@@ -320,8 +429,9 @@ export function decideTicket(env: LedgerEnv, actorId: string, ticketId: string, 
   return ledgerApi(env, "decide_ticket", actorId, { id: ticketId, action });
 }
 
-export function distributeBalance(env: LedgerEnv, actorId: string, toId: string, amount: number, toName: string, clientRef = "") {
-  return ledgerApi(env, "distribute", actorId, { loketId: toId, amount, loketName: toName, clientRef });
+export async function distributeBalance(env: LedgerEnv, actorId: string, toId: string, amount: number, toName: string, clientRef = "") {
+  const desk = await resolveDeskWallet(env, toId);
+  return ledgerApi(env, "distribute", actorId, { loketId: desk.walletId, amount, loketName: desk.ownerUsername || toName, clientRef });
 }
 
 export async function moneySnapshot(env: LedgerEnv, actorId: string) {
@@ -435,11 +545,12 @@ export async function alignProviderDeposit(env: LedgerEnv, actorId: string, depo
   return body;
 }
 
-export function creditWallet(env: LedgerEnv, actorId: string, userId: string, amount: number, note = "Penyesuaian saldo Super Admin") {
-  return ledgerApi(env, "credit", actorId, { userId, amount, note });
+export async function creditWallet(env: LedgerEnv, actorId: string, userId: string, amount: number, note = "Penyesuaian saldo Super Admin") {
+  const desk = await resolveDeskWallet(env, userId);
+  return ledgerApi(env, "credit", actorId, { userId: desk.walletId, amount, note });
 }
 
-export function recordLoketSale(env: LedgerEnv, actorId: string, sale: {
+export async function recordLoketSale(env: LedgerEnv, actorId: string, sale: {
   category: string;
   product: string;
   customerNumber: string;
@@ -457,6 +568,10 @@ export function recordLoketSale(env: LedgerEnv, actorId: string, sale: {
   channel?: "production" | "simulation";
   outcome?: "pending" | "success" | "failed" | "refund";
   clientRef: string;
+  origin?: string;
 }) {
-  return ledgerApi(env, "record_sale", actorId, { ...sale, channel: "production" });
+  const desk = await resolveDeskWallet(env, actorId);
+  const result = await ledgerApi(env, "record_sale", desk.walletId, { ...sale, channel: "production" });
+  if (!result.error) await stampSaleOperator(env, desk.walletId, actorId, sale.clientRef, desk.actorUsername, sale.origin || "");
+  return result;
 }

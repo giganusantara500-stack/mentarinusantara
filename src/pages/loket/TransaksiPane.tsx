@@ -46,6 +46,8 @@ interface Sale {
   providerCost?: number;
   loketCode?: string;
   loketName?: string;
+  operatorName?: string;
+  origin?: string;
   status: string;
   createdAt: string;
 }
@@ -876,6 +878,7 @@ export function LoketTransaksiPage() {
           tarif: first.tarif || "",
           daya: first.daya || "",
           loketName,
+          origin: document.documentElement.classList.contains("handset") ? "HP" : window.loketDesktop ? "Desktop" : "Web",
         }, 95_000);
         body = await response.json().catch(() => ({}));
       } catch {
@@ -1212,9 +1215,10 @@ export function LoketTransaksiPage() {
             <div className="hidden space-y-3 p-3 handset:block">
               {reprintHits.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">Isi nomor, tanggal, atau produk, lalu tekan CEK.</p>}
               {reprintHits.map((sale) => {
+                const who = [sale.operatorName, sale.origin].filter(Boolean).join(" · ");
                 const bill = receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)));
                 const proof = sale.status === "success" ? { ...bill, officer: officerOf(profile) } : null;
-                return <PhoneSlip key={sale.id} title={paymentLabel(sale.status)} lines={slipLines({ ...bill, officer: officerOf(profile) })} canPrint={Boolean(proof && savedThermalPrinter())} ready={Boolean(proof && tokenReadyBill(proof))} onPdf={proof ? () => downloadReceiptPdf(`struk-${sale.customerNumber}.pdf`, officialSlipLines(proof)) : undefined} onPrint={proof ? () => printSale(sale) : undefined} />;
+                return <PhoneSlip key={sale.id} title={`${paymentLabel(sale.status)}${who ? ` · ${who}` : ""}`} lines={slipLines({ ...bill, officer: officerOf(profile) })} canPrint={Boolean(proof && savedThermalPrinter())} ready={Boolean(proof && tokenReadyBill(proof))} onPdf={proof ? () => downloadReceiptPdf(`struk-${sale.customerNumber}.pdf`, officialSlipLines(proof)) : undefined} onPrint={proof ? () => printSale(sale) : undefined} />;
               })}
             </div>
           )}
@@ -1250,10 +1254,10 @@ export function LoketTransaksiPage() {
           ) : (
             <table className="w-full table-fixed text-left text-xs handset:hidden">
               <thead className="sticky top-0 z-10 bg-slate-100 text-slate-500">
-                <tr>{["No", "Produk", "Cust.ID", "Nama", "Tanggal", "Total", "Status", "SN/Ref", "Aksi"].map((head) => <th key={head} className="px-3 py-2 font-semibold">{head}</th>)}</tr>
+                <tr>{["No", "Produk", "Cust.ID", "Nama", "Tanggal", "Total", "Status", "Petugas", "SN/Ref", "Aksi"].map((head) => <th key={head} className="px-3 py-2 font-semibold">{head}</th>)}</tr>
               </thead>
               <tbody>
-                {reprintHits.length === 0 && <tr><td colSpan={9} className="px-3 py-8 text-center text-slate-400">Isi Customer ID, tanggal, atau produk, lalu tekan CEK. Token dan struk muncul di baris yang cocok.</td></tr>}
+                {reprintHits.length === 0 && <tr><td colSpan={10} className="px-3 py-8 text-center text-slate-400">Isi Customer ID, tanggal, atau produk, lalu tekan CEK. Token dan struk muncul di baris yang cocok.</td></tr>}
                 {reprintHits.map((sale, index) => (
                   <tr key={sale.id} className="border-t border-slate-100 text-slate-700">
                     <td className="px-3 py-2">{index + 1}</td>
@@ -1263,6 +1267,7 @@ export function LoketTransaksiPage() {
                     <td className="px-3 py-2">{formatWaktu(sale.createdAt)}</td>
                     <td className="px-3 py-2 font-semibold">{formatRupiah(sale.amount)}</td>
                     <td className="px-3 py-2">{paymentLabel(sale.status)}</td>
+                    <td className="px-3 py-2 font-semibold text-sky-800">{[sale.operatorName, sale.origin].filter(Boolean).join(" · ") || "—"}</td>
                     <td className="break-all px-3 py-2 font-mono text-[11px]">{sale.sn || "—"}</td>
                     <td className="px-3 py-2">
                       <button type="button" onClick={() => printSale(sale)} className="rounded-md bg-sky-700 px-2 py-1 text-[11px] font-bold text-white">Cetak Ulang</button>

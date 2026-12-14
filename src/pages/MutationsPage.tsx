@@ -5,7 +5,7 @@ import { useLedger, useMyWallet, useProfiles, type LedgerRow } from "@/lib/hooks
 import { HierarchyPanel, useDrill } from "@/lib/hierarchy";
 import { PageContainer } from "@/components/PageContainer";
 import { PageHeader, SearchInput } from "@/components/ui/Common";
-import { Card, CardHeader } from "@/components/ui/Card";
+import { Card } from "@/components/ui/Card";
 import { Table, type Column } from "@/components/ui/Table";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -147,40 +147,57 @@ export function MutationsPage() {
 
   return (
     <PageContainer>
-      <PageHeader title="Mutasi Saldo" description="Setiap mutasi menyimpan waktu, aktor, dan ID asal transaksi.">
-        {isSuperAdmin && <Button onClick={() => { setTopupTarget(""); setTopupAmount(""); setTopupDesc(""); setError(""); setShowTopup(true); }}><Wallet size={16} /> Top Up Saldo</Button>}
+      <PageHeader dense={isSuperAdmin} title="Mutasi Saldo" description={isSuperAdmin ? undefined : "Setiap mutasi menyimpan waktu, aktor, dan ID asal transaksi."}>
+        {isSuperAdmin && <Button size="sm" onClick={() => { setTopupTarget(""); setTopupAmount(""); setTopupDesc(""); setError(""); setShowTopup(true); }}><Wallet size={14} /> Top Up Saldo</Button>}
       </PageHeader>
 
-      <HierarchyPanel drill={drill} rows={panelRows} search={nodeSearch} onSearch={setNodeSearch} />
+      {!isSuperAdmin && <HierarchyPanel drill={drill} rows={panelRows} search={nodeSearch} onSearch={setNodeSearch} />}
 
-      <Card className="mb-5 overflow-hidden">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-5 bg-gradient-to-r from-slate-900 to-slate-800 text-white">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-white/10 flex items-center justify-center">
-              <Wallet size={20} />
-            </div>
-            <div>
-              <div className="text-xs text-slate-300 uppercase tracking-wide">Saldo Anda</div>
-              <div className="text-2xl font-bold">{formatRupiah(balance)}</div>
-            </div>
+      {isSuperAdmin ? (
+        <div className="mb-2 grid grid-cols-3 gap-1.5">
+          <div className="rounded-md border border-slate-200 bg-slate-900 px-2.5 py-2 text-white" title="Saldo akun yang sedang masuk">
+            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-300">Saldo Anda</div>
+            <div className="truncate text-sm font-bold">{formatRupiah(balance)}</div>
           </div>
-          <div className="flex gap-6">
-            <div>
-              <div className="text-xs text-slate-300">Total Masuk</div>
-              <div className="text-lg font-semibold text-emerald-400">{formatRupiah(totalMasuk)}</div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-300">Total Keluar</div>
-              <div className="text-lg font-semibold text-rose-400">{formatRupiah(totalKeluar)}</div>
-            </div>
+          <div className="rounded-md border border-slate-200 bg-white px-2.5 py-2" title="Jumlah mutasi masuk pada filter ini">
+            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Total Masuk</div>
+            <div className="truncate text-sm font-bold text-emerald-700">{formatRupiah(totalMasuk)}</div>
+          </div>
+          <div className="rounded-md border border-slate-200 bg-white px-2.5 py-2" title="Jumlah mutasi keluar pada filter ini">
+            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Total Keluar</div>
+            <div className="truncate text-sm font-bold text-rose-700">{formatRupiah(totalKeluar)}</div>
           </div>
         </div>
-      </Card>
+      ) : (
+        <Card className="mb-5 overflow-hidden">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-5 bg-gradient-to-r from-slate-900 to-slate-800 text-white">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl bg-white/10 flex items-center justify-center">
+                <Wallet size={20} />
+              </div>
+              <div>
+                <div className="text-xs text-slate-300 uppercase tracking-wide">Saldo Anda</div>
+                <div className="text-2xl font-bold">{formatRupiah(balance)}</div>
+              </div>
+            </div>
+            <div className="flex gap-6">
+              <div>
+                <div className="text-xs text-slate-300">Total Masuk</div>
+                <div className="text-lg font-semibold text-emerald-400">{formatRupiah(totalMasuk)}</div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-300">Total Keluar</div>
+                <div className="text-lg font-semibold text-rose-400">{formatRupiah(totalKeluar)}</div>
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
 
-      <Card className="mb-4 p-4">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+      <Card className={isSuperAdmin ? "mb-2 p-2" : "mb-4 p-4"}>
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
           <SearchInput value={search} onChange={setSearch} placeholder="Cari keterangan..." />
-          <Select value={dirFilter} onChange={(e) => setDirFilter(e.target.value)} className="w-auto">
+          <Select compact={isSuperAdmin} value={dirFilter} onChange={(e) => setDirFilter(e.target.value)} className="w-auto">
             <option value="semua">Semua arah</option>
             <option value="masuk">Masuk</option>
             <option value="keluar">Keluar</option>
@@ -188,9 +205,14 @@ export function MutationsPage() {
         </div>
       </Card>
 
-      {drill.showNodes ? null : <Card>
-        <CardHeader title="Riwayat Mutasi" subtitle={loading ? "Memuat..." : `${filtered.length} mutasi`} />
-        <Table columns={columns} data={filtered} rowKey={(m) => m.id} empty={loading ? "Memuat data..." : "Belum ada mutasi."} />
+      {(drill.showNodes && !isSuperAdmin) ? null : <Card>
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-3 py-1.5">
+          <h3 className="text-sm font-semibold text-slate-800">Riwayat Mutasi</h3>
+          <span className="text-xs text-slate-500">{loading ? "Memuat..." : `${filtered.length} mutasi`}</span>
+        </div>
+        <div className={isSuperAdmin ? "max-h-[calc(100vh-250px)] overflow-auto" : undefined}>
+          <Table columns={columns} data={filtered} rowKey={(m) => m.id} empty={loading ? "Memuat data..." : "Belum ada mutasi."} />
+        </div>
       </Card>}
 
       <Modal

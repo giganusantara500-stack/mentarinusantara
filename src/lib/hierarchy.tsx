@@ -104,7 +104,7 @@ export function useDrill(profiles: Profile[]) {
 
 export function HierarchyPanel({ drill, rows, search, onSearch }: {
   drill: ReturnType<typeof useDrill>;
-  rows: Array<DrillNode & { count: number; amount: number }>;
+  rows: Array<DrillNode & { count: number; amount: number; displayAmount?: number }>;
   search: string;
   onSearch: (value: string) => void;
 }) {
@@ -146,7 +146,7 @@ export function HierarchyPanel({ drill, rows, search, onSearch }: {
                     <td className="px-2.5 py-2 break-all font-mono text-xs">{row.username}</td>
                     <td className="px-2.5 py-2">{row.loketIds.length}</td>
                     <td className="px-2.5 py-2">{row.count}</td>
-                    <td className="px-2.5 py-2 font-semibold">{formatRupiah(row.amount)}</td>
+                    <td className="px-2.5 py-2 font-semibold" title={row.displayAmount != null && row.displayAmount !== row.amount ? "Saldo yang sama dengan loket induk" : undefined}>{formatRupiah(row.displayAmount ?? row.amount)}</td>
                   </tr>
                 ))}
               </tbody>

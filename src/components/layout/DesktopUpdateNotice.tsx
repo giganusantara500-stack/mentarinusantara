@@ -70,60 +70,32 @@ export function useDesktopUpdate(auto = false) {
 
 export function DesktopUpdateBanner({ auto = false }: { auto?: boolean; prominent?: boolean }) {
   const status = useDesktopUpdate(auto);
-  const [later, setLater] = useState(false);
   const [closedNote, setClosedNote] = useState("");
   const busy = status.phase === "download" || status.phase === "install";
-  const offer = status.phase === "available" && !later;
+  const offer = status.phase === "available";
   const percent = Math.max(0, Math.min(100, status.percent));
   const note = !offer && !busy ? status.message : "";
-  const start = () => {
-    setLater(false);
-    void window.loketDesktop?.updateApp?.(true);
-  };
-  const heading = status.phase === "install"
+  const text = status.phase === "install"
     ? "Memasang pembaruan, aplikasi akan memuat ulang..."
     : status.phase === "download"
-      ? "Mengunduh pembaruan..."
-      : "Ada pembaruan aplikasi";
+      ? `Mengunduh pembaruan${percent > 0 ? ` ${percent}%` : "..."}`
+      : offer
+        ? (status.version ? `Pembaruan ${status.version} sedang disiapkan.` : "Pembaruan sedang disiapkan.")
+        : note;
+  if (!text || (note && note === closedNote)) return null;
   return (
-    <>
-      {(offer || busy) && (
-        <div className="fixed inset-0 z-[200000] grid place-items-center bg-slate-950/70 p-6">
-          <div className="w-full max-w-xl rounded-3xl bg-white p-8 text-slate-950 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="loket-update-title">
-            <p className="text-sm font-black uppercase tracking-[0.28em] text-amber-600">Mentari Nusantara</p>
-            <h2 id="loket-update-title" className="mt-3 text-3xl font-black leading-tight">{heading}</h2>
-            {offer && (
-              <p className="mt-4 text-lg leading-8 text-slate-700">
-                {status.version ? `Versi ${status.version} sudah siap. ` : ""}
-                Aplikasi mengunduh dan memasang sendiri, lalu terbuka kembali di layar masuk. Tombol di bawah memulai pemasangan sekarang.
-              </p>
-            )}
-            {busy ? (
-              <div className="mt-6 h-4 overflow-hidden rounded-full bg-slate-200">
-                <div className="h-full bg-amber-400 transition-[width]" style={{ width: percent > 0 ? `${percent}%` : "12%" }} />
-              </div>
-            ) : (
-              <button type="button" onClick={start} className="mt-8 w-full rounded-2xl bg-amber-400 px-6 py-5 text-2xl font-black text-slate-950">
-                Perbarui Sekarang
-              </button>
-            )}
-            {status.phase === "download" && percent > 0 && <p className="mt-3 text-center text-lg font-black text-slate-700">{percent}%</p>}
-            {offer && !status.required && (
-              <button type="button" onClick={() => setLater(true)} className="mt-4 w-full py-2 text-base font-semibold text-slate-500">
-                Nanti
-              </button>
-            )}
-          </div>
+    <div className="flex items-center gap-3 bg-amber-50 px-4 py-2 text-slate-900" role="status">
+      <p className="min-w-0 flex-1 truncate text-sm font-semibold">{text}</p>
+      {busy && (
+        <div className="h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-amber-200">
+          <div className="h-full bg-amber-500 transition-[width]" style={{ width: percent > 0 ? `${percent}%` : "12%" }} />
         </div>
       )}
-      {note && note !== closedNote && (
-        <div className="flex items-center gap-3 bg-amber-50 px-4 py-3 text-slate-900">
-          <p className="min-w-0 flex-1 text-base font-semibold leading-6">{note}</p>
-          <button type="button" onClick={() => setClosedNote(note)} className="shrink-0 rounded-lg px-3 py-2 text-sm font-black text-slate-600">
-            Tutup
-          </button>
-        </div>
+      {!busy && note && (
+        <button type="button" onClick={() => setClosedNote(note)} className="shrink-0 rounded-lg px-2 py-1 text-xs font-black text-slate-600">
+          Tutup
+        </button>
       )}
-    </>
+    </div>
   );
 }

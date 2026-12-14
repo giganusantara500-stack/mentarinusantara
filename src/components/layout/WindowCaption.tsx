@@ -10,6 +10,9 @@ interface LoketDesktopApi {
   notifyChromeHidden?: () => void;
   printRaw?: (job: { text: string; lines?: number; deviceName: string; widthMm: number; heightMm: number }) => Promise<{ ok?: boolean; reason?: string; printer?: string } | void>;
   printSlip?: (job: { html: string; text?: string; lines?: number; deviceName: string; widthMm: number; heightMm: number; silent?: boolean }) => Promise<{ ok?: boolean; reason?: string; printer?: string } | void>;
+  printPage?: (job: { html: string; deviceName?: string; silent?: boolean; fileName?: string; paper?: string; widthMm?: number; heightMm?: number }) => Promise<{ ok?: boolean; canceled?: boolean; reason?: string; printer?: string } | void>;
+  savePage?: (job: { html: string; fileName?: string; paper?: string; widthMm?: number; heightMm?: number }) => Promise<{ ok?: boolean; canceled?: boolean; reason?: string; path?: string } | void>;
+  listPrinters?: () => Promise<string[]>;
   version?: () => Promise<string>;
   updateApp?: (interactive?: boolean) => Promise<{ ok?: boolean; message?: string; updating?: boolean; reload?: boolean; required?: boolean; available?: boolean; version?: string } | void>;
   onUpdateStatus?: (callback: (status: { phase?: string; message?: string; percent?: number; required?: boolean; version?: string }) => void) => (() => void) | void;
