@@ -1,13 +1,24 @@
 !macro customCheckAppRunning
+  ; Tanpa /T: installer baru adalah proses anak aplikasi lama. /T ikut mematikan installer.
+  Push $R7
   Push $R8
-  nsExec::ExecToLog `"$SYSDIR\taskkill.exe" /F /T /IM "${APP_EXECUTABLE_FILENAME}"`
-  Pop $R8
-  Sleep 700
-  nsExec::ExecToLog `"$SYSDIR\taskkill.exe" /F /T /IM "${APP_EXECUTABLE_FILENAME}"`
-  Pop $R8
-  Sleep 500
-  Pop $R8
-  ClearErrors
+  StrCpy $R7 0
+  mentariCloseRunningApp:
+    nsExec::ExecToLog `"$SYSDIR\taskkill.exe" /F /IM "${APP_EXECUTABLE_FILENAME}"`
+    Pop $R8
+    StrCmp $R8 "0" 0 mentariRunningAppClosed
+    IntOp $R7 $R7 + 1
+    IntCmp $R7 20 mentariRunningAppClosed mentariKeepClosingApp mentariRunningAppClosed
+  mentariKeepClosingApp:
+    Sleep 400
+    Goto mentariCloseRunningApp
+  mentariRunningAppClosed:
+    nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-WmiObject Win32_Process | Where-Object { $$_.CommandLine -like '*raw-spool*' } | ForEach-Object { $$_.Terminate() | Out-Null }"`
+    Pop $R8
+    Sleep 800
+    ClearErrors
+    Pop $R8
+    Pop $R7
 !macroend
 
 !macro customInstall
@@ -67,14 +78,8 @@
       System::Call 'Shell32::SHChangeNotify(i 0x08000000, i 0x1000, i 0, i 0)'
     ${EndIf}
     ClearErrors
-    ${If} ${FileExists} "$newStartMenuLink"
-      StrCpy $launchLink "$newStartMenuLink"
-    ${Else}
-      StrCpy $launchLink "$0"
-    ${EndIf}
-
+    StrCpy $launchLink "$0"
     ${If} ${Silent}
-    ${AndIfNot} ${isForceRun}
       Exec '"$0"'
     ${EndIf}
   ${EndIf}

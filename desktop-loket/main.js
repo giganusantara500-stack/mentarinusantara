@@ -12,6 +12,7 @@ const DESKTOP_PACKAGE = require("./package.json");
 const APP_VERSION = DESKTOP_PACKAGE.version;
 const FEED_URL = feedUrl();
 const WINDOW_TITLE = "Mentari Nusantara";
+const gotSingleInstance = app.requestSingleInstanceLock();
 
 const pageOptions = {
   contextIsolation: true,
@@ -1267,8 +1268,8 @@ function installDownloaded(file, required, version) {
     "ping 127.0.0.1 -n 2 >nul",
     "goto waitpid",
     ":killrest",
-    "taskkill /F /T /PID %PID% >nul 2>&1",
-    "taskkill /F /T /IM \"%IMG%\" >nul 2>&1",
+    "taskkill /F /PID %PID% >nul 2>&1",
+    "taskkill /F /IM \"%IMG%\" >nul 2>&1",
     "set /a TRIES=0",
     ":waitimg",
     "set /a TRIES+=1",
@@ -1276,7 +1277,7 @@ function installDownloaded(file, required, version) {
     "if errorlevel 1 goto runsetup",
     "if %TRIES% GEQ 15 goto runsetup",
     "ping 127.0.0.1 -n 2 >nul",
-    "taskkill /F /T /IM \"%IMG%\" >nul 2>&1",
+    "taskkill /F /IM \"%IMG%\" >nul 2>&1",
     "goto waitimg",
     ":runsetup",
     "ping 127.0.0.1 -n 2 >nul",
@@ -1380,7 +1381,20 @@ async function refreshWebCache() {
   fs.writeFileSync(marker, stamp);
 }
 
+if (!gotSingleInstance) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    const win = mainWindow;
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.show();
+    win.focus();
+  });
+}
+
 app.whenReady().then(async () => {
+  if (!gotSingleInstance) return;
   Menu.setApplicationMenu(null);
   app.on("web-contents-created", (_event, contents) => harden(contents));
   ensureSpooler();
