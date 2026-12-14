@@ -1,5 +1,5 @@
 import { creditWallet, latestLedgerActivity, readWalletBalance } from "./ledger";
-import { ensureCollectivesOffToken, metadataForAuth, verifyAccessToken } from "./sessionToken";
+import { ensureCollectivesOffToken, metadataForAuth, verifyAccessToken, verifyAccessTokenFast } from "./sessionToken";
 
 interface Env {
   supabaseUrl: string;
@@ -43,12 +43,24 @@ const serviceHeaders = (env: Env) => ({
 
 async function loadCaller(authorization: string, env: Env): Promise<Caller | null> {
   const token = authorization.replace(/^Bearer\s+/i, "").replace(/\s+/g, "");
-  const verified = await verifyAccessToken(token, env);
+  const verified = await verifyAccessTokenFast(token, env);
   const user = verified.user;
   if (!user) return null;
-  const profiles = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${user.id}&select=id,role,is_active,status`, { headers: serviceHeaders(env), signal: AbortSignal.timeout(5_000) });
-  const rows = await readJson(profiles);
-  const profile = Array.isArray(rows) ? rows[0] : null;
+  const headers = serviceHeaders(env);
+  const base = `${env.supabaseUrl}/rest/v1/profiles?id=eq.${user.id}`;
+  let profile: Record<string, unknown> | null = null;
+  for (const select of ["id,role,is_active,status", "id,role,is_active"]) {
+    try {
+      const response = await fetch(`${base}&select=${select}`, { headers, signal: AbortSignal.timeout(4_000) });
+      const rows = await readJson(response);
+      if (response.ok && Array.isArray(rows)) {
+        profile = rows[0] ?? null;
+        break;
+      }
+    } catch {
+      continue;
+    }
+  }
   if (!profile || profile.is_active === false || profile.status === "suspended") return null;
   return { id: user.id, role: normalizeRole(clean(profile.role)) };
 }
@@ -155,63 +167,56 @@ function canManage(caller: Caller, targetRole: string, parentId: string | null, 
   return false;
 }
 
-async function ownerLinks(env: Env, ids: string[]) {
-  const links = new Map<string, { id: string; username: string }>();
-  await Promise.all(ids.slice(0, 40).map(async (id) => {
+function usernameDesk(profile: Record<string, unknown>, rows: Array<Record<string, unknown>>) {
+  const name = clean(profile.username).toLowerCase();
+  const match = /^([a-z0-9]+?)(\d+)$/.exec(name);
+  if (!match) return null;
+  const desk = rows.find((item) => clean(item.username).toLowerCase() === match[1] && String(item.id) !== String(profile.id));
+  if (!desk) return null;
+  const role = normalizeRole(clean(desk.role)) || (clean(desk.loket_code) ? "loket" : "");
+  if (role !== "loket") return null;
+  return { id: String(desk.id), username: clean(desk.username) };
+}
+
+const PROFILE_LIST = "id,email,full_name,username,phone,business_name,address,city,role,parent_id,mitra_id,created_by,is_active,status,loket_type,loket_code,deleted_at,created_at,updated_at,must_change_password";
+
+async function readProfileList(env: Env) {
+  const headers = serviceHeaders(env);
+  const narrow = `${env.supabaseUrl}/rest/v1/profiles?select=${PROFILE_LIST}&limit=2000`;
+  const wide = `${env.supabaseUrl}/rest/v1/profiles?select=*&limit=1000`;
+  for (const url of [narrow, wide]) {
     try {
-      const response = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${id}`, {
-        headers: serviceHeaders(env),
-        signal: AbortSignal.timeout(2_000),
-      });
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(4_000) });
       const body = await readJson(response);
-      const record = body && typeof body === "object" ? body as { user?: { user_metadata?: Record<string, unknown> }; user_metadata?: Record<string, unknown> } : {};
-      const meta = record.user?.user_metadata ?? record.user_metadata ?? {};
-      const owner = clean(meta.wallet_owner_id);
-      if (/^[0-9a-f-]{36}$/i.test(owner)) links.set(id, { id: owner, username: clean(meta.wallet_owner_username) });
+      if (response.ok && Array.isArray(body)) return body;
     } catch {
-      return;
+      continue;
     }
-  }));
-  return links;
+  }
+  return null;
 }
 
 export async function listAccounts(authorization: string, env: Env) {
   let caller: Caller | null = null;
+  let profileRows: Array<Record<string, unknown>> | null = null;
   try {
-    caller = await loadCaller(authorization, env);
+    [caller, profileRows] = await Promise.all([
+      loadCaller(authorization, env).catch(() => null),
+      readProfileList(env),
+    ]);
   } catch {
+    caller = null;
+    profileRows = null;
+  }
+  if (!profileRows) {
     return { status: 503, body: { error: "Daftar loket belum terbaca. Muat ulang halaman. Data loket yang sudah ada tidak dihapus." } };
   }
   if (!caller || !["super_admin", "mitra", "submitra"].includes(caller.role)) {
     return { status: 403, body: { error: "Anda tidak dapat melihat daftar akun." } };
   }
-  let profilesResponse: Response;
-  try {
-    profilesResponse = await fetch(`${env.supabaseUrl}/rest/v1/profiles?select=*&limit=1000`, {
-      headers: serviceHeaders(env),
-      signal: AbortSignal.timeout(6_000),
-    });
-  } catch {
-    return { status: 503, body: { error: "Daftar loket belum terbaca. Muat ulang halaman. Data loket yang sudah ada tidak dihapus." } };
-  }
-  const profiles = await readJson(profilesResponse);
-  if (!profilesResponse.ok || !Array.isArray(profiles)) {
-    return { status: profilesResponse.status || 503, body: { error: "Daftar loket belum terbaca. Muat ulang halaman. Data loket yang sudah ada tidak dihapus." } };
-  }
-  const profileRows = profiles;
-  const names = new Set(profileRows.map((profile) => clean(profile.username).toLowerCase()).filter(Boolean));
-  const candidateIds = profileRows.flatMap((profile) => {
-    const name = clean(profile.username).toLowerCase();
-    const match = /^([a-z0-9]+?)(\d+)$/.exec(name);
-    return match && names.has(match[1]) ? [String(profile.id)] : [];
-  });
-  const links = await Promise.race([
-    ownerLinks(env, candidateIds),
-    new Promise<Map<string, { id: string; username: string }>>((resolve) => setTimeout(() => resolve(new Map()), 2_500)),
-  ]);
   const rows = [];
   for (const profile of profileRows) {
-    const link = links.get(String(profile.id));
+    const link = usernameDesk(profile, profileRows);
     const parentId = clean(profile.parent_id) || null;
     const createdBy = clean(profile.created_by) || null;
     const parentProfile = parentId ? profileRows.find((item) => String(item.id) === parentId) : null;

@@ -53,6 +53,7 @@ function requestJson(url: string, headers: Record<string, string>, timeoutMs: nu
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
       res.on("end", () => {
+        clearTimeout(killer);
         const text = Buffer.concat(chunks).toString("utf8");
         let body: unknown = null;
         if (text) {
@@ -65,7 +66,11 @@ function requestJson(url: string, headers: Record<string, string>, timeoutMs: nu
         resolve({ status: res.statusCode || 0, body });
       });
     });
-    req.on("error", reject);
+    const killer = setTimeout(() => req.destroy(new Error("timeout")), timeoutMs);
+    req.on("error", (error) => {
+      clearTimeout(killer);
+      reject(error);
+    });
     req.on("timeout", () => req.destroy(new Error("timeout")));
     req.end();
   });
@@ -231,4 +236,14 @@ export async function verifyAccessToken(token: string, env: TokenEnv): Promise<{
   const local = await userFromSignedToken(clean, env);
   if (local.user || !oversized) return local;
   return { user: null, failure: local.failure, detail: local.detail || "HTTP 520" };
+}
+
+// Daftar loket tidak perlu mengunduh seluruh user auth. Tanda tangan JWT cukup,
+// dan panggilan /auth/v1/user hanya dipakai bila tanda tangan tidak bisa diperiksa.
+export async function verifyAccessTokenFast(token: string, env: TokenEnv) {
+  const clean = token.replace(/\s+/g, "");
+  if (!clean) return { user: null, failure: "invalid" as TokenFailure, detail: "token kosong" };
+  const local = await userFromSignedToken(clean, env);
+  if (local.user) return local;
+  return verifyAccessToken(clean, env);
 }

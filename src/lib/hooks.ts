@@ -122,7 +122,8 @@ function canonicalRole(role: unknown) {
   const value = String(role ?? "").trim().toLowerCase().replace(/\s+/g, "_");
   if (value === "superadmin" || value === "super_admin") return "super_admin";
   if (value === "sub_mitra" || value === "submitra") return "submitra";
-  if (value === "mitra" || value === "loket") return value;
+  if (value === "role_loket" || value === "loket") return "loket";
+  if (value === "mitra") return value;
   return value;
 }
 
@@ -155,28 +156,48 @@ function mapProfileRow(row: Record<string, unknown>): Profile {
   };
 }
 
+const PROFILE_COLUMNS = "id,email,full_name,username,phone,business_name,address,city,role,parent_id,mitra_id,created_by,is_active,status,loket_type,loket_code,deleted_at,last_login_at,must_change_password,created_at,updated_at";
+
+function attachDeskOwners(rows: Profile[]) {
+  const desks = new Map<string, Profile>();
+  for (const row of rows) {
+    const name = (row.username || "").trim().toLowerCase();
+    if (name && row.role === "loket" && !desks.has(name)) desks.set(name, row);
+  }
+  return rows.map((row) => {
+    if (row.wallet_owner_id) return row;
+    const name = (row.username || "").trim().toLowerCase();
+    const match = /^([a-z0-9]+?)(\d+)$/.exec(name);
+    const desk = match ? desks.get(match[1]) : undefined;
+    if (!desk || desk.id === row.id) return row;
+    return { ...row, wallet_owner_id: desk.id, wallet_owner_username: desk.username };
+  });
+}
+
+async function profilesFromSupabase() {
+  const narrow = await supabase.from("profiles").select(PROFILE_COLUMNS).limit(2000).abortSignal(AbortSignal.timeout(8_000));
+  if (!narrow.error && Array.isArray(narrow.data)) return narrow.data as Record<string, unknown>[];
+  const wide = await supabase.from("profiles").select("*").limit(1000).abortSignal(AbortSignal.timeout(8_000));
+  if (wide.error || !Array.isArray(wide.data)) return null;
+  return wide.data as Record<string, unknown>[];
+}
+
 async function loadProfiles() {
   const session = await supabase.auth.getSession();
   const token = session.data.session?.access_token;
   if (!token) return { rows: [] as Profile[], scoped: true, error: "Sesi tidak ada." };
-  let response: Response | null = null;
-  try {
-    response = await fetch(apiUrl("/api/accounts"), {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(12_000),
-    });
-  } catch {
+  const listed = await fetch(apiUrl("/api/accounts"), {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(12_000),
+  }).then(async (response) => {
+    const body = await response.json().catch(() => null) as { rows?: unknown } | null;
+    return response.ok && Array.isArray(body?.rows) ? body.rows as Record<string, unknown>[] : null;
+  }).catch(() => null);
+  const source = listed ?? await profilesFromSupabase().catch(() => null);
+  if (!source || (listed == null && source.length === 0)) {
     return { rows: [] as Profile[], scoped: true, error: "Daftar loket belum terbaca tepat waktu. Muat ulang halaman. Data loket yang sudah ada tidak dihapus." };
   }
-  const body = await response.json().catch(() => null) as { rows?: unknown; error?: string } | null;
-  if (!response.ok || !Array.isArray(body?.rows)) {
-    const raw = body?.error || "Daftar akun gagal dimuat dari server.";
-    const error = /saldo dan transaksi belum terbaca|tidak diubah menjadi Rp0/i.test(raw)
-      ? "Daftar loket belum terbaca tepat waktu. Muat ulang halaman. Data loket yang sudah ada tidak dihapus."
-      : raw;
-    return { rows: [] as Profile[], scoped: true, error };
-  }
-  return { rows: (body.rows as Record<string, unknown>[]).map((row) => mapProfileRow(row)), scoped: true, error: null as string | null };
+  return { rows: attachDeskOwners(source.map((row) => mapProfileRow(row))), scoped: true, error: null as string | null };
 }
 export function useProfiles() {
   const { profile, isSuperAdmin } = useAuth();
