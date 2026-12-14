@@ -968,50 +968,126 @@ async function readReleaseFeeds() {
   return found;
 }
 
-function downloadTo(raw, dest, onProgress) {
+function openDownload(url, headers) {
   return new Promise((resolve, reject) => {
-    const pull = (url, redirects) => {
+    const visit = (current, hops) => {
       let target;
-      try { target = new URL(url); } catch (error) { reject(error); return; }
+      try { target = new URL(current); } catch (error) { reject(error); return; }
       const lib = target.protocol === "https:" ? https : http;
-      const req = lib.get(target, { headers: { "User-Agent": "MentariNusantara-Loket" } }, (res) => {
+      const req = lib.get(target, { headers: { "User-Agent": "MentariNusantara-Loket", ...headers } }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
-          if (redirects >= 5) { reject(new Error("Terlalu banyak pengalihan")); return; }
+          if (hops >= 5) { reject(new Error("Terlalu banyak pengalihan")); return; }
           const next = new URL(res.headers.location, target).toString();
           if (!allowedDownload(next)) { reject(new Error("Alamat pembaruan tidak dikenal")); return; }
-          pull(next, redirects + 1);
+          visit(next, hops + 1);
           return;
         }
-        if (res.statusCode !== 200) {
-          res.resume();
-          reject(new Error("HTTP " + res.statusCode));
-          return;
-        }
-        const total = Number(res.headers["content-length"]) || 0;
-        const file = fs.createWriteStream(dest);
-        let received = 0;
-        let lastSent = 0;
-        res.on("data", (chunk) => {
-          received += chunk.length;
-          const now = Date.now();
-          if (now - lastSent < 250) return;
-          lastSent = now;
-          const percent = total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 0;
-          onProgress(percent);
-        });
-        res.pipe(file);
-        file.on("finish", () => file.close(() => {
-          onProgress(100);
-          resolve(received);
-        }));
-        file.on("error", reject);
+        resolve({ res, url: current });
       });
       req.setTimeout(120_000, () => req.destroy(new Error("Unduhan terputus")));
       req.on("error", reject);
     };
-    pull(raw, 0);
+    visit(url, 0);
   });
+}
+
+function saveStream(res, dest, onData) {
+  return new Promise((resolve, reject) => {
+    const file = fs.createWriteStream(dest);
+    let received = 0;
+    let lastSent = 0;
+    res.on("data", (chunk) => {
+      received += chunk.length;
+      const now = Date.now();
+      if (!onData || now - lastSent < 250) return;
+      lastSent = now;
+      onData(received);
+    });
+    res.pipe(file);
+    file.on("finish", () => file.close(() => resolve(received)));
+    file.on("error", reject);
+    res.on("error", reject);
+  });
+}
+
+function concatParts(dest, count) {
+  return new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(dest);
+    let index = 0;
+    const next = () => {
+      if (index >= count) {
+        out.end(() => resolve());
+        return;
+      }
+      const part = `${dest}.${index}`;
+      index += 1;
+      if (!fs.existsSync(part)) {
+        next();
+        return;
+      }
+      const input = fs.createReadStream(part);
+      input.on("error", reject);
+      input.on("end", () => {
+        fs.promises.rm(part, { force: true }).catch(() => undefined);
+        next();
+      });
+      input.pipe(out, { end: false });
+    };
+    out.on("error", reject);
+    next();
+  });
+}
+
+function downloadTo(raw, dest, onProgress) {
+  const report = (received, total) => {
+    const percent = total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 0;
+    onProgress(percent);
+  };
+  const whole = (url) => openDownload(url, {}).then(({ res }) => {
+    if (res.statusCode !== 200) {
+      res.resume();
+      throw new Error("HTTP " + res.statusCode);
+    }
+    const total = Number(res.headers["content-length"]) || 0;
+    return saveStream(res, dest, (received) => report(received, total)).then((received) => {
+      onProgress(100);
+      return received;
+    });
+  });
+  return openDownload(raw, { Range: "bytes=0-0" }).then(({ res, url }) => {
+    const ranged = String(res.headers["content-range"] || "");
+    const total = Number((ranged.match(/\/(\d+)\s*$/) || [])[1]) || Number(res.headers["content-length"]) || 0;
+    if (res.statusCode === 200) {
+      return saveStream(res, dest, (received) => report(received, total)).then((received) => {
+        onProgress(100);
+        return received;
+      });
+    }
+    res.resume();
+    if (res.statusCode !== 206 || total < 8 * 1024 * 1024) return whole(url);
+    const parts = 4;
+    const span = Math.ceil(total / parts);
+    const received = [0, 0, 0, 0];
+    return Promise.all(Array.from({ length: parts }, (_, index) => {
+      const start = index * span;
+      const end = Math.min(total - 1, start + span - 1);
+      if (start > end) return 0;
+      return openDownload(url, { Range: `bytes=${start}-${end}` }).then(({ res: part }) => {
+        if (part.statusCode !== 206 && part.statusCode !== 200) {
+          part.resume();
+          throw new Error("HTTP " + part.statusCode);
+        }
+        return saveStream(part, `${dest}.${index}`, (count) => {
+          received[index] = count;
+          report(received.reduce((sum, value) => sum + value, 0), total);
+        });
+      });
+    })).then(() => concatParts(dest, parts)).then(() => {
+      onProgress(100);
+      return total;
+    });
+  }).catch(() => whole(raw));
 }
 
 function fileSha512(file) {
@@ -1093,7 +1169,7 @@ async function waitForQuietPrinter() {
 
 async function scheduleSilentInstall(required) {
   const release = pendingRelease;
-  const wait = bootJitterMs();
+  const wait = required ? 0 : Math.min(bootJitterMs(), 15000);
   const until = Date.now() + wait;
   publishStatus({
     phase: "available",
@@ -1136,27 +1212,25 @@ async function performInstall() {
   pendingRelease = null;
   const dest = path.join(app.getPath("temp"), `MentariNusantara-Loket-Setup-${release.version}.exe`);
   const part = `${dest}.download`;
+  const sameFile = async (file) => {
+    const stat = await fs.promises.stat(file).catch(() => null);
+    if (!stat || stat.size < 200_000) return false;
+    if (release.size > 0 && stat.size !== release.size) return false;
+    if (!release.sha512) return true;
+    return await fileSha512(file) === release.sha512;
+  };
+  if (await sameFile(dest)) return installDownloaded(dest, release.required, release.version);
   publishStatus({ phase: "download", message: downloadMessage(0), percent: 0, required: release.required, version: release.version });
   try {
     await fs.promises.rm(part, { force: true }).catch(() => undefined);
     await downloadTo(release.download, part, (percent) => {
       publishStatus({ phase: "download", message: downloadMessage(percent), percent, required: release.required, version: release.version });
     });
-    const stat = await fs.promises.stat(part);
-    if (stat.size < 200_000 || (release.size > 0 && stat.size + 4096 < release.size)) {
+    if (!await sameFile(part)) {
       await fs.promises.rm(part, { force: true }).catch(() => undefined);
       pendingRelease = release;
       installStarted = false;
-      return finishUpdate({ ok: false, version: release.version, message: "Unduhan belum selesai. Periksa internet, lalu tekan Perbarui Sekarang lagi." });
-    }
-    if (release.sha512) {
-      const hash = await fileSha512(part);
-      if (hash !== release.sha512) {
-        await fs.promises.rm(part, { force: true }).catch(() => undefined);
-        pendingRelease = release;
-        installStarted = false;
-        return finishUpdate({ ok: false, version: release.version, message: "Pembaruan belum bisa dipasang. Aplikasi tetap bisa dipakai." });
-      }
+      return finishUpdate({ ok: false, version: release.version, message: "Pembaruan belum bisa dipasang. Aplikasi tetap bisa dipakai." });
     }
     await fs.promises.rm(dest, { force: true }).catch(() => undefined);
     await fs.promises.rename(part, dest);
@@ -1172,18 +1246,74 @@ async function performInstall() {
 function installDownloaded(file, required, version) {
   const message = "Memasang pembaruan, aplikasi akan memuat ulang...";
   publishStatus({ phase: "install", message, percent: 100, required: Boolean(required), version: version || "" });
-  let child;
+  const setup = String(file || "").replace(/"/g, "");
+  const installed = String(process.execPath || "").replace(/"/g, "");
+  const image = path.basename(installed);
+  const cmd = path.join(app.getPath("temp"), "mentari-update-run.cmd");
+  const script = [
+    "@echo off",
+    "setlocal EnableExtensions",
+    "cd /d \"%TEMP%\"",
+    `set "PID=${process.pid}"`,
+    `set "IMG=${image}"`,
+    `set "SETUP=${setup}"`,
+    `set "APP=${installed}"`,
+    "set /a TRIES=0",
+    ":waitpid",
+    "set /a TRIES+=1",
+    "tasklist /FI \"PID eq %PID%\" /FO CSV /NH 2>nul | findstr /B /I /C:\"\\\"%IMG%\\\"\" >nul",
+    "if errorlevel 1 goto killrest",
+    "if %TRIES% GEQ 30 goto killrest",
+    "ping 127.0.0.1 -n 2 >nul",
+    "goto waitpid",
+    ":killrest",
+    "taskkill /F /T /PID %PID% >nul 2>&1",
+    "taskkill /F /T /IM \"%IMG%\" >nul 2>&1",
+    "set /a TRIES=0",
+    ":waitimg",
+    "set /a TRIES+=1",
+    "tasklist /FI \"IMAGENAME eq %IMG%\" /NH 2>nul | findstr /I /C:\"%IMG%\" >nul",
+    "if errorlevel 1 goto runsetup",
+    "if %TRIES% GEQ 15 goto runsetup",
+    "ping 127.0.0.1 -n 2 >nul",
+    "taskkill /F /T /IM \"%IMG%\" >nul 2>&1",
+    "goto waitimg",
+    ":runsetup",
+    "ping 127.0.0.1 -n 2 >nul",
+    "if not exist \"%SETUP%\" goto reopen",
+    "\"%SETUP%\" /S --force-run",
+    "if not errorlevel 1 goto done",
+    ":reopen",
+    "if exist \"%APP%\" start \"\" \"%APP%\"",
+    ":done",
+    "",
+  ].join("\r\n");
   try {
-    child = spawn(file, ["/S", "--force-run"], { detached: true, stdio: "ignore", windowsHide: true });
+    fs.writeFileSync(cmd, script);
+    const child = spawn("cmd.exe", ["/d", "/c", cmd], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      cwd: app.getPath("temp"),
+    });
+    child.once("error", () => undefined);
+    child.unref();
   } catch {
     return finishUpdate({ ok: false, version, message: "Pembaruan sudah diunduh. Tutup aplikasi, lalu buka lagi." });
   }
-  child.on("error", () => undefined);
-  if (!child.pid) {
-    return finishUpdate({ ok: false, version, message: "Pembaruan sudah diunduh. Tutup aplikasi, lalu buka lagi." });
+  try {
+    if (spooler && spooler.child && spooler.child.exitCode == null) spooler.child.kill();
+  } catch {
+    // Pengirim cetak tidak boleh menahan berkas instalasi.
   }
-  child.unref();
-  setTimeout(() => app.quit(), 800);
+  setTimeout(() => {
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+    } catch {
+      // Jendela sudah tertutup.
+    }
+    app.exit(0);
+  }, 400);
   return finishUpdate({ ok: true, updating: true, required: Boolean(required), version, message });
 }
 

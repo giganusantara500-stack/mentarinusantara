@@ -1,19 +1,81 @@
 !macro customCheckAppRunning
+  Push $R8
   nsExec::ExecToLog `"$SYSDIR\taskkill.exe" /F /T /IM "${APP_EXECUTABLE_FILENAME}"`
-  Sleep 1200
+  Pop $R8
+  Sleep 700
+  nsExec::ExecToLog `"$SYSDIR\taskkill.exe" /F /T /IM "${APP_EXECUTABLE_FILENAME}"`
+  Pop $R8
+  Sleep 500
+  Pop $R8
+  ClearErrors
 !macroend
 
 !macro customInstall
   StrCpy $0 "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-  IfFileExists "$0" 0 doneShortcuts
-  CreateShortCut "$DESKTOP\${SHORTCUT_NAME}.lnk" "$0" "" "$0" 0 "" "" "${APP_DESCRIPTION}"
-  ClearErrors
-  WinShell::SetLnkAUMI "$DESKTOP\${SHORTCUT_NAME}.lnk" "${APP_ID}"
-  ClearErrors
-  CreateShortCut "$SMPROGRAMS\${SHORTCUT_NAME}.lnk" "$0" "" "$0" 0 "" "" "${APP_DESCRIPTION}"
-  ClearErrors
-  WinShell::SetLnkAUMI "$SMPROGRAMS\${SHORTCUT_NAME}.lnk" "${APP_ID}"
-  ClearErrors
-  System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
-  doneShortcuts:
+  StrCpy $1 "$0"
+  !ifdef MUI_ICON
+    ClearErrors
+    SetOutPath "$INSTDIR"
+    File "/oname=$INSTDIR\mentari.ico" "${MUI_ICON}"
+    ${IfNot} ${Errors}
+      StrCpy $1 "$INSTDIR\mentari.ico"
+    ${EndIf}
+    ClearErrors
+  !endif
+
+  ${If} ${FileExists} "$0"
+    ${If} $oldDesktopLink != ""
+    ${AndIf} $oldDesktopLink != $newDesktopLink
+      Delete "$oldDesktopLink"
+    ${EndIf}
+    ${If} $oldStartMenuLink != ""
+    ${AndIf} $oldStartMenuLink != $newStartMenuLink
+      Delete "$oldStartMenuLink"
+    ${EndIf}
+    Delete "$newDesktopLink"
+    Delete "$newStartMenuLink"
+    CreateShortCut "$newDesktopLink" "$0" "" "$1" 0 "" "" "${APP_DESCRIPTION}"
+    ClearErrors
+    WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
+    ClearErrors
+    CreateShortCut "$newStartMenuLink" "$0" "" "$1" 0 "" "" "${APP_DESCRIPTION}"
+    ClearErrors
+    WinShell::SetLnkAUMI "$newStartMenuLink" "${APP_ID}"
+    ClearErrors
+
+    ; SHCNE_UPDATEITEM + SHCNF_PATH|SHCNF_FLUSH, lalu SHCNE_ASSOCCHANGED + SHCNF_FLUSH
+    System::Call 'Shell32::SHChangeNotify(i 0x00002000, i 0x1005, t "$newDesktopLink", i 0)'
+    System::Call 'Shell32::SHChangeNotify(i 0x00002000, i 0x1005, t "$newStartMenuLink", i 0)'
+    System::Call 'Shell32::SHChangeNotify(i 0x00001000, i 0x1005, t "$DESKTOP", i 0)'
+    System::Call 'Shell32::SHChangeNotify(i 0x00001000, i 0x1005, t "$SMPROGRAMS", i 0)'
+    System::Call 'Shell32::SHChangeNotify(i 0x00002000, i 0x1005, t "$1", i 0)'
+    System::Call 'Shell32::SHChangeNotify(i 0x08000000, i 0x1000, i 0, i 0)'
+
+    ${If} ${AtLeastWin8}
+      ${If} ${FileExists} "$SYSDIR\ie4uinit.exe"
+        nsExec::ExecToLog `"$SYSDIR\ie4uinit.exe" -show`
+        Pop $R8
+      ${Else}
+        System::Call 'kernel32::Wow64EnableWow64FsRedirection(i 0)'
+        nsExec::ExecToLog `"$WINDIR\System32\ie4uinit.exe" -show`
+        Pop $R8
+        System::Call 'kernel32::Wow64EnableWow64FsRedirection(i 1)'
+      ${EndIf}
+    ${Else}
+      nsExec::ExecToLog `"$SYSDIR\cmd.exe" /c del /f /a /q "%LOCALAPPDATA%\IconCache.db"`
+      Pop $R8
+      System::Call 'Shell32::SHChangeNotify(i 0x08000000, i 0x1000, i 0, i 0)'
+    ${EndIf}
+    ClearErrors
+    ${If} ${FileExists} "$newStartMenuLink"
+      StrCpy $launchLink "$newStartMenuLink"
+    ${Else}
+      StrCpy $launchLink "$0"
+    ${EndIf}
+
+    ${If} ${Silent}
+    ${AndIfNot} ${isForceRun}
+      Exec '"$0"'
+    ${EndIf}
+  ${EndIf}
 !macroend
