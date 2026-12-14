@@ -316,32 +316,40 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
     });
   };
 
-  const createDerivative = async (loket: Profile) => {
+  const createDerivative = async (loket: Profile, filled?: { fullName?: string; phone?: string }) => {
     setBusy(true);
     setError("");
     try {
       const session = await supabase.auth.getSession();
       const token = session.data.session?.access_token ?? "";
       if (!token) {
-        const detail = "Sesi tidak valid. Silakan login ulang.";
-        setError(detail);
-        window.alert(detail);
+        setError("Sesi tidak valid. Silakan login ulang.");
         return;
       }
+      const fullName = (filled?.fullName || loket.full_name || loket.username || "").trim();
+      const phone = (filled?.phone || loket.phone || "").trim();
       const response = await fetch(apiUrl("/api/create-account"), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ role: "loket", handsetOf: loket.id }),
+        body: JSON.stringify({
+          role: "loket",
+          handsetOf: loket.id,
+          sourceLoketId: loket.id,
+          fullName,
+          full_name: fullName,
+          phone,
+          city: loket.city || "",
+          email: loket.email || "",
+        }),
       });
       const parsed = await readApiJson<{ error?: string; username?: string; temp_password?: string }>(response);
       const body = parsed.body;
       if (!response.ok || !body?.username || !body.temp_password) {
         const detail = body?.error || parsed.error || "Akun turunan belum dibuat. Tidak ada perubahan di database.";
         setError(detail);
-        window.alert(detail);
         return;
       }
       setResetResult({
@@ -355,7 +363,6 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
     } catch (cause) {
       const detail = cause instanceof Error ? cause.message : "Koneksi ke server gagal. Akun turunan tidak dibuat.";
       setError(detail);
-      window.alert(detail);
     } finally {
       setBusy(false);
     }
@@ -369,7 +376,9 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
         setError("Loket induk tidak ada di daftar jaringan Anda.");
         return;
       }
-      await createDerivative(desk);
+      const fullName = af.fullName.trim() || desk.full_name || desk.username || "";
+      const phone = af.phone.trim() || desk.phone || "";
+      await createDerivative(desk, { fullName, phone });
       return;
     }
     const parentId = af.parentId || profile.id;
@@ -836,11 +845,6 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
           <div className="text-sm font-semibold leading-5 text-slate-900">{p.full_name || p.username || "Loket"}</div>
           <div className="text-xs leading-4 text-slate-500">{p.loket_code ? `Kode ${p.loket_code}` : (p.username || "")}</div>
           {p.wallet_owner_username && <div className="text-[11px] font-semibold text-slate-600">Induk {p.wallet_owner_username}</div>}
-          {!p.wallet_owner_id && (
-            <button type="button" onClick={() => void createDerivative(p)} disabled={busy} className="mt-1 inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-800 disabled:opacity-50">
-              <Plus size={12} /> Turunan
-            </button>
-          )}
         </div>
       ),
     };
@@ -968,11 +972,6 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
-                  {targetRole === "loket" && !account.wallet_owner_id && (
-                    <button type="button" onClick={() => void createDerivative(account)} disabled={busy} className="col-span-2 inline-flex h-10 items-center justify-center gap-1 rounded-lg bg-sky-700 text-sm font-bold text-white disabled:opacity-50">
-                      <Plus size={15} /> Buat turunan
-                    </button>
-                  )}
                   <button type="button" onClick={() => setConfirmReset(account)} className="h-10 rounded-lg bg-amber-50 text-sm font-bold text-amber-800">Reset password</button>
                   <button type="button" onClick={() => onNavigate(`/${targetRole}/detail/${account.id}`)} className="h-10 rounded-lg bg-slate-100 text-sm font-bold text-slate-700">Detail</button>
                 </div>
@@ -1022,7 +1021,19 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
                   </Select>
                 </Field>
                 <Field label="Loket induk" hint="Isi ini untuk membuat turunan berurutan. Kosongkan jika ingin loket baru dengan saldo sendiri.">
-                  <Select value={addForm[0].sourceLoketId} onChange={(e) => addForm[1]({ ...addForm[0], sourceLoketId: e.target.value })}>
+                  <Select value={addForm[0].sourceLoketId} onChange={(e) => {
+                    const sourceLoketId = e.target.value;
+                    const desk = parentDesks.find((item) => item.id === sourceLoketId);
+                    const current = addForm[0];
+                    addForm[1]({
+                      ...current,
+                      sourceLoketId,
+                      fullName: current.fullName.trim() || desk?.full_name || desk?.username || "",
+                      phone: current.phone.trim() || desk?.phone || "",
+                      city: current.city.trim() || desk?.city || "",
+                      email: current.email.trim() || (desk?.email && !desk.email.endsWith("@gigamentarinusantara.id") ? desk.email : ""),
+                    });
+                  }}>
                     <option value="">Loket baru</option>
                     {parentDesks.map((desk) => (
                       <option key={desk.id} value={desk.id}>{desk.username || desk.full_name || desk.loket_code}</option>
@@ -1053,7 +1064,7 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
               )}
               <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
                 {addForm[0].sourceLoketId
-                  ? "Turunan memakai username loket induk ditambah nomor berikutnya, saldo yang sama, dan rekap loket induk. Nama serta email pada form tidak dipakai."
+                  ? "Akun turunan memakai username loket induk ditambah nomor berikutnya, password baru, saldo yang sama, dan rekap loket induk. Nama serta nomor HP kosong diisi dari loket induk."
                   : "Username mengikuti nama loket tanpa spasi. Jika nama itu sudah dipakai, sistem menambahkan nomor urut. Password sementara 6 digit angka."}
               </p>
             </>

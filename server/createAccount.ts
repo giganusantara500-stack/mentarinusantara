@@ -351,7 +351,9 @@ export async function createHandsetAccount(authorization: string, deskId: string
 }
 
 export async function createNetworkAccount(authorization: string, input: CreateAccountInput, env: Env) {
-  if (clean(input.handsetOf)) return createHandsetAccount(authorization, clean(input.handsetOf), env);
+  const raw = input as CreateAccountInput & { handset_of?: string; sourceLoketId?: string; source_loket_id?: string };
+  const handsetOf = clean(input.handsetOf) || clean(raw.handset_of) || clean(raw.sourceLoketId) || clean(raw.source_loket_id);
+  if (handsetOf) return createHandsetAccount(authorization, handsetOf, env);
   const signed = await signedCaller(authorization, env);
   const callerId = signed?.id;
   if (!callerId) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
