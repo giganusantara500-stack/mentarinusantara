@@ -1,5 +1,4 @@
 import { creditWallet, latestLedgerActivity, readWalletBalance } from "./ledger";
-import { assignMissingLoketCodes } from "./loketCode";
 import { ensureCollectivesOffToken, metadataForAuth, verifyAccessToken } from "./sessionToken";
 
 interface Env {
@@ -21,6 +20,7 @@ function normalizeRole(role: string) {
   const value = role.trim().toLowerCase().replace(/\s+/g, "_");
   if (value === "superadmin" || value === "super_admin") return "super_admin";
   if (value === "sub_mitra" || value === "submitra") return "submitra";
+  if (value === "role_loket") return "loket";
   if (value === "mitra" || value === "loket") return value;
   return "";
 }
@@ -46,21 +46,32 @@ async function loadCaller(authorization: string, env: Env): Promise<Caller | nul
   const verified = await verifyAccessToken(token, env);
   const user = verified.user;
   if (!user) return null;
-  const profiles = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${user.id}&select=*`, { headers: serviceHeaders(env) });
+  const profiles = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${user.id}&select=id,role,is_active,status`, { headers: serviceHeaders(env), signal: AbortSignal.timeout(5_000) });
   const rows = await readJson(profiles);
   const profile = Array.isArray(rows) ? rows[0] : null;
   if (!profile || profile.is_active === false || profile.status === "suspended") return null;
   return { id: user.id, role: normalizeRole(clean(profile.role)) };
 }
 
-async function authUsers(env: Env) {
+async function authUsers(env: Env, budgetMs = 8_000) {
   const users: Array<{ id: string; email?: string; last_sign_in_at?: string | null; user_metadata?: Record<string, string> }> = [];
-  for (let page = 1; page <= 10; page += 1) {
-    const response = await fetch(`${env.supabaseUrl}/auth/v1/admin/users?page=${page}&per_page=200`, { headers: serviceHeaders(env) });
+  const started = Date.now();
+  for (let page = 1; page <= 6; page += 1) {
+    const elapsed = Date.now() - started;
+    if (elapsed >= budgetMs) break;
+    let response: Response;
+    try {
+      response = await fetch(`${env.supabaseUrl}/auth/v1/admin/users?page=${page}&per_page=200`, {
+        headers: serviceHeaders(env),
+        signal: AbortSignal.timeout(Math.min(4_000, Math.max(1_500, budgetMs - elapsed))),
+      });
+    } catch {
+      break;
+    }
     const body = await readJson(response);
     const batch = Array.isArray(body?.users) ? body.users : [];
     users.push(...batch);
-    if (batch.length < 200) break;
+    if (!response.ok || batch.length < 200) break;
   }
   return users;
 }
@@ -144,82 +155,88 @@ function canManage(caller: Caller, targetRole: string, parentId: string | null, 
   return false;
 }
 
+async function ownerLinks(env: Env, ids: string[]) {
+  const links = new Map<string, { id: string; username: string }>();
+  await Promise.all(ids.slice(0, 40).map(async (id) => {
+    try {
+      const response = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${id}`, {
+        headers: serviceHeaders(env),
+        signal: AbortSignal.timeout(2_000),
+      });
+      const body = await readJson(response);
+      const record = body && typeof body === "object" ? body as { user?: { user_metadata?: Record<string, unknown> }; user_metadata?: Record<string, unknown> } : {};
+      const meta = record.user?.user_metadata ?? record.user_metadata ?? {};
+      const owner = clean(meta.wallet_owner_id);
+      if (/^[0-9a-f-]{36}$/i.test(owner)) links.set(id, { id: owner, username: clean(meta.wallet_owner_username) });
+    } catch {
+      return;
+    }
+  }));
+  return links;
+}
+
 export async function listAccounts(authorization: string, env: Env) {
-  const caller = await loadCaller(authorization, env);
+  let caller: Caller | null = null;
+  try {
+    caller = await loadCaller(authorization, env);
+  } catch {
+    return { status: 503, body: { error: "Daftar loket belum terbaca. Muat ulang halaman. Data loket yang sudah ada tidak dihapus." } };
+  }
   if (!caller || !["super_admin", "mitra", "submitra"].includes(caller.role)) {
     return { status: 403, body: { error: "Anda tidak dapat melihat daftar akun." } };
   }
-  await sweepIdleAccounts(env, caller);
-  const profilesResponse = await fetch(`${env.supabaseUrl}/rest/v1/profiles?select=*&limit=1000`, { headers: serviceHeaders(env) });
-  const profiles = await readJson(profilesResponse);
-  const users = await authUsers(env);
-  const byId = new Map(users.map((user: { id: string }) => [user.id, user]));
-  const profileRows = Array.isArray(profiles) ? profiles : [];
-  const seen = new Set(profileRows.map((profile) => String(profile.id)));
-  for (const user of users) {
-    if (seen.has(user.id)) continue;
-    const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
-    const role = accountRole(meta, "");
-    if (!["mitra", "submitra", "loket"].includes(role)) continue;
-    const username = clean(meta.username) || clean(user.email).split("@")[0] || "akun";
-    const active = meta.status !== "suspended";
-    await fetch(`${env.supabaseUrl}/rest/v1/profiles?on_conflict=id`, {
-      method: "POST",
-      headers: { ...serviceHeaders(env), Prefer: "resolution=merge-duplicates,return=minimal" },
-      body: JSON.stringify({ id: user.id, username, role, is_active: active }),
+  let profilesResponse: Response;
+  try {
+    profilesResponse = await fetch(`${env.supabaseUrl}/rest/v1/profiles?select=*&limit=1000`, {
+      headers: serviceHeaders(env),
+      signal: AbortSignal.timeout(6_000),
     });
-    profileRows.push({
-      id: user.id,
-      username,
-      role,
-      is_active: active,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    });
-    seen.add(user.id);
+  } catch {
+    return { status: 503, body: { error: "Daftar loket belum terbaca. Muat ulang halaman. Data loket yang sudah ada tidak dihapus." } };
   }
-  const loketIds = profileRows.filter((profile) => normalizeRole(clean(profile.role)) === "loket").map((profile) => String(profile.id));
-  const codes = await assignMissingLoketCodes(env, users, loketIds);
+  const profiles = await readJson(profilesResponse);
+  if (!profilesResponse.ok || !Array.isArray(profiles)) {
+    return { status: profilesResponse.status || 503, body: { error: "Daftar loket belum terbaca. Muat ulang halaman. Data loket yang sudah ada tidak dihapus." } };
+  }
+  const profileRows = profiles;
+  const names = new Set(profileRows.map((profile) => clean(profile.username).toLowerCase()).filter(Boolean));
+  const candidateIds = profileRows.flatMap((profile) => {
+    const name = clean(profile.username).toLowerCase();
+    const match = /^([a-z0-9]+?)(\d+)$/.exec(name);
+    return match && names.has(match[1]) ? [String(profile.id)] : [];
+  });
+  const links = await Promise.race([
+    ownerLinks(env, candidateIds),
+    new Promise<Map<string, { id: string; username: string }>>((resolve) => setTimeout(() => resolve(new Map()), 2_500)),
+  ]);
   const rows = [];
   for (const profile of profileRows) {
-    const user = byId.get(profile.id) as { email?: string; user_metadata?: Record<string, string> } | undefined;
-    const meta = user?.user_metadata ?? {};
-    const parentId = clean(profile.parent_id) || meta.parent_id || null;
-    const createdBy = clean(profile.created_by) || meta.created_by || null;
+    const link = links.get(String(profile.id));
+    const parentId = clean(profile.parent_id) || null;
+    const createdBy = clean(profile.created_by) || null;
     const parentProfile = parentId ? profileRows.find((item) => String(item.id) === parentId) : null;
-    const parent = parentId ? byId.get(parentId) as { user_metadata?: Record<string, string> } | undefined : null;
-    const parentMeta = parent?.user_metadata ?? {};
-    const parentRole = normalizeRole(clean(parentProfile?.role) || clean(parentMeta.role));
-    const role = accountRole(meta, normalizeRole(clean(profile.role))) || normalizeRole(clean(profile.role));
-    const parentMitraId = clean(parentProfile?.mitra_id) || parentMeta.mitra_id || "";
-    const parentParentId = clean(parentProfile?.parent_id) || parentMeta.parent_id || "";
-    const mitraId = clean(profile.mitra_id) || meta.mitra_id || (parentRole === "mitra" ? parentId : parentMitraId || (parentRole === "submitra" ? parentParentId : "")) || null;
-    if (role === "loket" && mitraId && !meta.mitra_id && user) {
-      meta.mitra_id = mitraId;
-      await ensureCollectivesOffToken(env, String(profile.id));
-      await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${profile.id}`, {
-        method: "PUT",
-        headers: serviceHeaders(env),
-        body: JSON.stringify({ user_metadata: metadataForAuth(String(profile.id), meta as Record<string, unknown>, { mitra_id: mitraId }) }),
-      });
-    }
+    const parentRole = normalizeRole(clean(parentProfile?.role));
+    const role = normalizeRole(clean(profile.role)) || (clean(profile.loket_code) ? "loket" : "");
+    const parentMitraId = clean(parentProfile?.mitra_id);
+    const parentParentId = clean(parentProfile?.parent_id);
+    const mitraId = clean(profile.mitra_id) || (parentRole === "mitra" ? parentId : parentMitraId || (parentRole === "submitra" ? parentParentId : "")) || null;
     rows.push({
       ...profile,
       role,
-      email: meta.contact_email || user?.email || "",
-      full_name: profile.username === "giganusantara" ? "Giga Mentari Nusantara" : (meta.full_name || profile.username || ""),
-      phone: meta.phone || null,
-      business_name: meta.business_name || null,
-      address: meta.address || null,
-      city: meta.city || null,
+      email: profile.email || "",
+      full_name: profile.username === "giganusantara" ? "Giga Mentari Nusantara" : (profile.full_name || profile.username || ""),
+      phone: profile.phone || null,
+      business_name: profile.business_name || null,
+      address: profile.address || null,
+      city: profile.city || null,
       parent_id: parentId,
       mitra_id: mitraId,
       created_by: createdBy,
       parent_of_parent: parentParentId || null,
-      loket_type: meta.loket_type || null,
-      loket_code: codes.get(profile.id) || meta.loket_code || null,
-      wallet_owner_id: meta.wallet_owner_id || null,
-      wallet_owner_username: meta.wallet_owner_username || null,
+      loket_type: profile.loket_type || null,
+      loket_code: profile.loket_code || null,
+      wallet_owner_id: link?.id || null,
+      wallet_owner_username: link?.username || null,
       status: profile.is_active === false ? "suspended" : "active",
     });
   }

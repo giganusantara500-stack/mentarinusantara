@@ -221,12 +221,17 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
   const parentDesks = useMemo(() => visibleTargets.filter((item) => !item.wallet_owner_id), [visibleTargets]);
 
   const accountText = (account: Profile) => [account.full_name, account.email, account.username, account.phone].join(" ").toLowerCase();
-  const handsetsFor = (id: string) => visibleTargets.filter((item) => item.wallet_owner_id === id);
+  const ownerDeskId = (account: Profile) => {
+    const id = typeof account.wallet_owner_id === "string" ? account.wallet_owner_id.trim() : "";
+    if (!/^[0-9a-f-]{36}$/i.test(id) || id === account.id) return "";
+    return visibleTargets.some((item) => item.id === id) ? id : "";
+  };
+  const handsetsFor = (id: string) => visibleTargets.filter((item) => ownerDeskId(item) === id);
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const passes = (account: Profile, query: string) => {
       if (statusFilter !== "semua" && account.status !== statusFilter) return false;
-      if (parentFilter && account.parent_id !== parentFilter) return false;
+      if (parentFilter && account.parent_id !== parentFilter && account.mitra_id !== parentFilter) return false;
       if (targetRole === "loket" && loketTypeFilter !== "semua" && (account.loket_type ?? "lainnya") !== loketTypeFilter) return false;
       if (dateFilter && account.created_at.slice(0, 10) !== dateFilter) return false;
       if (query && !accountText(account).includes(query)) return false;
@@ -234,9 +239,9 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
     };
     if (targetRole !== "loket") return visibleTargets.filter((account) => passes(account, q));
     return visibleTargets.filter((account) => {
-      if (account.wallet_owner_id) return false;
+      if (ownerDeskId(account)) return false;
       if (passes(account, q)) return true;
-      return q.length > 0 && visibleTargets.some((child) => child.wallet_owner_id === account.id && accountText(child).includes(q));
+      return q.length > 0 && visibleTargets.some((child) => ownerDeskId(child) === account.id && accountText(child).includes(q));
     });
   }, [visibleTargets, statusFilter, parentFilter, dateFilter, search, targetRole, loketTypeFilter]);
 
@@ -894,7 +899,7 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
       blokirColumn,
       actionsColumn,
     ];
-  }, [targetRole, profiles, wallets, myRole]);
+  }, [targetRole, profiles, wallets, myRole, visibleTargets]);
 
   return (
     <PageContainer>

@@ -277,10 +277,10 @@ type ProxyKind = "read" | "deposit" | "inquiry" | "payment" | "account" | "write
 
 function requestKind(method: string, pathname: string): ProxyKind {
   if (pathname === "/api/biller/inquiry" || pathname === "/api/biller/inquiry-batch") return "inquiry";
+  if (pathname === "/api/accounts" || (method === "POST" && (pathname === "/api/create-account" || pathname === "/api/reset-password"))) return "account";
   if (method === "GET" || method === "HEAD") return "read";
   if (method === "POST" && pathname === "/api/deposits") return "deposit";
   if (method === "POST" && (pathname === "/api/loket-sales" || pathname.startsWith("/api/biller/"))) return "payment";
-  if (method === "POST" && (pathname === "/api/create-account" || pathname === "/api/reset-password")) return "account";
   return "write";
 }
 
@@ -344,10 +344,15 @@ function transportFailure(kind: ProxyKind, timedOut: boolean, detail: string, pa
     }, { status: 504 });
   }
   if (kind === "account") {
+    const listing = path.startsWith("/api/accounts");
     return Response.json({
-      error: timedOut
-        ? "Penyimpanan akun belum selesai dijawab. Cek daftar loket sebelum mencoba lagi. Saldo tidak berubah."
-        : "Sambungan terputus saat menyimpan akun. Cek daftar loket sebelum mencoba lagi. Saldo tidak berubah.",
+      error: listing
+        ? (timedOut
+          ? "Daftar loket belum terbaca tepat waktu. Muat ulang halaman. Data loket yang sudah ada tidak dihapus."
+          : "Sambungan terputus saat membaca daftar loket. Muat ulang halaman.")
+        : (timedOut
+          ? "Penyimpanan akun belum selesai dijawab. Cek daftar loket sebelum mencoba lagi. Saldo tidak berubah."
+          : "Sambungan terputus saat menyimpan akun. Cek daftar loket sebelum mencoba lagi. Saldo tidak berubah."),
       statusText: "failed",
       uncertain: true,
       detail: clipped,

@@ -159,10 +159,22 @@ async function loadProfiles() {
   const session = await supabase.auth.getSession();
   const token = session.data.session?.access_token;
   if (!token) return { rows: [] as Profile[], scoped: true, error: "Sesi tidak ada." };
-  const response = await fetch(apiUrl("/api/accounts"), { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
-  const body = await response?.json().catch(() => null) as { rows?: unknown; error?: string } | null;
-  if (!response?.ok || !Array.isArray(body?.rows)) {
-    return { rows: [] as Profile[], scoped: true, error: body?.error || "Daftar akun gagal dimuat dari server." };
+  let response: Response | null = null;
+  try {
+    response = await fetch(apiUrl("/api/accounts"), {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(12_000),
+    });
+  } catch {
+    return { rows: [] as Profile[], scoped: true, error: "Daftar loket belum terbaca tepat waktu. Muat ulang halaman. Data loket yang sudah ada tidak dihapus." };
+  }
+  const body = await response.json().catch(() => null) as { rows?: unknown; error?: string } | null;
+  if (!response.ok || !Array.isArray(body?.rows)) {
+    const raw = body?.error || "Daftar akun gagal dimuat dari server.";
+    const error = /saldo dan transaksi belum terbaca|tidak diubah menjadi Rp0/i.test(raw)
+      ? "Daftar loket belum terbaca tepat waktu. Muat ulang halaman. Data loket yang sudah ada tidak dihapus."
+      : raw;
+    return { rows: [] as Profile[], scoped: true, error };
   }
   return { rows: (body.rows as Record<string, unknown>[]).map((row) => mapProfileRow(row)), scoped: true, error: null as string | null };
 }
@@ -173,26 +185,24 @@ export function useProfiles() {
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    if (!profile) return;
+    if (!profile) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
-    const loaded = await loadProfiles();
-    if (loaded.error) {
-      setError(loaded.error);
-      setProfiles([]);
+    try {
+      const loaded = await loadProfiles();
+      if (loaded.error) {
+        setError(loaded.error);
+        return;
+      }
+      const rows = loaded.rows.filter((row) => !row.deleted_at && row.id !== profile.id);
+      const visible = isSuperAdmin ? rows : rows.filter((row) => accountInNetwork(profile, row, [profile, ...rows]));
+      setProfiles(visible);
+      setError(null);
+    } finally {
       setLoading(false);
-      return;
     }
-    const rows = loaded.rows.filter((row) => !row.deleted_at && row.id !== profile.id);
-    if (loaded.error && rows.length === 0) {
-      setError(loaded.error);
-      setProfiles([]);
-      setLoading(false);
-      return;
-    }
-    const visible = isSuperAdmin ? rows : rows.filter((row) => accountInNetwork(profile, row, [profile, ...rows]));
-    setProfiles(visible);
-    setError(null);
-    setLoading(false);
   }, [profile, isSuperAdmin]);
 
   useEffect(() => {
