@@ -54,8 +54,14 @@ function normalizeRole(role: string) {
   const value = role.trim().toLowerCase().replace(/\s+/g, "_");
   if (value === "superadmin" || value === "super_admin") return "super_admin";
   if (value === "sub_mitra" || value === "submitra") return "submitra";
-  if (value === "mitra" || value === "loket") return value;
+  if (value === "mitra" || value === "loket" || value === "role_loket") return value === "role_loket" ? "loket" : value;
   return "";
+}
+
+function authMeta(body: unknown) {
+  if (!body || typeof body !== "object") return {} as Record<string, unknown>;
+  const record = body as { user?: { user_metadata?: Record<string, unknown> }; user_metadata?: Record<string, unknown> };
+  return record.user?.user_metadata ?? record.user_metadata ?? {};
 }
 
 function generatePassword() {
@@ -198,44 +204,65 @@ function nextHandsetNumber(base: string, names: string[]) {
 export async function createHandsetAccount(authorization: string, deskId: string, env: Env) {
   const signed = await signedCaller(authorization, env);
   if (!signed?.id) return { status: 401, body: { error: "Sesi tidak valid. Silakan login ulang." } };
+  if (!/^[0-9a-f-]{36}$/i.test(deskId)) return { status: 400, body: { error: "Loket induk tidak valid." } };
   const headers = serviceHeaders(env);
   const profiles = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=in.(${signed.id},${deskId})&select=*`, { headers });
   const rows = await readJson(profiles);
+  if (!profiles.ok) return { status: profiles.status || 502, body: { error: `Profil loket belum terbaca. ${supabaseError(rows)}` } };
   const caller = Array.isArray(rows) ? rows.find((row) => row.id === signed.id) : null;
   const desk = Array.isArray(rows) ? rows.find((row) => row.id === deskId) : null;
-  const callerRole = normalizeRole(clean(caller?.role));
-  const deskRole = normalizeRole(clean(desk?.role));
-  if (!caller || caller.is_active === false || caller.status === "suspended" || !desk || deskRole !== "loket") {
-    return { status: 403, body: { error: "Akun HP hanya dapat dibuat dari loket induk yang aktif." } };
-  }
+  const callerAuthResponse = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${signed.id}`, { headers });
+  const callerMeta = authMeta(await readJson(callerAuthResponse));
+  const callerRole = normalizeRole(clean(caller?.role) || clean(callerMeta.role));
   const deskAuthResponse = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${deskId}`, { headers });
-  const deskAuth = await readJson(deskAuthResponse);
-  const deskMeta = (deskAuth?.user_metadata ?? {}) as Record<string, unknown>;
-  if (clean(deskMeta.wallet_owner_id)) return { status: 400, body: { error: "Akun HP tidak dapat dijadikan induk. Pilih loket desktopnya." } };
-  const parentId = clean(deskMeta.parent_id) || clean(desk?.parent_id);
+  const deskAuthBody = await readJson(deskAuthResponse);
+  if (!deskAuthResponse.ok) return { status: deskAuthResponse.status || 502, body: { error: `Akun loket induk belum terbaca. ${supabaseError(deskAuthBody)}` } };
+  const deskMeta = authMeta(deskAuthBody);
+  const deskRole = normalizeRole(clean(desk?.role) || clean(deskMeta.role));
+  if (!caller || caller.is_active === false || caller.status === "suspended" || !["super_admin", "mitra", "submitra"].includes(callerRole)) {
+    return { status: 403, body: { error: "Akun Anda tidak aktif atau tidak berhak membuat turunan loket." } };
+  }
+  if (!desk || deskRole !== "loket") {
+    return { status: 403, body: { error: "Akun turunan hanya dapat dibuat dari loket induk yang aktif." } };
+  }
+  if (clean(deskMeta.wallet_owner_id)) return { status: 400, body: { error: "Akun turunan tidak dapat dijadikan induk. Pilih loket utamanya." } };
+  const parentId = clean(desk?.parent_id) || clean(deskMeta.parent_id);
+  const mitraId = clean(desk?.mitra_id) || clean(deskMeta.mitra_id) || (callerRole === "mitra" ? signed.id : "");
   let parentOfParent = "";
   if (parentId) {
+    const parentProfile = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${parentId}&select=id,parent_id,mitra_id,role`, { headers });
+    const parentRows = await readJson(parentProfile);
+    const parent = Array.isArray(parentRows) ? parentRows[0] : null;
     const parentAuth = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${parentId}`, { headers });
-    const parentUser = await readJson(parentAuth);
-    parentOfParent = clean(parentUser?.user_metadata?.parent_id);
+    const parentMeta = authMeta(await readJson(parentAuth));
+    parentOfParent = clean(parent?.parent_id) || clean(parentMeta.parent_id);
   }
   const allowed = callerRole === "super_admin"
-    || (callerRole === "mitra" && (parentId === signed.id || parentOfParent === signed.id))
+    || (callerRole === "mitra" && (parentId === signed.id || parentOfParent === signed.id || mitraId === signed.id))
     || (callerRole === "submitra" && parentId === signed.id);
-  if (!allowed) return { status: 403, body: { error: "Anda hanya dapat membuat akun HP untuk loket di jaringan Anda." } };
+  if (!allowed) return { status: 403, body: { error: "Anda hanya dapat membuat akun turunan untuk loket di jaringan Anda." } };
 
   const base = usernameBase(clean(deskMeta.username) || clean(desk?.username) || clean(deskMeta.full_name) || "loket");
-  const listed = await fetch(`${env.supabaseUrl}/rest/v1/profiles?username=like.${encodeURIComponent(base)}*&select=username`, { headers });
+  const listed = await fetch(`${env.supabaseUrl}/rest/v1/profiles?or=(username.eq.${encodeURIComponent(base)},username.like.${encodeURIComponent(base)}*)&select=username`, { headers });
   const listedRows = await readJson(listed);
   const names = Array.isArray(listedRows) ? listedRows.map((row) => clean(row?.username)).filter(Boolean) : [];
   names.push(base);
   let number = nextHandsetNumber(base, names);
   const phone = clean(deskMeta.phone) || clean(desk?.phone) || "080000000000";
   const city = clean(deskMeta.city) || clean(desk?.city) || "Loket";
-  const mitraId = clean(deskMeta.mitra_id) || clean(desk?.mitra_id) || (callerRole === "mitra" ? signed.id : "");
   const contact = clean(deskMeta.contact_email) || clean(desk?.email);
   const fullName = clean(deskMeta.full_name) || clean(desk?.full_name) || base;
-  const users = await listAuthUsers(env);
+  let users: Awaited<ReturnType<typeof listAuthUsers>> = [];
+  try {
+    users = await listAuthUsers(env);
+  } catch {
+    return { status: 503, body: { error: "Daftar akun belum terbaca. Akun turunan tidak dibuat. Coba lagi." } };
+  }
+  users.forEach((user) => {
+    const name = clean(user.user_metadata?.username);
+    if (name) names.push(name);
+  });
+  number = nextHandsetNumber(base, names);
   const taken = new Set(users.map((user) => codeFromMetadata(user.user_metadata)).filter(Boolean));
 
   for (let attempt = 0; attempt < 12; attempt += 1) {
@@ -279,7 +306,7 @@ export async function createHandsetAccount(authorization: string, deskId: string
         number += 1;
         continue;
       }
-      return { status: createdResponse.status || 500, body: { error: message } };
+      return { status: createdResponse.status || 500, body: { error: `Akun turunan belum tersimpan di database. ${message}` } };
     }
     const savedProfile = await saveProfile(env, userId, {
       username,
@@ -300,7 +327,7 @@ export async function createHandsetAccount(authorization: string, deskId: string
     });
     if (!savedProfile.ok) {
       await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${userId}`, { method: "DELETE", headers });
-      return { status: 500, body: { error: savedProfile.error } };
+      return { status: 500, body: { error: `Akun login dibuat, lalu profil dibatalkan karena gagal disimpan. ${savedProfile.error}` } };
     }
     await markMustChangePassword(env, userId);
     return {
@@ -320,7 +347,7 @@ export async function createHandsetAccount(authorization: string, deskId: string
       },
     };
   }
-  return { status: 409, body: { error: "Nomor akun HP berikutnya belum bisa dipakai. Coba sekali lagi." } };
+  return { status: 409, body: { error: "Nomor username berikutnya sudah terpakai. Coba sekali lagi." } };
 }
 
 export async function createNetworkAccount(authorization: string, input: CreateAccountInput, env: Env) {

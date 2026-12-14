@@ -14,6 +14,7 @@ import { Modal } from "@/components/ui/Modal";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Pagination } from "@/components/ui/Pagination";
 import { Field, Input, Select, Textarea } from "@/components/ui/Form";
+import { apiUrl, readApiJson } from "@/lib/apiBase";
 import { formatRupiah, formatTanggalSingkat } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Profile } from "@/lib/supabase";
@@ -21,7 +22,7 @@ import type { Role } from "@/lib/types";
 import { ROLE_LABELS } from "@/lib/nav";
 import {
   Plus, Pencil, Power, Eye, AlertCircle, CheckCircle2,
-  Trash2, Download, KeyRound, Copy, Ban, ShieldCheck, Smartphone,
+  Trash2, Download, KeyRound, Copy, Ban, ShieldCheck,
 } from "lucide-react";
 
 interface Props {
@@ -113,6 +114,7 @@ function emptyAddForm(parentId: string) {
     status: "active" as "active" | "suspended",
     parentId,
     loketType: "konter" as string,
+    sourceLoketId: "",
     tempPassword: "",
   };
 }
@@ -223,6 +225,8 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
     });
   }, [profiles, targetRoleDb, profile, myRole]);
 
+  const parentDesks = useMemo(() => visibleTargets.filter((item) => !item.wallet_owner_id), [visibleTargets]);
+
   const filtered = useMemo(() => {
     return visibleTargets.filter((p) => {
       if (statusFilter !== "semua" && p.status !== statusFilter) return false;
@@ -319,8 +323,62 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
     });
   };
 
+  const createDerivative = async (loket: Profile) => {
+    setBusy(true);
+    setError("");
+    try {
+      const session = await supabase.auth.getSession();
+      const token = session.data.session?.access_token ?? "";
+      if (!token) {
+        const detail = "Sesi tidak valid. Silakan login ulang.";
+        setError(detail);
+        window.alert(detail);
+        return;
+      }
+      const response = await fetch(apiUrl("/api/create-account"), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ role: "loket", handsetOf: loket.id }),
+      });
+      const parsed = await readApiJson<{ error?: string; username?: string; temp_password?: string }>(response);
+      const body = parsed.body;
+      if (!response.ok || !body?.username || !body.temp_password) {
+        const detail = body?.error || parsed.error || "Akun turunan belum dibuat. Tidak ada perubahan di database.";
+        setError(detail);
+        window.alert(detail);
+        return;
+      }
+      setResetResult({
+        name: body.username,
+        email: `${body.username}@gigamentarinusantara.id`,
+        tempPassword: body.temp_password,
+        emailSent: false,
+      });
+      setShowAdd(false);
+      refresh();
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : "Koneksi ke server gagal. Akun turunan tidak dibuat.";
+      setError(detail);
+      window.alert(detail);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const doCreate = async () => {
     const [af, setAf] = addForm;
+    if (targetRole === "loket" && af.sourceLoketId) {
+      const desk = parentDesks.find((item) => item.id === af.sourceLoketId);
+      if (!desk) {
+        setError("Loket induk tidak ada di daftar jaringan Anda.");
+        return;
+      }
+      await createDerivative(desk);
+      return;
+    }
     const parentId = af.parentId || profile.id;
     if (!af.fullName.trim()) { setError("Nama wajib diisi."); return; }
     if (!af.phone.trim()) { setError("Nomor HP wajib diisi."); return; }
@@ -379,7 +437,7 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
       throw new Error(message.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
     };
     try {
-      const response = await fetch("/api/create-account", {
+      const response = await fetch(apiUrl("/api/create-account"), {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify(payload),
@@ -513,33 +571,6 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
       tempPassword,
       emailSent,
     });
-  };
-
-  const makeHandset = async (loket: Profile) => {
-    setBusy(true);
-    setError("");
-    const session = await supabase.auth.getSession();
-    const response = await fetch("/api/create-account", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.data.session?.access_token ?? ""}`,
-      },
-      body: JSON.stringify({ role: "loket", handsetOf: loket.id }),
-    });
-    const body = await response.json().catch(() => null);
-    setBusy(false);
-    if (!response.ok || !body?.username || !body?.temp_password) {
-      setError(body?.error || "Akun HP belum dibuat.");
-      return;
-    }
-    setResetResult({
-      name: `${body.username} · saldo ${loket.username || loket.full_name || "induk"}`,
-      email: `${body.username}@gigamentarinusantara.id`,
-      tempPassword: body.temp_password,
-      emailSent: false,
-    });
-    refresh();
   };
 
   const exportCSV = () => {
@@ -696,12 +727,12 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
         {targetRole === "loket" && !p.wallet_owner_id && (
           <button
             type="button"
-            onClick={() => void makeHandset(p)}
+            onClick={() => void createDerivative(p)}
             disabled={busy}
             className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-sky-700 transition disabled:opacity-50"
-            title="Buat akun HP berikutnya. Saldo tetap milik loket ini."
+            title="Buat akun turunan berikutnya. Username berurutan, saldo dan rekap tetap milik loket ini."
           >
-            <Smartphone size={15} />
+            <Plus size={15} />
           </button>
         )}
         <button
@@ -803,10 +834,9 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
         <div className="py-0.5">
           <div className="text-sm font-semibold leading-5 text-slate-900">{p.full_name || p.username || "Loket"}</div>
           <div className="text-xs leading-4 text-slate-500">{p.loket_code ? `Kode ${p.loket_code}` : (p.username || "")}</div>
-          {p.wallet_owner_username && <div className="text-[11px] font-semibold text-sky-700">HP · saldo {p.wallet_owner_username}</div>}
           {!p.wallet_owner_id && (
-            <button type="button" onClick={() => void makeHandset(p)} disabled={busy} className="mt-1 inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-800 disabled:opacity-50">
-              <Smartphone size={12} /> Akun HP
+            <button type="button" onClick={() => void createDerivative(p)} disabled={busy} className="mt-1 inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-800 disabled:opacity-50">
+              <Plus size={12} /> Turunan
             </button>
           )}
         </div>
@@ -866,6 +896,12 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
         )}
       </PageHeader>
       {profilesError && <p className="mb-3 text-sm text-rose-600">{profilesError}</p>}
+      {error && !showAdd && !editing && (
+        <div className="mb-3 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+          <AlertCircle size={16} className="mt-0.5 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
 
       {/* Filters */}
       <Card className="mb-4 p-4">
@@ -921,14 +957,13 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
                   <div className="min-w-0">
                     <p className="truncate text-sm font-bold text-slate-900">{account.full_name || account.username || "Akun"}</p>
                     <p className="truncate text-xs text-slate-500">{account.username || account.email}</p>
-                    {account.wallet_owner_username && <p className="text-[11px] font-semibold text-sky-700">HP · saldo {account.wallet_owner_username}</p>}
                   </div>
                   <p className="shrink-0 text-sm font-bold text-slate-800">{formatRupiah(shownBalance(account))}</p>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {targetRole === "loket" && !account.wallet_owner_id && (
-                    <button type="button" onClick={() => void makeHandset(account)} disabled={busy} className="col-span-2 inline-flex h-10 items-center justify-center gap-1 rounded-lg bg-sky-700 text-sm font-bold text-white disabled:opacity-50">
-                      <Smartphone size={15} /> Buat akun HP
+                    <button type="button" onClick={() => void createDerivative(account)} disabled={busy} className="col-span-2 inline-flex h-10 items-center justify-center gap-1 rounded-lg bg-sky-700 text-sm font-bold text-white disabled:opacity-50">
+                      <Plus size={15} /> Buat turunan
                     </button>
                   )}
                   <button type="button" onClick={() => setConfirmReset(account)} className="h-10 rounded-lg bg-amber-50 text-sm font-bold text-amber-800">Reset password</button>
@@ -979,8 +1014,16 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
                     <option value="lainnya">Lainnya</option>
                   </Select>
                 </Field>
+                <Field label="Loket induk" hint="Isi ini untuk membuat turunan berurutan. Kosongkan jika ingin loket baru dengan saldo sendiri.">
+                  <Select value={addForm[0].sourceLoketId} onChange={(e) => addForm[1]({ ...addForm[0], sourceLoketId: e.target.value })}>
+                    <option value="">Loket baru</option>
+                    {parentDesks.map((desk) => (
+                      <option key={desk.id} value={desk.id}>{desk.username || desk.full_name || desk.loket_code}</option>
+                    ))}
+                  </Select>
+                </Field>
               </div>
-              {myRole === "mitra" && (
+              {!addForm[0].sourceLoketId && myRole === "mitra" && (
                 <Field label="Penempatan loket" hint="Loket bisa langsung di bawah Mitra, atau di bawah Sub Mitra dalam jaringan Anda.">
                   <Select value={addForm[0].parentId} onChange={(e) => addForm[1]({ ...addForm[0], parentId: e.target.value })}>
                     {availableParents.map((p) => (
@@ -991,18 +1034,20 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
                   </Select>
                 </Field>
               )}
-              {myRole === "superadmin" && (
+              {!addForm[0].sourceLoketId && myRole === "superadmin" && (
                 <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
                   Loket ini tercatat langsung di bawah Super Admin. Kode unik 7 digit dibuat otomatis dan permanen.
                 </p>
               )}
-              {myRole === "submitra" && (
+              {!addForm[0].sourceLoketId && myRole === "submitra" && (
                 <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
                   Loket ini tercatat langsung di bawah akun Sub Mitra Anda.
                 </p>
               )}
               <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-                Username mengikuti nama loket tanpa spasi. Jika nama itu sudah dipakai, sistem menambahkan nomor urut. Password sementara 6 digit angka.
+                {addForm[0].sourceLoketId
+                  ? "Turunan memakai username loket induk ditambah nomor berikutnya, saldo yang sama, dan rekap loket induk. Nama serta email pada form tidak dipakai."
+                  : "Username mengikuti nama loket tanpa spasi. Jika nama itu sudah dipakai, sistem menambahkan nomor urut. Password sementara 6 digit angka."}
               </p>
             </>
           ) : (
