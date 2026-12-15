@@ -1,3 +1,4 @@
+import { holdScreenLock } from "./auth";
 import { receiptSheets } from "./billQueue";
 import { keepMeter, meterReading } from "./meterReading";
 
@@ -831,6 +832,7 @@ function printInPage(spec: SheetSpec, markup: string) {
   document.body.classList.add("mentari-slip-print");
   document.body.append(root);
   let closed = false;
+  const release = holdScreenLock();
   const cleanup = () => {
     if (closed) return;
     closed = true;
@@ -838,6 +840,7 @@ function printInPage(spec: SheetSpec, markup: string) {
     root.remove();
     document.body.classList.remove("mentari-slip-print");
     document.title = previousTitle;
+    release();
   };
   window.addEventListener("afterprint", cleanup, { once: true });
   root.getBoundingClientRect();
@@ -916,6 +919,7 @@ function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, si
     reportRawResult(result);
   };
   void (async () => {
+    const release = holdScreenLock();
     try {
       if (silent && plain.trim() && desktop.printRaw) {
         try {
@@ -957,6 +961,8 @@ function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, si
       if (!sent?.ok) fail(sent);
     } catch (error) {
       fail(undefined, error);
+    } finally {
+      release();
     }
   })();
   return true;
@@ -1188,6 +1194,7 @@ function queueThermalPrint(text: string, onDone?: (ok: boolean, message: string)
   const native = nativeAndroid();
   if (native?.printText) {
     notifyPrint({ ok: true, message: `Mengirim struk ke ${saved.name}...` });
+    const release = holdScreenLock();
     void Promise.resolve().then(() => {
       const result = native.printText?.(saved.id, text) || "gagal";
       if (result === "ok") {
@@ -1199,7 +1206,7 @@ function queueThermalPrint(text: string, onDone?: (ok: boolean, message: string)
       const message = result === "izin" ? "Izinkan Bluetooth, lalu cetak lagi." : result;
       onDone?.(false, message);
       notifyPrint({ ok: false, message });
-    });
+    }).finally(release);
     return true;
   }
   const api = bluetoothApi();
@@ -1208,6 +1215,7 @@ function queueThermalPrint(text: string, onDone?: (ok: boolean, message: string)
     return Boolean(onDone);
   }
   notifyPrint({ ok: true, message: `Mengirim struk ke ${saved.name}...` });
+  const release = holdScreenLock();
   void (async () => {
     let device = activeThermal && activeThermal.id === saved.id ? activeThermal : null;
     if (!device && api.getDevices) {
@@ -1224,7 +1232,7 @@ function queueThermalPrint(text: string, onDone?: (ok: boolean, message: string)
     const message = error instanceof Error ? error.message : "Printer Bluetooth belum menerima struk.";
     onDone?.(false, message);
     if (!onDone) notifyPrint({ ok: false, message });
-  });
+  }).finally(release);
   return true;
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from "react";
-import { BadgeAlert, Landmark, LogOut, Receipt, RefreshCw, RotateCw, Store, SunMedium, Wallet } from "lucide-react";
+import { BadgeAlert, Landmark, Lock, LogOut, Receipt, RefreshCw, RotateCw, Store, SunMedium, Wallet } from "lucide-react";
 import { DesktopUpdateBanner, useDesktopUpdate } from "@/components/layout/DesktopUpdateNotice";
 import { WindowCaptionButtons } from "@/components/layout/WindowCaption";
 import { useAuth } from "@/lib/auth";
@@ -125,7 +125,7 @@ interface HeaderProps {
 }
 
 export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showStats = true, phoneHome = false, version }: HeaderProps) {
-  const { profile, user } = useAuth();
+  const { profile, user, lockScreen } = useAuth();
   const [hideStatsError, setHideStatsError] = useState(false);
   useEffect(() => {
     if (!stats.statsError) setHideStatsError(false);
@@ -172,6 +172,9 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
             {mfaOn && profile.role === "mitra" && (
               <span className="inline-flex shrink-0 items-center rounded-full bg-emerald-400 px-2.5 py-1 text-sm font-black text-slate-950">2FA Aktif</span>
             )}
+            <button type="button" onClick={lockScreen} className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/30 px-2.5 py-1 text-sm font-black" aria-label="Kunci layar" title="Kunci layar">
+              <Lock size={18} strokeWidth={2.6} /> Kunci
+            </button>
             <button onClick={onLogout} className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/30 px-2.5 py-1 text-sm font-black" aria-label="Logout">
               <LogOut size={18} strokeWidth={2.6} /> Logout
             </button>

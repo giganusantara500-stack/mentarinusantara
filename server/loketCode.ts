@@ -90,9 +90,33 @@ export async function assignMissingLoketCodes(env: Env, users: AuthUser[], loket
 
 export async function loketCodeFor(env: Env, userId: string) {
   const response = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${userId}`, { headers: headers(env), signal: AbortSignal.timeout(12_000) });
-  const payload = await response.json().catch(() => null) as { user?: AuthUser } & AuthUser | null;
+  const payload = await response.json().catch(() => null) as { user?: AuthUser; user_metadata?: Record<string, unknown> } & AuthUser | null;
   const user = payload?.user?.id ? payload.user : payload;
-  const existing = codeFromMetadata(user?.user_metadata);
+  const meta = user?.user_metadata;
+  const owner = typeof meta?.wallet_owner_id === "string" ? meta.wallet_owner_id : "";
+  if (/^[0-9a-f-]{36}$/i.test(owner) && owner !== userId) {
+    const parent = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${owner}`, { headers: headers(env), signal: AbortSignal.timeout(8_000) });
+    const parentBody = await parent.json().catch(() => null) as { user?: AuthUser } & AuthUser | null;
+    const parentUser = parentBody?.user?.id ? parentBody.user : parentBody;
+    const shared = codeFromMetadata(parentUser?.user_metadata);
+    if (shared) return shared;
+    const profile = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${owner}&select=loket_code`, { headers: headers(env), signal: AbortSignal.timeout(4_000) }).catch(() => null);
+    const profileRows = profile ? await profile.json().catch(() => null) as { loket_code?: unknown }[] | null : null;
+    const profileCode = typeof profileRows?.[0]?.loket_code === "string" ? profileRows[0].loket_code.trim() : "";
+    if (/^\d{7}$/.test(profileCode)) return profileCode;
+    return codeFromMetadata(meta);
+  }
+  const username = typeof meta?.username === "string" ? meta.username.trim().toLowerCase() : "";
+  const base = /^([a-z0-9]+?)[\s._-]*(\d{1,3})$/.exec(username)?.[1] || "";
+  if (base) {
+    const named = await fetch(`${env.supabaseUrl}/rest/v1/profiles?username=eq.${encodeURIComponent(base)}&select=loket_code,role&limit=5`, { headers: headers(env), signal: AbortSignal.timeout(4_000) }).catch(() => null);
+    const namedRows = named ? await named.json().catch(() => null) as { loket_code?: unknown; role?: unknown }[] | null : null;
+    const namedCode = namedRows?.find((row) => row.role === "loket" || /^\d{7}$/.test(String(row.loket_code || "")))?.loket_code;
+    const shared = typeof namedCode === "string" ? namedCode.trim() : "";
+    if (/^\d{7}$/.test(shared)) return shared;
+    if (namedRows?.some((row) => row.role === "loket")) return codeFromMetadata(meta);
+  }
+  const existing = codeFromMetadata(meta);
   if (existing) return existing;
   const code = makeLoketCode(new Set());
   if (user?.id) await saveCode(env, user, code);
@@ -100,7 +124,5 @@ export async function loketCodeFor(env: Env, userId: string) {
 }
 
 export async function ensureLoketCode(env: Env, userId: string) {
-  const users = await listAuthUsers(env);
-  const codes = await assignMissingLoketCodes(env, users, [userId]);
-  return codes.get(userId) ?? "";
+  return loketCodeFor(env, userId);
 }

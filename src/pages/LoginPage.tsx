@@ -14,7 +14,15 @@ export function LoginPage({ variant }: { variant: "monitor" | "loket" }) {
   const [loginInput, setLoginInput] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(() => {
+    try {
+      const note = sessionStorage.getItem("mentari-device-busy") || "";
+      if (note) sessionStorage.removeItem("mentari-device-busy");
+      return note;
+    } catch {
+      return "";
+    }
+  });
   const [loading, setLoading] = useState(false);
   const [mode, setMode] = useState<"login" | "recover">("login");
   const [recoverSent, setRecoverSent] = useState(false);

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Lock } from "lucide-react";
 import { AuthProvider, canonicalRole, useAuth } from "@/lib/auth";
 import { isLoketArea, resolvePath } from "@/lib/access";
 import { applyDisplayMode } from "@/lib/displayMode";
@@ -220,6 +221,81 @@ function ProtectedApp() {
   );
 }
 
+function roleTitle(role: string | null | undefined) {
+  if (role === "super_admin") return "Super Admin";
+  if (role === "mitra") return "Mitra";
+  if (role === "submitra") return "Sub Mitra";
+  if (role === "loket") return "Loket";
+  return "Akun";
+}
+
+function ScreenLock() {
+  const { locked, profile, user, unlockScreen } = useAuth();
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [checking, setChecking] = useState(false);
+  useEffect(() => {
+    if (!locked) return;
+    setPassword("");
+    setError("");
+    setChecking(false);
+    const keep = (event: KeyboardEvent) => {
+      const box = document.getElementById("screen-lock");
+      const target = event.target;
+      if (box && target instanceof Node && box.contains(target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      document.getElementById("screen-lock-password")?.focus();
+    };
+    window.addEventListener("keydown", keep, true);
+    return () => window.removeEventListener("keydown", keep, true);
+  }, [locked]);
+  if (!locked || !user) return null;
+  const name = profile?.full_name || profile?.username || user.email || "Akun aktif";
+  const username = profile?.username || user.email || "";
+  const submit = async (event: { preventDefault: () => void }) => {
+    event.preventDefault();
+    if (checking) return;
+    setChecking(true);
+    setError("");
+    const result = await unlockScreen(password);
+    setChecking(false);
+    if (result.error) setError(result.error);
+  };
+  return (
+    <div id="screen-lock" className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/95 px-4 py-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]" role="dialog" aria-modal="true" aria-label="Layar terkunci">
+      <form onSubmit={(event) => void submit(event)} className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
+        <div className="mb-4 flex items-center gap-3">
+          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-950 text-white"><Lock size={20} /></span>
+          <div className="min-w-0">
+            <p className="text-sm font-black text-slate-950">Layar terkunci</p>
+            <p className="truncate text-xs text-slate-500">Masukkan password untuk melanjutkan.</p>
+          </div>
+        </div>
+        <div className="mb-4 rounded-xl bg-slate-50 px-3 py-2 text-sm">
+          <p className="truncate font-black text-slate-950">{name}</p>
+          <p className="truncate text-slate-600">{username}</p>
+          <p className="text-xs font-semibold text-slate-500">{roleTitle(profile?.role)}</p>
+        </div>
+        <label className="mb-1 block text-xs font-bold text-slate-600" htmlFor="screen-lock-password">Password</label>
+        <input
+          id="screen-lock-password"
+          type="password"
+          autoFocus
+          autoComplete="current-password"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          className="mb-3 h-11 w-full rounded-xl border border-slate-300 px-3 text-sm outline-none focus:border-slate-950"
+        />
+        {error && <p className="mb-3 text-sm font-semibold text-rose-600">{error}</p>}
+        <button type="submit" disabled={checking} className="h-11 w-full rounded-xl bg-slate-950 text-sm font-black text-white disabled:opacity-60">
+          {checking ? "Memeriksa..." : "Buka kunci"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
 function RoleDisplay() {
   const { user, profile, loading } = useAuth();
   useEffect(() => {
@@ -248,6 +324,7 @@ export default function App() {
     <AuthProvider>
         <RoleDisplay />
         <ProtectedApp />
+        <ScreenLock />
     </AuthProvider>
   );
 }

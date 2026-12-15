@@ -61,6 +61,30 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   },
 });
 
+export async function confirmActivePassword(password: string) {
+  if (!password) return { error: "Password wajib diisi." };
+  const current = await supabase.auth.getSession();
+  const email = current.data.session?.user?.email || "";
+  if (!email) return { error: "Sesi tidak ada. Silakan login ulang." };
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 12_000);
+  try {
+    const response = await fetch(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
+      method: "POST",
+      headers: { apikey: supabaseAnonKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+      signal: controller.signal,
+    });
+    await response.body?.cancel().catch(() => undefined);
+    if (!response.ok) return { error: "Password tidak sesuai." };
+    return {};
+  } catch {
+    return { error: "Password belum terverifikasi. Coba lagi." };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function freshAccessToken() {
   const current = await supabase.auth.getSession();
   const session = current.data.session;

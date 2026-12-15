@@ -74,7 +74,7 @@ async function routeApi(input: {
   if (method === "POST" && (pathname === "/api/digiflazz/callback" || pathname.startsWith("/api/digiflazz/callback/"))) {
     return handleDigiflazzCallback(method, pathname, body, input.callbackSecret || "", env);
   }
-  if (pathname === "/api/me" && method === "GET") return sessionProfile(authorization, env);
+  if (pathname === "/api/me" && method === "GET") return sessionProfile(authorization, env, input.search || "");
   if (pathname === "/api/self" && method === "POST") return updateSelf(authorization, body, env);
   if (pathname === "/api/assign-role" && method === "POST") return assignOwnRole(authorization, String(body.role ?? ""), env);
   if (pathname === "/api/create-account" && method === "POST") return createNetworkAccount(authorization, body as CreateAccountInput, env);

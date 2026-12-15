@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Bluetooth, ChevronRight, Fingerprint, Info, KeyRound, LogOut, Moon, Printer, Trash2, UserRound } from "lucide-react";
 import * as XLSX from "xlsx";
 import { freshAccessToken, sessionHeaders, supabase } from "@/lib/supabase";
-import { changeOwnPassword, saveOwnAccount, useAuth } from "@/lib/auth";
+import { changeOwnPassword, holdScreenLock, saveOwnAccount, useAuth } from "@/lib/auth";
 import { LOKET_VERSION_LABEL } from "@/lib/brand";
 import { useLoketRefresh } from "@/components/layout/LoketShell";
 import { Button } from "@/components/ui/Button";
@@ -639,11 +639,13 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
     sheetLock.current = true;
     setSheetTask(task);
     setNotice(task === "print" ? "Mencetak daftar tagihan..." : "Menyimpan daftar tagihan...");
+    const releaseIdle = holdScreenLock();
     void (task === "print" ? runPrint() : runSave()).then((message) => {
       setNotice(message);
     }).catch((error: unknown) => {
       setNotice(error instanceof Error ? error.message : "Daftar tagihan gagal diproses.");
     }).finally(() => {
+      releaseIdle();
       sheetLock.current = false;
       setSheetTask("");
     });
@@ -3081,29 +3083,29 @@ export function LoketReportPage() {
       {menu === "rekap" && (
         <section className="space-y-2 rounded-md border border-slate-300 bg-white p-3">
           <h1 className="text-lg font-black">Rekap / Detil Laporan</h1>
-          <div className="grid w-fit max-w-full grid-cols-2 items-end gap-x-3 gap-y-2 handset:w-full handset:grid-cols-1">
-            <Field label="Biller" className="w-60 handset:w-full">
+          <div className="flex w-full min-w-0 flex-wrap items-end gap-2">
+            <Field label="Biller" className="min-w-[8.75rem] max-w-full flex-1 basis-[9rem] handset:w-full handset:min-w-0 handset:basis-full">
               <Select value={biller} onChange={(event) => { setBiller(event.target.value); setProduct("semua"); }} className="box-border h-10 py-0 text-sm">
                 <option value="semua">Semua biller</option>
                 {reportCategories.map((item) => <option key={item}>{item}</option>)}
               </Select>
             </Field>
-            <Field label="Produk" className="w-60 handset:w-full">
+            <Field label="Produk" className="min-w-[8.75rem] max-w-full flex-1 basis-[10rem] handset:w-full handset:min-w-0 handset:basis-full">
               <Select value={product} onChange={(event) => setProduct(event.target.value)} className="box-border h-10 py-0 text-sm">
                 <option value="semua">Semua produk</option>
                 {products.map((item) => <option key={item}>{item}</option>)}
               </Select>
             </Field>
-            <Field label="Tanggal dari" className="w-60 handset:w-full"><Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="box-border h-10 py-0 text-sm" /></Field>
-            <Field label="Tanggal sampai" className="w-60 handset:w-full"><Input type="date" value={to} onChange={(event) => setTo(event.target.value)} className="box-border h-10 py-0 text-sm" /></Field>
-            <Field label="Jenis laporan" className="w-60 handset:w-full">
+            <Field label="Tanggal dari" className="min-w-[9.25rem] max-w-full flex-1 basis-[9.5rem] handset:w-full handset:min-w-0 handset:basis-full"><Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="box-border h-10 py-0 text-sm" /></Field>
+            <Field label="Tanggal sampai" className="min-w-[9.25rem] max-w-full flex-1 basis-[9.5rem] handset:w-full handset:min-w-0 handset:basis-full"><Input type="date" value={to} onChange={(event) => setTo(event.target.value)} className="box-border h-10 py-0 text-sm" /></Field>
+            <Field label="Jenis laporan" className="min-w-[8.5rem] max-w-full flex-1 basis-[9rem] handset:w-full handset:min-w-0 handset:basis-full">
               <Select value={kind} onChange={(event) => setKind(event.target.value as "rekap" | "detil")} className="box-border h-10 py-0 text-sm">
                 <option value="rekap">Rekap</option>
                 <option value="detil">Detil</option>
               </Select>
             </Field>
-            <div className="w-60 handset:w-full">
-              <Button onClick={buildPreview} className="box-border h-10 w-full justify-center px-4 py-0 text-sm font-semibold">Preview Laporan</Button>
+            <div className="min-w-[9.75rem] max-w-full shrink-0 basis-[9.75rem] handset:w-full handset:min-w-0 handset:basis-full">
+              <Button onClick={buildPreview} className="box-border h-10 w-full justify-center whitespace-nowrap px-3 py-0 text-sm font-semibold">Preview Laporan</Button>
             </div>
           </div>
           <div className="max-h-80 overflow-auto rounded-md border border-slate-200">
@@ -3175,8 +3177,12 @@ export function LoketReportPage() {
 export function LoketSettingPage() {
   const { profile, signOut } = useAuth();
   const { loketCode } = useLoketRefresh();
-  const [panel, setPanel] = useState<"password" | "printer">("password");
-  const [phonePanel, setPhonePanel] = useState<"list" | "password" | "printer">("list");
+  const [panel, setPanel] = useState<"password" | "printer" | "kasir">("password");
+  const [phonePanel, setPhonePanel] = useState<"list" | "password" | "printer" | "kasir">("list");
+  const deskUser = !profile?.wallet_owner_id;
+  const [cashiers, setCashiers] = useState<{ id: string; username: string | null }[]>([]);
+  const [cashierNote, setCashierNote] = useState("");
+  const [cashierBusy, setCashierBusy] = useState(false);
   useEffect(() => {
     const onPop = () => {
       setPhonePanel("list");
@@ -3225,6 +3231,51 @@ export function LoketSettingPage() {
   }, [panel]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+
+  const loadCashiers = async () => {
+    const token = await freshAccessToken();
+    if (!token) return;
+    const response = await fetch(apiUrl("/api/accounts"), { headers: sessionHeaders(token) });
+    const body = await response.json().catch(() => null) as { rows?: { id?: string; username?: string | null }[] } | null;
+    if (!response.ok || !Array.isArray(body?.rows)) { setError("Daftar kasir belum terbaca."); return; }
+    setCashiers(body.rows.flatMap((row) => row.id ? [{ id: row.id, username: row.username ?? null }] : []));
+  };
+  const addCashier = async () => {
+    if (cashierBusy || !profile) return;
+    setCashierBusy(true);
+    setError("");
+    setMessage("");
+    setCashierNote("");
+    const token = await freshAccessToken();
+    if (!token) { setCashierBusy(false); setError("Sesi tidak ada."); return; }
+    const response = await fetch(apiUrl("/api/create-account"), {
+      method: "POST",
+      headers: sessionHeaders(token, { "Content-Type": "application/json" }),
+      body: JSON.stringify({ role: "loket", sourceLoketId: profile.id }),
+    });
+    const body = await response.json().catch(() => null) as { error?: string; username?: string; temp_password?: string } | null;
+    setCashierBusy(false);
+    if (!response.ok || !body?.username) { setError(body?.error || "Kasir belum dibuat."); return; }
+    setCashierNote(`${body.username} · password ${body.temp_password || "—"} · saldo dan kode loket sama dengan akun utama.`);
+    await loadCashiers();
+  };
+  const resetCashier = async (userId: string) => {
+    if (cashierBusy) return;
+    setCashierBusy(true);
+    setError("");
+    setCashierNote("");
+    const token = await freshAccessToken();
+    if (!token) { setCashierBusy(false); setError("Sesi tidak ada."); return; }
+    const response = await fetch(apiUrl("/api/reset-password"), {
+      method: "POST",
+      headers: sessionHeaders(token, { "Content-Type": "application/json" }),
+      body: JSON.stringify({ userId }),
+    });
+    const body = await response.json().catch(() => null) as { error?: string; temp_password?: string } | null;
+    setCashierBusy(false);
+    if (!response.ok || !body?.temp_password) { setError(body?.error || "Password kasir belum diganti."); return; }
+    setCashierNote(`Password baru ${body.temp_password}. Sesi perangkat lain tidak ditutup.`);
+  };
 
   const changePassword = async () => {
     setError("");
@@ -3285,11 +3336,12 @@ export function LoketSettingPage() {
 
   return (
     <div className="w-full min-w-0 rounded-md border border-slate-300 bg-white handset:border-0 handset:bg-transparent">
-      {phonePanel === "list" && <PhoneSettings onOpenPrinter={() => { history.pushState({ mentariSetting: "printer" }, ""); setPanel("printer"); setPhonePanel("printer"); }} onOpenPassword={() => { history.pushState({ mentariSetting: "password" }, ""); setPanel("password"); setPhonePanel("password"); }} />}
+      {phonePanel === "list" && <PhoneSettings onOpenPrinter={() => { history.pushState({ mentariSetting: "printer" }, ""); setPanel("printer"); setPhonePanel("printer"); }} onOpenPassword={() => { history.pushState({ mentariSetting: "password" }, ""); setPanel("password"); setPhonePanel("password"); }} onOpenCashiers={deskUser ? () => { history.pushState({ mentariSetting: "kasir" }, ""); setPanel("kasir"); setPhonePanel("kasir"); void loadCashiers(); } : undefined} />}
       <div className={phonePanel === "list" ? "handset:hidden" : ""}>
       <div className="flex flex-wrap gap-2 border-b border-slate-200 p-3 handset:hidden">
         <button onClick={() => setPanel("password")} className={`rounded-md px-3 py-2 text-left text-sm font-black ${panel === "password" ? "bg-sky-700 text-white" : "bg-slate-100 text-slate-700"}`}>Ubah Password</button>
         <button onClick={() => setPanel("printer")} className={`rounded-md px-3 py-2 text-left text-sm font-black ${panel === "printer" ? "bg-sky-700 text-white" : "bg-slate-100 text-slate-700"}`}>Setting Printer</button>
+        {deskUser && <button onClick={() => { setPanel("kasir"); void loadCashiers(); }} className={`rounded-md px-3 py-2 text-left text-sm font-black ${panel === "kasir" ? "bg-sky-700 text-white" : "bg-slate-100 text-slate-700"}`}>Kasir HP</button>}
       </div>
       <section className="w-full min-w-0 space-y-4 p-4">
         {panel === "password" && (
@@ -3348,6 +3400,23 @@ export function LoketSettingPage() {
             {message && !error && <p className="max-w-2xl truncate text-sm text-slate-600">{message}</p>}
           </>
         )}
+        {panel === "kasir" && deskUser && (
+          <>
+            <h1 className="text-lg font-black">Kasir HP</h1>
+            <p className="max-w-2xl text-sm text-slate-600">Satu saldo dan satu kode loket. Desktop tetap masuk saat kasir masuk dari HP. Maksimal 6 kasir.</p>
+            <Button onClick={() => void addCashier()} disabled={cashierBusy}>{cashierBusy ? "Memproses..." : "Tambah kasir"}</Button>
+            {cashierNote && <p className="max-w-2xl text-sm font-semibold text-slate-900">{cashierNote}</p>}
+            <ul className="max-w-lg divide-y divide-slate-200 rounded-md border border-slate-200">
+              {cashiers.length === 0 && <li className="px-3 py-2 text-sm text-slate-500">Belum ada kasir.</li>}
+              {cashiers.map((row) => (
+                <li key={row.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm">
+                  <span className="font-black text-slate-900">{row.username || "Kasir"}</span>
+                  <button type="button" className="font-bold text-sky-800" onClick={() => void resetCashier(row.id)} disabled={cashierBusy}>Reset password</button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
         {panel !== "printer" && error && <p className="text-sm text-rose-600">{error}</p>}
         {panel !== "printer" && message && <p className="text-sm text-emerald-700">{message}</p>}
       </section>
@@ -3363,7 +3432,7 @@ function phoneFlag(key: string) {
   return localStorage.getItem(key) === "1";
 }
 
-function PhoneSettings({ onOpenPrinter, onOpenPassword }: { onOpenPrinter: () => void; onOpenPassword: () => void }) {
+function PhoneSettings({ onOpenPrinter, onOpenPassword, onOpenCashiers }: { onOpenPrinter: () => void; onOpenPassword: () => void; onOpenCashiers?: () => void }) {
   const { profile, signOut } = useAuth();
   const { loketCode } = useLoketRefresh();
   const [dark, setDark] = useState(() => phoneFlag(PHONE_DARK_KEY));
@@ -3397,6 +3466,7 @@ function PhoneSettings({ onOpenPrinter, onOpenPassword }: { onOpenPrinter: () =>
       <section className="overflow-hidden rounded-3xl bg-white shadow-sm ring-1 ring-slate-200">
         <PhoneRow icon={Printer} label="Setup Printer" onClick={onOpenPrinter} />
         <PhoneRow icon={KeyRound} label="Ubah Password" onClick={onOpenPassword} />
+        {onOpenCashiers && <PhoneRow icon={UserRound} label="Kasir HP" onClick={onOpenCashiers} />}
         <PhoneSwitch icon={Fingerprint} label="Login dengan Biometrik" checked={biometric} onChange={(value) => toggle(PHONE_BIO_KEY, value, setBiometric)} />
         <PhoneSwitch icon={Moon} label="Dark Mode" checked={dark} onChange={(value) => toggle(PHONE_DARK_KEY, value, setDark)} />
         <PhoneRow icon={Info} label="Tentang Aplikasi" onClick={() => setAbout(true)} />

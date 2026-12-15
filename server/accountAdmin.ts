@@ -167,15 +167,61 @@ function canManage(caller: Caller, targetRole: string, parentId: string | null, 
   return false;
 }
 
+function isLoketProfile(profile: Record<string, unknown>) {
+  return normalizeRole(clean(profile.role)) === "loket" || /^\d{7}$/.test(clean(profile.loket_code));
+}
+
+function earliestProfile(rows: Array<Record<string, unknown>>) {
+  return rows.slice().sort((a, b) => clean(a.created_at).localeCompare(clean(b.created_at)) || String(a.id).localeCompare(String(b.id)))[0] ?? null;
+}
+
 function usernameDesk(profile: Record<string, unknown>, rows: Array<Record<string, unknown>>) {
+  if (!isLoketProfile(profile)) return null;
+  const selfId = String(profile.id);
   const name = clean(profile.username).toLowerCase();
-  const match = /^([a-z0-9]+?)(\d+)$/.exec(name);
-  if (!match) return null;
-  const desk = rows.find((item) => clean(item.username).toLowerCase() === match[1] && String(item.id) !== String(profile.id));
-  if (!desk) return null;
-  const role = normalizeRole(clean(desk.role)) || (clean(desk.loket_code) ? "loket" : "");
-  if (role !== "loket") return null;
-  return { id: String(desk.id), username: clean(desk.username) };
+  const lokets = rows.filter((item) => isLoketProfile(item));
+  let owner: Record<string, unknown> | null = null;
+  let bestLength = -1;
+  if (name) {
+    for (const item of lokets) {
+      if (String(item.id) === selfId) continue;
+      const other = clean(item.username).toLowerCase();
+      if (!other || other.length >= name.length || !name.startsWith(other)) continue;
+      const rest = name.slice(other.length).replace(/^[\s._-]+/, "");
+      if (!/^\d{1,3}$/.test(rest)) continue;
+      if (bestLength === -1 || other.length < bestLength) {
+        bestLength = other.length;
+        owner = item;
+      }
+    }
+  }
+  if (!owner && name) {
+    const same = lokets.filter((item) => clean(item.username).toLowerCase() === name);
+    const root = earliestProfile(same);
+    if (root && String(root.id) !== selfId) owner = root;
+  }
+  if (!owner) {
+    const code = clean(profile.loket_code);
+    if (/^\d{7}$/.test(code)) {
+      const peers = lokets.filter((item) => clean(item.loket_code) === code);
+      if (peers.length > 1) {
+        const names = new Set(peers.map((item) => clean(item.username).toLowerCase()));
+        const roots = peers.filter((item) => {
+          const itemName = clean(item.username).toLowerCase();
+          for (const other of names) {
+            if (!other || other === itemName || itemName.length <= other.length || !itemName.startsWith(other)) continue;
+            const rest = itemName.slice(other.length).replace(/^[\s._-]+/, "");
+            if (/^\d{1,3}$/.test(rest)) return false;
+          }
+          return true;
+        });
+        const root = earliestProfile(roots.length ? roots : peers);
+        if (root && String(root.id) !== selfId) owner = root;
+      }
+    }
+  }
+  if (!owner) return null;
+  return { id: String(owner.id), username: clean(owner.username) };
 }
 
 const PROFILE_LIST = "id,email,full_name,username,phone,business_name,address,city,role,parent_id,mitra_id,created_by,is_active,status,loket_type,loket_code,deleted_at,created_at,updated_at,must_change_password";
@@ -211,7 +257,7 @@ export async function listAccounts(authorization: string, env: Env) {
   if (!profileRows) {
     return { status: 503, body: { error: "Daftar loket belum terbaca. Muat ulang halaman. Data loket yang sudah ada tidak dihapus." } };
   }
-  if (!caller || !["super_admin", "mitra", "submitra"].includes(caller.role)) {
+  if (!caller || !["super_admin", "mitra", "submitra", "loket"].includes(caller.role)) {
     return { status: 403, body: { error: "Anda tidak dapat melihat daftar akun." } };
   }
   const rows = [];
@@ -239,11 +285,20 @@ export async function listAccounts(authorization: string, env: Env) {
       created_by: createdBy,
       parent_of_parent: parentParentId || null,
       loket_type: profile.loket_type || null,
-      loket_code: profile.loket_code || null,
       wallet_owner_id: link?.id || null,
       wallet_owner_username: link?.username || null,
+      loket_code: (link ? clean(profileRows.find((item) => String(item.id) === link.id)?.loket_code) : "") || profile.loket_code || null,
       status: profile.is_active === false ? "suspended" : "active",
     });
+  }
+  if (caller.role === "loket") {
+    const self = rows.find((row) => row.id === caller.id);
+    const name = clean(self?.username).toLowerCase();
+    const nested = /^([a-z0-9]+?)(\d+)$/.exec(name);
+    if (nested && rows.some((row) => clean(row.username).toLowerCase() === nested[1])) {
+      return { status: 200, body: { rows: [] } };
+    }
+    return { status: 200, body: { rows: rows.filter((row) => row.wallet_owner_id === caller.id) } };
   }
   const visible = rows.filter((row) => caller.role === "super_admin" || canManage(caller, row.role, row.parent_id, row.parent_of_parent, row.mitra_id, row.created_by) || row.id === caller.id);
   return { status: 200, body: { rows: visible } };
@@ -452,8 +507,56 @@ async function loadOwnProfile(userId: string, email: string, env: Env) {
 }
 
 const sessionCache = new Map<string, { at: number; status: number; body: Record<string, unknown> }>();
+const deviceTouch = new Map<string, number>();
+const DEVICE_HOLD_MS = 18 * 60 * 60 * 1000;
+const HP_SLOTS = 6;
 
-export async function sessionProfile(authorization: string, env: Env) {
+function deviceSlots(metadata: Record<string, unknown> | undefined) {
+  const now = Date.now();
+  const raw = Array.isArray(metadata?.desk_devices) ? metadata.desk_devices : [];
+  return raw.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const row = item as { id?: unknown; channel?: unknown; at?: unknown };
+    const id = clean(row.id).slice(0, 80);
+    const channel = clean(row.channel) === "HP" ? "HP" : "Desktop";
+    const at = Number(row.at);
+    if (!id || !Number.isFinite(at) || now - at > DEVICE_HOLD_MS) return [];
+    return [{ id, channel, at }];
+  });
+}
+
+async function claimDeskDevice(env: Env, ownerId: string, deviceId: string, channel: "Desktop" | "HP") {
+  const key = `${ownerId}:${deviceId}:${channel}`;
+  const seen = deviceTouch.get(key) ?? 0;
+  if (Date.now() - seen < 10 * 60 * 1000) return "";
+  const headers = serviceHeaders(env);
+  const current = await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${ownerId}`, { headers, signal: AbortSignal.timeout(5_000) });
+  const body = await readJson(current);
+  const record = body && typeof body === "object" ? body as { user_metadata?: Record<string, unknown>; user?: { user_metadata?: Record<string, unknown> } } : {};
+  const metadata = record.user?.user_metadata ?? record.user_metadata ?? {};
+  const slots = deviceSlots(metadata);
+  const mine = slots.find((slot) => slot.id === deviceId);
+  if (!mine && channel === "Desktop" && slots.some((slot) => slot.channel === "Desktop")) {
+    return "Desktop loket ini sudah masuk di perangkat lain. Sesi itu tidak ditutup.";
+  }
+  if (!mine && channel === "HP" && slots.filter((slot) => slot.channel === "HP").length >= HP_SLOTS) {
+    return "HP loket ini sudah mencapai 6 perangkat. Sesi yang ada tidak ditutup.";
+  }
+  const next = mine
+    ? slots.map((slot) => slot.id === deviceId ? { ...slot, channel, at: Date.now() } : slot)
+    : [...slots, { id: deviceId, channel, at: Date.now() }];
+  await ensureCollectivesOffToken(env, ownerId);
+  await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${ownerId}`, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({ user_metadata: metadataForAuth(ownerId, metadata, { desk_devices: next }) }),
+    signal: AbortSignal.timeout(5_000),
+  });
+  deviceTouch.set(key, Date.now());
+  return "";
+}
+
+export async function sessionProfile(authorization: string, env: Env, search = "") {
   const token = authorization.replace(/^Bearer\s+/i, "").replace(/\s+/g, "");
   const cached = sessionCache.get(token);
   if (cached && Date.now() - cached.at < 20_000) return { status: cached.status, body: cached.body };
@@ -493,6 +596,39 @@ export async function sessionProfile(authorization: string, env: Env) {
     row = { ...row, role: storedRole };
   }
   if (role) void syncRoleMetadata(user.id, metadata, role, active, username, fullName, city, env).catch(() => undefined);
+  let walletOwnerId = clean(metadata.wallet_owner_id);
+  let sharedCode = clean(row?.loket_code) || clean(metadata.loket_code);
+  let walletOwnerUsername = clean(metadata.wallet_owner_username);
+  const cashierBase = /^([a-z0-9]+?)[\s._-]*(\d{1,3})$/.exec(username.toLowerCase())?.[1] || "";
+  if (!/^[0-9a-f-]{36}$/i.test(walletOwnerId) && cashierBase && cashierBase !== username.toLowerCase()) {
+    const named = await fetch(`${env.supabaseUrl}/rest/v1/profiles?username=eq.${encodeURIComponent(cashierBase)}&select=id,username,loket_code,role&limit=5`, { headers, signal: AbortSignal.timeout(4_000) }).catch(() => null);
+    const namedRows = named ? await readJson(named) : null;
+    const namedRow = Array.isArray(namedRows) ? namedRows.find((item) => item && typeof item === "object" && String((item as { id?: unknown }).id || "") !== user.id) as { id?: unknown; username?: unknown; loket_code?: unknown; role?: unknown } | undefined : undefined;
+    const namedId = clean(namedRow?.id);
+    if (/^[0-9a-f-]{36}$/i.test(namedId) && (clean(namedRow?.role) === "loket" || /^\d{7}$/.test(clean(namedRow?.loket_code)))) {
+      walletOwnerId = namedId;
+      walletOwnerUsername = walletOwnerUsername || clean(namedRow?.username);
+      const namedCode = clean(namedRow?.loket_code);
+      if (/^\d{7}$/.test(namedCode)) sharedCode = namedCode;
+    }
+  }
+  if (/^[0-9a-f-]{36}$/i.test(walletOwnerId) && walletOwnerId !== user.id) {
+    const parent = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${walletOwnerId}&select=loket_code,username`, { headers, signal: AbortSignal.timeout(4_000) }).catch(() => null);
+    const parentRows = parent ? await readJson(parent) : null;
+    const parentRow = Array.isArray(parentRows) ? parentRows[0] as { loket_code?: unknown; username?: unknown } : null;
+    const parentCode = clean(parentRow?.loket_code);
+    if (/^\d{7}$/.test(parentCode)) sharedCode = parentCode;
+    if (!walletOwnerUsername) walletOwnerUsername = clean(parentRow?.username);
+  }
+  const query = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const deviceId = clean(query.get("device")).slice(0, 80);
+  const cashier = /^[0-9a-f-]{36}$/i.test(walletOwnerId) && walletOwnerId !== user.id;
+  const channel = cashier || query.get("channel") === "HP" ? "HP" : "Desktop";
+  if (role === "loket" && deviceId) {
+    const ownerId = /^[0-9a-f-]{36}$/i.test(walletOwnerId) ? walletOwnerId : user.id;
+    const blocked = await claimDeskDevice(env, ownerId, deviceId, channel).catch(() => "");
+    if (blocked) return { status: 409, body: { error: blocked, deviceBusy: true } };
+  }
   const result = !role
     ? { status: 200, body: { profile: null } }
     : {
@@ -511,6 +647,9 @@ export async function sessionProfile(authorization: string, env: Env) {
             address: clean(row?.address) || clean(metadata.address),
             is_active: active,
             must_change_password: row?.must_change_password === true,
+            loket_code: sharedCode || null,
+            wallet_owner_id: /^[0-9a-f-]{36}$/i.test(walletOwnerId) ? walletOwnerId : null,
+            wallet_owner_username: walletOwnerUsername || null,
           },
         },
       };

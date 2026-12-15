@@ -233,8 +233,9 @@ export async function createHandsetAccount(authorization: string, deskId: string
   if (!deskAuthResponse.ok) return { status: deskAuthResponse.status || 502, body: { error: `Akun loket induk belum terbaca. ${supabaseError(deskAuthBody)}` } };
   const deskMeta = authMeta(deskAuthBody);
   const deskRole = normalizeRole(clean(desk?.role) || clean(deskMeta.role));
-  if (!caller || caller.is_active === false || caller.status === "suspended" || !["super_admin", "mitra", "submitra"].includes(callerRole)) {
-    return { status: 403, body: { error: "Akun Anda tidak aktif atau tidak berhak membuat turunan loket." } };
+  const deskItself = callerRole === "loket" && signed.id === deskId && !clean(callerMeta.wallet_owner_id);
+  if (!caller || caller.is_active === false || caller.status === "suspended" || (!["super_admin", "mitra", "submitra"].includes(callerRole) && !deskItself)) {
+    return { status: 403, body: { error: "Akun Anda tidak aktif atau tidak berhak membuat kasir loket." } };
   }
   if (!desk || deskRole !== "loket") {
     return { status: 403, body: { error: "Akun turunan hanya dapat dibuat dari loket induk yang aktif." } };
@@ -258,9 +259,10 @@ export async function createHandsetAccount(authorization: string, deskId: string
     }
   }
   const allowed = callerRole === "super_admin"
+    || deskItself
     || (callerRole === "mitra" && (parentId === signed.id || parentOfParent === signed.id || mitraId === signed.id))
     || (callerRole === "submitra" && parentId === signed.id);
-  if (!allowed) return { status: 403, body: { error: "Anda hanya dapat membuat akun turunan untuk loket di jaringan Anda." } };
+  if (!allowed) return { status: 403, body: { error: "Anda hanya dapat membuat kasir untuk loket di jaringan Anda." } };
 
   const base = usernameBase(clean(deskMeta.username) || clean(desk?.username) || clean(deskMeta.full_name) || "loket");
   let listedRows: unknown = null;
@@ -275,17 +277,34 @@ export async function createHandsetAccount(authorization: string, deskId: string
   const names = nameRows.map((row) => clean(row.username)).filter(Boolean);
   names.push(base);
   let number = nextHandsetNumber(base, names);
+  if (number > 6) return { status: 409, body: { error: "Kasir HP loket ini sudah 6. Perangkat yang sudah masuk tidak dikeluarkan." } };
+  let loketCode = clean(desk?.loket_code) || clean(deskMeta.loket_code);
+  if (!/^\d{7}$/.test(loketCode)) {
+    loketCode = makeLoketCode(new Set());
+    await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${deskId}`, {
+      method: "PATCH",
+      headers: { ...headers, Prefer: "return=minimal" },
+      body: JSON.stringify({ loket_code: loketCode }),
+      signal: AbortSignal.timeout(8_000),
+    }).catch(() => undefined);
+    await ensureCollectivesOffToken(env, deskId);
+    await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${deskId}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ user_metadata: metadataForAuth(deskId, deskMeta, { loket_code: loketCode }) }),
+      signal: AbortSignal.timeout(8_000),
+    }).catch(() => undefined);
+  }
   const phone = clean(deskMeta.phone) || clean(desk?.phone) || "080000000000";
   const city = clean(deskMeta.city) || clean(desk?.city) || "Loket";
   const contact = clean(deskMeta.contact_email) || clean(desk?.email);
   const fullName = clean(deskMeta.full_name) || clean(desk?.full_name) || base;
-  const taken = new Set<string>();
 
   for (let attempt = 0; attempt < 12; attempt += 1) {
+    if (number > 6) return { status: 409, body: { error: "Kasir HP loket ini sudah 6. Perangkat yang sudah masuk tidak dikeluarkan." } };
     const username = `${base}${number}`;
     const tempPassword = generatePassword();
     const loginEmail = `${username}@gigamentarinusantara.id`;
-    const loketCode = makeLoketCode(taken);
     let createdResponse: Response;
     try {
       createdResponse = await timedFetch(`${env.supabaseUrl}/auth/v1/admin/users`, {
@@ -713,8 +732,11 @@ export async function resetAccountPassword(authorization: string, userId: string
     const parentMeta = authMeta(await parentAuth.json().catch(() => null));
     parentOfParent = clean(parentRow?.parent_id) || clean(parentMeta.parent_id);
   }
+  const cashierOfDesk = callerRole === "loket" && targetRole === "loket" && clean(targetMeta.wallet_owner_id) === caller.id;
   const allowed = callerRole === "super_admin"
     ? targetRole === "mitra" || targetRole === "submitra" || targetRole === "loket"
+    : cashierOfDesk
+      ? true
     : callerRole === "mitra"
       ? (targetRole === "submitra" && parentId === caller.id) || (targetRole === "loket" && (parentId === caller.id || parentOfParent === caller.id || clean(target?.mitra_id) === caller.id))
       : callerRole === "submitra" && targetRole === "loket" && parentId === caller.id;

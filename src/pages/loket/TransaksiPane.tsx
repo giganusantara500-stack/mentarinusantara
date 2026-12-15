@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "@/lib/supabase";
-import { useAuth } from "@/lib/auth";
+import { holdScreenLock, useAuth } from "@/lib/auth";
 import { useLoketRefresh } from "@/components/layout/LoketShell";
 import { Button } from "@/components/ui/Button";
 import { Field, Input, Select } from "@/components/ui/Form";
@@ -624,6 +624,8 @@ export function LoketTransaksiPage() {
     inquiring.current = true;
     setChecking(true);
     setError("");
+    const releaseIdle = holdScreenLock();
+    try {
     let response: Response;
     try {
       response = await fetch(apiUrl("/api/biller/inquiry"), {
@@ -705,6 +707,9 @@ export function LoketTransaksiPage() {
     }
     inquiring.current = false;
     setChecking(false);
+    } finally {
+      releaseIdle();
+    }
   };
 
   salesRef.current = sales;
@@ -820,6 +825,7 @@ export function LoketTransaksiPage() {
     paying.current = true;
     setBusy(true);
     setError("");
+    let releaseIdle = () => {};
     const groups = payGroups(rows);
     const paid: Sale[] = [];
     const doneKeys = new Set<string>();
@@ -830,6 +836,7 @@ export function LoketTransaksiPage() {
       setCart((current) => current.filter((row) => !doneKeys.has(row.payKey || row.providerRef || row.key)));
     };
     try {
+    releaseIdle = holdScreenLock();
     for (const [payKey, group] of groups) {
       const first = group[0];
       const money = groupMoney(group);
@@ -977,6 +984,7 @@ export function LoketTransaksiPage() {
     } finally {
       paying.current = false;
       setBusy(false);
+      releaseIdle();
     }
   };
 
@@ -986,6 +994,7 @@ export function LoketTransaksiPage() {
     statusBusy.current = true;
     setStatusUi(true);
     setError("");
+    const releaseIdle = holdScreenLock();
     try {
       let response: Response | null = null;
       let body: { error?: string; statusText?: string; sale?: Partial<Sale> } = {};
@@ -1036,6 +1045,7 @@ export function LoketTransaksiPage() {
     } finally {
       statusBusy.current = false;
       setStatusUi(false);
+      releaseIdle();
     }
   };
 

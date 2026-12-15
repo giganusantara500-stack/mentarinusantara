@@ -158,19 +158,60 @@ function mapProfileRow(row: Record<string, unknown>): Profile {
 
 const PROFILE_COLUMNS = "id,email,full_name,username,phone,business_name,address,city,role,parent_id,mitra_id,created_by,is_active,status,loket_type,loket_code,deleted_at,last_login_at,must_change_password,created_at,updated_at";
 
+function isLoketProfile(row: Profile) {
+  return row.role === "loket" || /^\d{7}$/.test((row.loket_code || "").trim());
+}
+
+function earliestProfile(rows: Profile[]) {
+  return rows.slice().sort((a, b) => (a.created_at || "").localeCompare(b.created_at || "") || a.id.localeCompare(b.id))[0];
+}
+
 function attachDeskOwners(rows: Profile[]) {
-  const desks = new Map<string, Profile>();
-  for (const row of rows) {
-    const name = (row.username || "").trim().toLowerCase();
-    if (name && row.role === "loket" && !desks.has(name)) desks.set(name, row);
-  }
+  const lokets = rows.filter(isLoketProfile);
   return rows.map((row) => {
-    if (row.wallet_owner_id) return row;
+    if (row.wallet_owner_id || !isLoketProfile(row)) return row;
     const name = (row.username || "").trim().toLowerCase();
-    const match = /^([a-z0-9]+?)(\d+)$/.exec(name);
-    const desk = match ? desks.get(match[1]) : undefined;
-    if (!desk || desk.id === row.id) return row;
-    return { ...row, wallet_owner_id: desk.id, wallet_owner_username: desk.username };
+    let owner: Profile | undefined;
+    let bestLength = -1;
+    if (name) {
+      for (const item of lokets) {
+        if (item.id === row.id) continue;
+        const other = (item.username || "").trim().toLowerCase();
+        if (!other || other.length >= name.length || !name.startsWith(other)) continue;
+        const rest = name.slice(other.length).replace(/^[\s._-]+/, "");
+        if (!/^\d{1,3}$/.test(rest)) continue;
+        if (bestLength === -1 || other.length < bestLength) {
+          bestLength = other.length;
+          owner = item;
+        }
+      }
+    }
+    if (!owner && name) {
+      const root = earliestProfile(lokets.filter((item) => (item.username || "").trim().toLowerCase() === name));
+      if (root && root.id !== row.id) owner = root;
+    }
+    if (!owner) {
+      const code = (row.loket_code || "").trim();
+      if (/^\d{7}$/.test(code)) {
+        const peers = lokets.filter((item) => (item.loket_code || "").trim() === code);
+        if (peers.length > 1) {
+          const names = new Set(peers.map((item) => (item.username || "").trim().toLowerCase()));
+          const roots = peers.filter((item) => {
+            const itemName = (item.username || "").trim().toLowerCase();
+            for (const other of names) {
+              if (!other || other === itemName || itemName.length <= other.length || !itemName.startsWith(other)) continue;
+              const rest = itemName.slice(other.length).replace(/^[\s._-]+/, "");
+              if (/^\d{1,3}$/.test(rest)) return false;
+            }
+            return true;
+          });
+          const root = earliestProfile(roots.length ? roots : peers);
+          if (root && root.id !== row.id) owner = root;
+        }
+      }
+    }
+    if (!owner) return row;
+    return { ...row, wallet_owner_id: owner.id, wallet_owner_username: owner.username };
   });
 }
 

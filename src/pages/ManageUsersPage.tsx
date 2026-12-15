@@ -224,7 +224,8 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
   const ownerDeskId = (account: Profile) => {
     const id = typeof account.wallet_owner_id === "string" ? account.wallet_owner_id.trim() : "";
     if (!/^[0-9a-f-]{36}$/i.test(id) || id === account.id) return "";
-    return visibleTargets.some((item) => item.id === id) ? id : "";
+    const known = visibleTargets.some((item) => item.id === id) || profiles.some((item) => item.id === id);
+    return known ? id : "";
   };
   const handsetsFor = (id: string) => visibleTargets.filter((item) => ownerDeskId(item) === id);
   const filtered = useMemo(() => {

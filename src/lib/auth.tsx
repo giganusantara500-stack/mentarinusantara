@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, useCallback, type ReactNode } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { accountHolderName } from "./brand";
-import { holdStoredSession, releaseStoredSessionBlock, storedSessionBlocked, supabase, type Profile } from "./supabase";
+import { confirmActivePassword, holdStoredSession, releaseStoredSessionBlock, storedSessionBlocked, supabase, type Profile } from "./supabase";
 
 type MFAState = "loading" | "none" | "required" | "enrolled";
 
@@ -14,6 +14,9 @@ interface AuthContextValue {
   isSuperAdmin: boolean;
   signIn: (email: string, password: string) => Promise<{ error?: string }>;
   signOut: () => Promise<void>;
+  locked: boolean;
+  lockScreen: () => void;
+  unlockScreen: (password: string) => Promise<{ error?: string }>;
   refreshProfile: () => Promise<void>;
   recoverPassword: (email: string) => Promise<{ error?: string }>;
   // MFA
@@ -109,6 +112,24 @@ function accountSkipsMfa(role: string | null | undefined, metadata?: User["user_
   return roleFromMetadata(metadata) === "loket";
 }
 
+function deskChannel() {
+  if (typeof document !== "undefined" && document.documentElement.classList.contains("handset")) return "HP";
+  return "Desktop";
+}
+
+function deskDeviceId() {
+  const key = "mentari-device";
+  try {
+    const saved = localStorage.getItem(key) || "";
+    if (saved) return saved.slice(0, 80);
+    const next = crypto.randomUUID();
+    localStorage.setItem(key, next);
+    return next;
+  } catch {
+    return "";
+  }
+}
+
 function mustChangePassword(rowFlag: boolean | null | undefined, metadata: User["user_metadata"] | undefined) {
   const meta = metadata?.must_change_password;
   if (meta === false || meta === "false") return false;
@@ -132,12 +153,28 @@ function withAccountMetadata(profile: Profile, metadata: User["user_metadata"] |
   };
 }
 
+const IDLE_LOCK_MS = 5 * 60 * 1000;
+let screenHolds = 0;
+const screenFree = new Set<() => void>();
+
+export function holdScreenLock() {
+  screenHolds += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    screenHolds = Math.max(0, screenHolds - 1);
+    if (screenHolds === 0) screenFree.forEach((notify) => notify());
+  };
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
   const [mfaState, setMfaState] = useState<MFAState>("loading");
+  const [locked, setLocked] = useState(false);
 
   const fetchProfile = useCallback(async (uid: string, email = "", metadata?: User["user_metadata"], accessToken?: string): Promise<Profile | null> => {
     const fromRow = (row: { id: string; username?: string | null; role?: string | null; is_active?: boolean | null; created_at?: string; updated_at?: string; email?: string; full_name?: string | null; city?: string | null; phone?: string | null; business_name?: string | null; address?: string | null; must_change_password?: boolean | null }) => withAccountMetadata({
@@ -164,10 +201,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const token = accessToken || (await supabase.auth.getSession()).data.session?.access_token;
     if (token) {
-      const response = await fetch("/api/me", { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+      const device = deskDeviceId();
+      const channel = deskChannel();
+      const query = device ? `?device=${encodeURIComponent(device)}&channel=${channel}` : "";
+      const response = await fetch(`/api/me${query}`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+      if (response?.status === 409) {
+        const body = await response.json().catch(() => null) as { deviceBusy?: boolean; error?: string } | null;
+        if (body?.deviceBusy) {
+          sessionStorage.setItem("mentari-device-busy", body.error || "Perangkat ini tidak bisa masuk. Sesi yang lain tetap aktif.");
+          await supabase.auth.signOut({ scope: "local" });
+          return null;
+        }
+      }
       if (response?.ok) {
         const body = await response.json().catch(() => null);
-        if (body?.profile && canonicalRole(body.profile.role) !== "pending") return fromRow(body.profile);
+        if (body?.profile && canonicalRole(body.profile.role) !== "pending") {
+          const profile = fromRow(body.profile);
+          if (typeof body.profile.loket_code === "string" && body.profile.loket_code) profile.loket_code = body.profile.loket_code;
+          if (typeof body.profile.wallet_owner_id === "string") profile.wallet_owner_id = body.profile.wallet_owner_id;
+          if (typeof body.profile.wallet_owner_username === "string") profile.wallet_owner_username = body.profile.wallet_owner_username;
+          return profile;
+        }
       }
     }
 
@@ -301,12 +355,67 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [checkMFA]);
 
   const signOut = useCallback(async () => {
-    await supabase.auth.signOut();
+    await supabase.auth.signOut({ scope: "local" });
     setSession(null);
     setUser(null);
     setProfile(null);
     setMfaState("none");
+    setLocked(false);
   }, []);
+
+  const lockScreen = useCallback(() => {
+    if (user) setLocked(true);
+  }, [user]);
+
+  const unlockScreen = useCallback(async (password: string) => {
+    const result = await confirmActivePassword(password);
+    if (result.error) return result;
+    setLocked(false);
+    return {};
+  }, []);
+
+  useEffect(() => {
+    if (!user || locked) return;
+    let timer = 0;
+    let due = false;
+    const arm = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(tryLock, IDLE_LOCK_MS);
+    };
+    const tryLock = () => {
+      if (screenHolds > 0) {
+        due = true;
+        return;
+      }
+      due = false;
+      setLocked(true);
+    };
+    const onFree = () => {
+      if (due) tryLock();
+    };
+    const bump = () => {
+      due = false;
+      arm();
+    };
+    let movedAt = 0;
+    const onMove = () => {
+      const now = Date.now();
+      if (now - movedAt < 1000) return;
+      movedAt = now;
+      bump();
+    };
+    screenFree.add(onFree);
+    arm();
+    const names = ["pointerdown", "keydown", "touchstart", "wheel", "scroll"] as const;
+    for (const name of names) window.addEventListener(name, bump, { passive: true, capture: true });
+    window.addEventListener("mousemove", onMove, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      screenFree.delete(onFree);
+      for (const name of names) window.removeEventListener(name, bump, { capture: true });
+      window.removeEventListener("mousemove", onMove);
+    };
+  }, [user, locked]);
 
   const recoverPassword = useCallback(async (email: string) => {
     try {
@@ -435,9 +544,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<AuthContextValue>(() => ({
     session, user, profile, loading, mfaState, isSuperAdmin,
-    signIn, signOut, refreshProfile, recoverPassword,
+    signIn, signOut, lockScreen, unlockScreen, locked, refreshProfile, recoverPassword,
     enrollMFA, verifyMFAEnroll, unenrollMFA, challengeMFA, verifyMFAChallenge, getEnrolledFactors,
-  }), [session, user, profile, loading, mfaState, isSuperAdmin, signIn, signOut, refreshProfile, recoverPassword, enrollMFA, verifyMFAEnroll, unenrollMFA, challengeMFA, verifyMFAChallenge, getEnrolledFactors]);
+  }), [session, user, profile, loading, mfaState, isSuperAdmin, signIn, signOut, lockScreen, unlockScreen, locked, refreshProfile, recoverPassword, enrollMFA, verifyMFAEnroll, unenrollMFA, challengeMFA, verifyMFAChallenge, getEnrolledFactors]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

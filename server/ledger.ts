@@ -334,7 +334,7 @@ function serviceHeaders(env: LedgerEnv, prefer = "") {
 }
 
 const accountIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const deskMemo = new Map<string, { at: number; walletId: string; ownerUsername: string; actorUsername: string }>();
+const deskMemo = new Map<string, { at: number; walletId: string; ownerUsername: string; actorUsername: string; loketCode: string }>();
 
 export function saleOrigin(value: unknown) {
   const text = String(value ?? "").trim();
@@ -359,26 +359,70 @@ async function authMetadata(env: LedgerEnv, userId: string) {
   }
 }
 
+function metaCode(meta: Record<string, unknown> | null | undefined) {
+  const code = typeof meta?.loket_code === "string" ? meta.loket_code.trim() : "";
+  return /^\d{7}$/.test(code) ? code : "";
+}
+
+function cashierBase(username: string) {
+  const match = /^([a-z0-9]+?)[\s._-]*(\d{1,3})$/.exec(username.trim().toLowerCase());
+  return match?.[1] || "";
+}
+
+async function deskByUsername(env: LedgerEnv, username: string) {
+  if (!username) return null;
+  try {
+    const response = await fetch(`${env.supabaseUrl}/rest/v1/profiles?username=eq.${encodeURIComponent(username)}&select=id,username,role,loket_code&limit=5`, {
+      headers: serviceHeaders(env),
+      signal: AbortSignal.timeout(4_000),
+    });
+    const rows = await response.json().catch(() => null) as { id?: string; username?: string; role?: string; loket_code?: string }[] | null;
+    return Array.isArray(rows) ? rows.find((row) => row.id && (row.role === "loket" || /^\d{7}$/.test(row.loket_code || ""))) ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function resolveDeskWallet(env: LedgerEnv, userId: string) {
-  const self = { walletId: userId, operatorId: userId, ownerUsername: "", actorUsername: "" };
+  const self = { walletId: userId, operatorId: userId, ownerUsername: "", actorUsername: "", loketCode: "" };
   if (!accountIdPattern.test(userId)) return self;
   const cached = deskMemo.get(userId);
-  if (cached && Date.now() - cached.at < 20_000) return { walletId: cached.walletId, operatorId: userId, ownerUsername: cached.ownerUsername, actorUsername: cached.actorUsername };
+  if (cached && Date.now() - cached.at < 20_000) return { walletId: cached.walletId, operatorId: userId, ownerUsername: cached.ownerUsername, actorUsername: cached.actorUsername, loketCode: cached.loketCode };
   const meta = await authMetadata(env, userId);
   const owner = typeof meta?.wallet_owner_id === "string" ? meta.wallet_owner_id : "";
   const actorUsername = typeof meta?.username === "string" ? meta.username.trim() : "";
   let walletId = userId;
   let ownerUsername = "";
+  let loketCode = metaCode(meta);
   if (accountIdPattern.test(owner) && owner !== userId) {
     const ownerMeta = await authMetadata(env, owner);
     const nested = typeof ownerMeta?.wallet_owner_id === "string" ? ownerMeta.wallet_owner_id : "";
     if (ownerMeta && !accountIdPattern.test(nested)) {
       walletId = owner;
       ownerUsername = typeof ownerMeta.username === "string" ? ownerMeta.username : "";
+      loketCode = metaCode(ownerMeta) || loketCode;
     }
   }
-  deskMemo.set(userId, { at: Date.now(), walletId, ownerUsername, actorUsername });
-  return { walletId, operatorId: userId, ownerUsername, actorUsername };
+  if (walletId === userId) {
+    const linked = await deskByUsername(env, cashierBase(actorUsername));
+    if (linked?.id && linked.id !== userId) {
+      walletId = linked.id;
+      ownerUsername = linked.username || cashierBase(actorUsername);
+      const shared = typeof linked.loket_code === "string" ? linked.loket_code.trim() : "";
+      if (/^\d{7}$/.test(shared)) loketCode = shared;
+    }
+  }
+  if (!loketCode) {
+    const profile = await fetch(`${env.supabaseUrl}/rest/v1/profiles?id=eq.${walletId}&select=loket_code`, {
+      headers: serviceHeaders(env),
+      signal: AbortSignal.timeout(4_000),
+    }).catch(() => null);
+    const rows = profile ? await profile.json().catch(() => null) as { loket_code?: unknown }[] | null : null;
+    const code = typeof rows?.[0]?.loket_code === "string" ? rows[0].loket_code.trim() : "";
+    if (/^\d{7}$/.test(code)) loketCode = code;
+  }
+  deskMemo.set(userId, { at: Date.now(), walletId, ownerUsername, actorUsername, loketCode });
+  return { walletId, operatorId: userId, ownerUsername, actorUsername, loketCode };
 }
 
 async function stampFundActor(env: LedgerEnv, saleId: string, operatorId: string, walletId: string, actorName: string, origin: string) {
@@ -648,7 +692,7 @@ export async function recordLoketSale(env: LedgerEnv, actorId: string, sale: {
   origin?: string;
 }) {
   const desk = await resolveDeskWallet(env, actorId);
-  const result = await ledgerApi(env, "record_sale", desk.walletId, { ...sale, channel: "production" });
+  const result = await ledgerApi(env, "record_sale", desk.walletId, { ...sale, loketCode: desk.loketCode || sale.loketCode || "", channel: "production" });
   if (!result.error) await stampSaleOperator(env, desk.walletId, actorId, sale.clientRef, desk.actorUsername, sale.origin || "");
   return result;
 }

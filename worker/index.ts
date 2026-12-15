@@ -6,7 +6,7 @@ interface Env {
   };
 }
 
-const UPSTREAM_HOST = "139.190.102.196";
+const UPSTREAM_HOST = "210.79.191.249";
 const UPSTREAM_PORT = 8787;
 
 function isApiPath(pathname: string) {
