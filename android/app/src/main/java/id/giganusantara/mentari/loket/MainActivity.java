@@ -126,6 +126,28 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public String shareJpg(String name, String base64) {
+            try {
+                byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                if (bytes == null || bytes.length < 5) return "gagal";
+                String safe = (name == null ? "struk.jpg" : name).replaceAll("[^A-Za-z0-9._-]", "-");
+                safe = safe.replaceAll("(?i)\\.pdf$", "");
+                if (!safe.toLowerCase().endsWith(".jpg")) safe = safe + ".jpg";
+                File dir = new File(getCacheDir(), "struk");
+                if (!dir.exists() && !dir.mkdirs()) return "gagal";
+                File file = new File(dir, safe);
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(bytes);
+                }
+                Uri uri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", file);
+                runOnUiThread(() -> shareImage(uri));
+                return "ok";
+            } catch (Exception ignored) {
+                return "gagal";
+            }
+        }
+
+        @JavascriptInterface
         public String bluetoothReady() {
             if (Build.VERSION.SDK_INT >= 31) {
                 boolean connect = checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
@@ -261,6 +283,30 @@ public class MainActivity extends BridgeActivity {
             out.write(bytes);
         }
         return FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
+    }
+
+    private void shareImage(Uri uri) {
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("image/jpeg");
+        send.putExtra(Intent.EXTRA_STREAM, uri);
+        send.setClipData(ClipData.newRawUri("struk.jpg", uri));
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        String[] packages = { "com.whatsapp", "com.whatsapp.w4b" };
+        for (String pkg : packages) {
+            Intent targeted = new Intent(send);
+            targeted.setPackage(pkg);
+            try {
+                startActivity(targeted);
+                return;
+            } catch (ActivityNotFoundException ignored) {
+                /* coba paket WhatsApp berikutnya */
+            }
+        }
+        try {
+            startActivity(Intent.createChooser(send, "Kirim struk"));
+        } catch (ActivityNotFoundException ignored) {
+            Toast.makeText(this, "Tidak ada aplikasi untuk mengirim gambar struk.", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void openPdf(Uri uri) {

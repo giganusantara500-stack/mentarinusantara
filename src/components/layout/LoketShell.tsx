@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import { LOKET_VERSION_LABEL } from "@/lib/brand";
 import { DepositModal } from "@/pages/DepositPage";
 import { DeskHeader, useDeskStats } from "./DeskHeader";
+import { rememberSlipOfficer } from "@/lib/printer";
 import {
   Home, Receipt, Layers, Banknote, ClipboardList, FileBarChart, Settings,
 } from "lucide-react";
@@ -94,6 +95,9 @@ export function LoketShell({ current, onNavigate, onLogout, children }: Props) {
   const processGen = useRef(0);
   const stats = useDeskStats(tick);
   const loketCode = stats.loketCode;
+  useEffect(() => {
+    rememberSlipOfficer(profile, loketCode);
+  }, [profile, loketCode]);
 
   const requestRefresh = () => {
     setTick((value) => value + 1);

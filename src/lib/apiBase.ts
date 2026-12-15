@@ -13,6 +13,23 @@ function capacitorWebView() {
   return protocol === "https:" && (hostname === "localhost" || hostname === "127.0.0.1") && (port === "" || port === "443");
 }
 
+export const NETWORK_HINT = "Koneksi ke server/VPS sedang terganggu atau dalam perbaikan. Silakan coba beberapa saat lagi.";
+
+export function isNetworkFailure(error: unknown) {
+  const name = error instanceof Error ? error.name : "";
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  if (name === "AbortError") return true;
+  if (message === NETWORK_HINT) return true;
+  return /failed to fetch|networkerror|network request failed|load failed/i.test(message);
+}
+
+export function operatorMessage(error: unknown, fallback = NETWORK_HINT) {
+  if (isNetworkFailure(error)) return NETWORK_HINT;
+  if (error instanceof Error && error.message.trim()) return error.message.trim();
+  if (typeof error === "string" && error.trim()) return error.trim();
+  return fallback;
+}
+
 export function apiUrl(path: string) {
   if (/^https?:\/\//i.test(path)) return path;
   const suffix = path.startsWith("/") ? path : `/${path}`;

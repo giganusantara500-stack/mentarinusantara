@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
-import { apiUrl } from "@/lib/apiBase";
+import { apiUrl, operatorMessage } from "@/lib/apiBase";
 import { PageContainer } from "@/components/PageContainer";
 import { PageHeader } from "@/components/ui/Common";
 import { Card, CardHeader } from "@/components/ui/Card";
@@ -129,7 +129,7 @@ export function FeeAuditPage() {
       const filter = akun.trim() ? `Akun: ${akun.trim()}` : "Semua akun pada periode ini";
       await downloadFeeSheet(bounds.from, bounds.to, akun, `${filter}. Berkas ini adalah rekap fee periode ${formatPeriod(bounds.from, bounds.to)}, bukan salinan filter status tabel.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Excel belum terunduh.");
+      setError(operatorMessage(err, "Excel belum terunduh."));
     } finally {
       setExporting(false);
     }

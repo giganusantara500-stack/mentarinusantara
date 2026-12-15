@@ -400,7 +400,7 @@ export async function handleDepositRequest(method: string, pathname: string, bod
     const body = {
       ...balancePayload(balanceRead.balance),
       ...(salesReady
-        ? { todayCount: today.count, todayAmount: today.total, outstanding: pending.total }
+        ? { todayCount: today.count, todayAmount: today.total, outstanding: pending.total, outstandingCount: pending.count }
         : { salesUnavailable: true }),
       loketCode: code,
     };

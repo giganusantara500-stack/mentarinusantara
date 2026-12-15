@@ -87,7 +87,7 @@ export function NetworkReconcileCard() {
     { label: "Saldo Loket", value: data ? formatRupiah(data.loket) : "—", hint: "Jumlah saldo operasional seluruh loket." },
     { label: "Saldo Sub Mitra", value: data ? formatRupiah(data.submitra) : "—", hint: "Jumlah saldo operasional seluruh sub mitra." },
     { label: "Saldo Mitra", value: data ? formatRupiah(data.mitra) : "—", hint: "Jumlah saldo operasional seluruh mitra." },
-    { label: "Outstanding Aktif", value: data ? (data.outstandingReady ? formatRupiah(data.outstanding) : "Belum terbaca") : "—", hint: data?.outstandingReady ? `${data.outstandingCount} transaksi pending. Hilang dari OS saat sukses atau gagal.` : "Transaksi pending belum terbaca." },
+    { label: "Outstanding Aktif", value: data ? (data.outstandingReady ? formatRupiah(data.outstanding) : "Belum terbaca") : "—", hint: data?.outstandingReady ? `OS ${data.outstandingCount} pending. Bukan transaksi sukses. Hilang dari OS saat sukses atau gagal.` : "Transaksi pending belum terbaca." },
     { label: "RajaBiller", value: raja.value, hint: raja.hint },
     { label: "DigiFlazz", value: digi.value, hint: digi.hint },
   ];

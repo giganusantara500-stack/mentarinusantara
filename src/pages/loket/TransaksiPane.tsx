@@ -10,10 +10,10 @@ import { ADMIN_BANK_EVENT, ADMIN_FEES, BILLER_ADMIN, loadPlnAdmin, lockedPrepaid
 import { BILLER_CATEGORIES, faceValue, findCatalogItem, productsFor } from "@/lib/billerCatalog";
 import { applyGroupAdmin, expandBillRows, payGroups } from "@/lib/billQueue";
 import { keepMeter, meterReading } from "@/lib/meterReading";
-import { downloadReceiptPdf, loadPrinterSettings, officerMark, officialSlipLines, printReceipts, printsDirect, savedThermalPrinter, type ReceiptBill } from "@/lib/printer";
-import { apiUrl } from "@/lib/apiBase";
+import { fittedSlipLines, loadPrinterSettings, officerMark, officialSlipLines, printReceipts, printsDirect, savedThermalPrinter, shareReceiptJpg, type ReceiptBill } from "@/lib/printer";
+import { apiUrl, NETWORK_HINT, operatorMessage } from "@/lib/apiBase";
 import { peekLoketSales, rememberLoketSales } from "@/lib/loketSalesCache";
-import { PENDING_HOLD_MS } from "@/lib/pendingWindow";
+import { PAY_CONNECT_MS, PENDING_HOLD_MS, STATUS_PROBE_MS } from "@/lib/pendingWindow";
 
 const CATEGORIES = BILLER_CATEGORIES;
 const BPJS_MONTHS = Array.from({ length: 12 }, (_, index) => String(index + 1).padStart(2, "0"));
@@ -98,6 +98,8 @@ async function postJson(path: string, payload: unknown, ms: number) {
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
+  } catch (error) {
+    throw new Error(operatorMessage(error));
   } finally {
     window.clearTimeout(timer);
   }
@@ -472,6 +474,18 @@ export function LoketTransaksiPage() {
   const [syncingUi, setSyncingUi] = useState(false);
   const [statusUi, setStatusUi] = useState(false);
   const [pendingRef, setPendingRef] = useState("");
+  const [payLeft, setPayLeft] = useState(0);
+  const payUntil = useRef(0);
+  useEffect(() => {
+    if (!busy) {
+      setPayLeft(0);
+      return;
+    }
+    const tickWait = () => setPayLeft(Math.max(0, Math.ceil((payUntil.current - Date.now()) / 1000)));
+    tickWait();
+    const timer = window.setInterval(tickWait, 500);
+    return () => window.clearInterval(timer);
+  }, [busy]);
   const draftRef = useRef(0);
   const inquiring = useRef(false);
   const paying = useRef(false);
@@ -572,7 +586,7 @@ export function LoketTransaksiPage() {
           return open?.clientRef || "";
         });
       } catch {
-        if (active) setLoadError("Server transaksi tidak dapat dihubungi. Periksa koneksi, lalu coba lagi.");
+        if (active) setLoadError(NETWORK_HINT);
       } finally {
         if (active) endProcess(gen);
       }
@@ -634,7 +648,7 @@ export function LoketTransaksiPage() {
       body: JSON.stringify({ mode: "h2h", channel: "h2h", category: activeCategory, product: activeProduct, customerNumber: customer, adminFee: appliedAdmin, months, taxYear }),
     });
     } catch {
-      if (draftRef.current === generation) setError("Backend VPS tidak dapat dihubungi.");
+      if (draftRef.current === generation) setError(NETWORK_HINT);
       inquiring.current = false;
       setChecking(false);
       return;
@@ -813,8 +827,8 @@ export function LoketTransaksiPage() {
     return () => window.clearInterval(timer);
   }, []);
 
-  const readStatus = async (clientRef: string) => {
-    const response = await postJson("/api/biller/status", { clientRef }, 55_000);
+  const readStatus = async (clientRef: string, ms = STATUS_PROBE_MS) => {
+    const response = await postJson("/api/biller/status", { clientRef }, ms);
     const body = await response.json().catch(() => ({})) as { error?: string; message?: string; statusText?: string; sale?: Partial<Sale> };
     return { response, body };
   };
@@ -831,6 +845,7 @@ export function LoketTransaksiPage() {
     const doneKeys = new Set<string>();
     let pendingKey = "";
     let stopped = "";
+    let linkDown = false;
     const dropDone = () => {
       if (doneKeys.size === 0) return;
       setCart((current) => current.filter((row) => !doneKeys.has(row.payKey || row.providerRef || row.key)));
@@ -860,8 +875,10 @@ export function LoketTransaksiPage() {
       };
       let response: Response | null = null;
       let body: { error?: string; statusText?: string; sale?: Partial<Sale> } = {};
+      let heard = false;
       try {
         setPendingRef(payKey);
+        payUntil.current = Date.now() + PAY_CONNECT_MS;
         response = await postJson("/api/loket-sales", {
           channel: "digiflazz",
           clientRef: payKey,
@@ -886,17 +903,19 @@ export function LoketTransaksiPage() {
           daya: first.daya || "",
           loketName,
           origin: document.documentElement.classList.contains("handset") ? "HP" : window.loketDesktop ? "Desktop" : "Web",
-        }, 95_000);
+        }, PAY_CONNECT_MS);
         body = await response.json().catch(() => ({}));
+        heard = true;
       } catch {
         response = null;
       }
       if (!response || response.status === 504) {
         try {
-          const checked = await readStatus(payKey);
+          const checked = await readStatus(payKey, STATUS_PROBE_MS);
           if (checked.response.ok || checked.body.sale || checked.body.statusText) {
             response = checked.response;
             body = checked.body;
+            heard = true;
           }
         } catch {
           if (!response) response = null;
@@ -918,14 +937,16 @@ export function LoketTransaksiPage() {
         stopped = body.error || "Pembayaran berhenti karena saldo atau data tidak cukup.";
         break;
       }
-      if (statusText === "pending") {
+      if (statusText === "pending" && heard) {
         const deadline = Date.now() + PENDING_HOLD_MS;
+        payUntil.current = deadline;
         while (Date.now() < deadline && statusText === "pending") {
           if (draftRef.current !== generation) return;
           await new Promise((resolve) => window.setTimeout(resolve, 1500));
           if (draftRef.current !== generation) return;
           try {
-            const checked = await readStatus(payKey);
+            const checked = await readStatus(payKey, STATUS_PROBE_MS);
+            if (checked.response.ok || checked.body.sale || checked.body.statusText) heard = true;
             if (checked.body.sale) body.sale = { ...body.sale, ...checked.body.sale, sn: checked.body.sale.sn || body.sale?.sn || "" };
             statusText = String(checked.body.statusText || checked.body.sale?.status || statusText);
             if (checked.body.sale?.status === "success") statusText = "success";
@@ -943,7 +964,7 @@ export function LoketTransaksiPage() {
       }
       if (isPaid(statusText) && !body.sale?.sn) {
         try {
-          const checked = await readStatus(payKey);
+          const checked = await readStatus(payKey, STATUS_PROBE_MS);
           if (checked.body.sale) body.sale = { ...body.sale, ...checked.body.sale, sn: checked.body.sale.sn || body.sale?.sn || "" };
           if (checked.body.sale?.status === "success" || checked.body.statusText === "success") statusText = "success";
         } catch {
@@ -964,6 +985,12 @@ export function LoketTransaksiPage() {
         setPendingRef("");
         break;
       }
+      if (!heard) {
+        stopped = "Gagal terhubung ke VPS/biller. Transaksi belum terbaca. Jangan bayar ulang dulu. Tekan Cek status. Saldo hanya berubah bila status Sukses.";
+        linkDown = true;
+        pendingKey = payKey;
+        break;
+      }
       if (depositNotice) stopped = depositNotice;
       pendingKey = payKey;
       doneKeys.add(payKey);
@@ -972,15 +999,17 @@ export function LoketTransaksiPage() {
     if (draftRef.current !== generation) return;
     dropDone();
     if (paid.length > 0) rememberPaid(paid);
-    if (pendingKey && !stopped) stopped = "VPS belum memastikan transaksi sukses. Saldo belum dicatat lunas dan struk belum bisa dicetak. Tekan Cek status.";
-    if (paid.length === 0 && pendingKey) setPhoneOutcome({ tone: "wait", title: "PENDING", detail: stopped });
+    if (pendingKey && !stopped) stopped = "VPS belum memastikan transaksi sukses (PENDING). Belum masuk transaksi sukses dan masih dihitung di OS. Saldo belum dicatat lunas. Tekan Cek status.";
+    if (paid.length === 0 && pendingKey && linkDown) setPhoneOutcome({ tone: "bad", title: "GAGAL TERHUBUNG", detail: stopped });
+    else if (paid.length === 0 && pendingKey) setPhoneOutcome({ tone: "wait", title: "PENDING", detail: stopped });
     else if (paid.length === 0 && stopped) setPhoneOutcome({ tone: "bad", title: "GAGAL", detail: stopped });
     setError(stopped || "");
     if (pendingKey) setPendingRef(pendingKey);
     requestRefresh();
     } catch {
-      setPhoneOutcome({ tone: "wait", title: "PENDING", detail: "Pembayaran terputus. Cek status sebelum mengulang. Saldo hanya terpotong bila status Sukses." });
-      setError("Pembayaran terputus. Cek status sebelum mengulang. Saldo hanya terpotong bila status Sukses.");
+      const detail = "Koneksi terputus saat memproses. Tekan Cek status sebelum bayar ulang. Saldo hanya berubah bila status Sukses.";
+      setPhoneOutcome({ tone: "bad", title: "GAGAL TERHUBUNG", detail });
+      setError(detail);
     } finally {
       paying.current = false;
       setBusy(false);
@@ -999,19 +1028,19 @@ export function LoketTransaksiPage() {
       let response: Response | null = null;
       let body: { error?: string; statusText?: string; sale?: Partial<Sale> } = {};
       let statusText = "pending";
-      for (let attempt = 0; attempt < 4 && statusText === "pending"; attempt += 1) {
-        const checked = await readStatus(pendingRef);
-        response = checked.response;
-        body = checked.body;
-        statusText = String(body.statusText || body.sale?.status || "pending");
-        if (body.sale?.status === "success") statusText = "success";
-        if (draftRef.current !== generation) return;
-        if (statusText === "pending" && attempt < 3) await new Promise((resolve) => window.setTimeout(resolve, 2000));
-      }
+      const checked = await readStatus(pendingRef, 20_000);
+      response = checked.response;
+      body = checked.body;
+      statusText = String(body.statusText || body.sale?.status || "pending");
+      if (body.sale?.status === "success") statusText = "success";
+      if (draftRef.current !== generation) return;
       if (!response) return;
       if (draftRef.current !== generation) return;
       if (!response.ok && !body.sale) {
-        setError(body.error || "Status pembayaran belum terbaca.");
+        const detail = operatorMessage(body.error, "Status pembayaran belum terbaca. Transaksi tetap PENDING. Tekan Cek status lagi.");
+        setError(detail);
+        setPhoneOutcome({ tone: "wait", title: "PENDING", detail });
+        requestRefresh();
         return;
       }
       const known = salesRef.current.find((sale) => sale.clientRef === pendingRef);
@@ -1033,15 +1062,23 @@ export function LoketTransaksiPage() {
         if (sale) rememberPaid([{ ...sale, status: statusText }]);
         setPendingRef("");
         setError("");
+        setPhoneOutcome({ tone: "ok", title: "BERHASIL", detail: "Status sukses. Saldo, OS, dan transaksi hari ini ikut diperbarui." });
       } else if (statusText === "failed" || statusText === "refunded") {
         if (sale) rememberSale({ ...sale, status: statusText });
         setPendingRef("");
-        setPhoneOutcome({ tone: "bad", title: "GAGAL", detail: body.error || "Pembayaran gagal. Saldo tidak dipotong." });
-        setError(body.error || "Pembayaran gagal. Saldo tidak dipotong.");
+        setPhoneOutcome({ tone: "bad", title: "GAGAL", detail: body.error || "Pembayaran gagal. Transaksi keluar dari OS. Saldo tidak dipotong." });
+        setError(body.error || "Pembayaran gagal. Transaksi keluar dari OS. Saldo tidak dipotong.");
+      } else {
+        const waiting = "Masih PENDING. VPS belum memastikan sukses, jadi belum masuk transaksi sukses. OS tetap menghitungnya. Tekan Cek status lagi.";
+        setPhoneOutcome({ tone: "wait", title: "PENDING", detail: waiting });
+        setError(waiting);
       }
       requestRefresh();
     } catch {
-      if (draftRef.current === generation) setError("Backend VPS tidak dapat dihubungi.");
+      if (draftRef.current === generation) {
+        setError(`${NETWORK_HINT} Tekan Cek status lagi.`);
+        setPhoneOutcome({ tone: "bad", title: "GAGAL TERHUBUNG", detail: `${NETWORK_HINT} Jangan bayar ulang sebelum status terbaca.` });
+      }
     } finally {
       statusBusy.current = false;
       setStatusUi(false);
@@ -1052,12 +1089,6 @@ export function LoketTransaksiPage() {
   useEffect(() => {
     if (!pendingRef) return;
     let stopped = false;
-    const release = () => {
-      if (stopped) return;
-      stopped = true;
-      setPendingRef((current) => current === pendingRef ? "" : current);
-      requestRefresh();
-    };
     const probe = async () => {
       if (stopped || paying.current) return;
       try {
@@ -1083,7 +1114,11 @@ export function LoketTransaksiPage() {
           payKey: pendingRef,
         }, statusText);
         if (sale) rememberSale({ ...sale, status: statusText });
-        if (isPaid(statusText) && sale) rememberPaid([{ ...sale, status: statusText }]);
+        if (isPaid(statusText) && sale) {
+          rememberPaid([{ ...sale, status: statusText }]);
+          setError("");
+          setPhoneOutcome({ tone: "ok", title: "BERHASIL", detail: "Status sukses. Saldo, OS, dan transaksi hari ini ikut diperbarui." });
+        }
         if (statusText === "failed" || statusText === "refunded") {
           setPhoneOutcome({ tone: "bad", title: "GAGAL", detail: body.error || "Pembayaran gagal. Saldo tidak dipotong." });
           setError(body.error || "Pembayaran gagal. Saldo tidak dipotong.");
@@ -1093,12 +1128,10 @@ export function LoketTransaksiPage() {
         /* cek berikutnya tetap berjalan sampai batas 1 menit */
       }
     };
-    const pulse = window.setInterval(() => { void probe(); }, 5000);
-    const end = window.setTimeout(release, 120_000);
+    const pulse = window.setInterval(() => { void probe(); }, 8000);
     return () => {
       stopped = true;
       window.clearInterval(pulse);
-      window.clearTimeout(end);
     };
   }, [pendingRef]);
 
@@ -1199,7 +1232,12 @@ export function LoketTransaksiPage() {
             </span>
           </div>
         ) : (
-          <div className="h-6 shrink-0 truncate px-4 text-sm text-rose-600">{error}</div>
+          <div className="flex min-h-6 shrink-0 flex-wrap items-center gap-2 px-4 py-1 text-sm text-rose-600 handset:px-3 handset:py-2">
+            <span className="min-w-0 flex-1 whitespace-normal">{error}</span>
+            {pendingRef && !busy && (
+              <button type="button" onClick={() => void checkStatus()} disabled={statusUi} className="inline-flex h-8 shrink-0 items-center rounded-md bg-slate-950 px-3 text-xs font-black text-white handset:h-11">{statusUi ? "Mengecek..." : "Cek status"}</button>
+            )}
+          </div>
         )}
         <div className="min-h-0 flex-1 overflow-auto handset:h-auto handset:overflow-visible">
           {mode === "bayar" ? (
@@ -1208,11 +1246,14 @@ export function LoketTransaksiPage() {
                 <article className={`rounded-2xl px-4 py-3 ${phoneOutcome.tone === "ok" ? "bg-emerald-50 text-emerald-950" : phoneOutcome.tone === "wait" ? "bg-amber-50 text-amber-950" : "bg-rose-50 text-rose-950"}`}>
                   <p className="text-lg font-black tracking-wide">{phoneOutcome.title}</p>
                   <p className="mt-1 whitespace-pre-line text-sm font-semibold">{phoneOutcome.detail}</p>
-                  {phoneOutcome.tone === "ok" && <p className="mt-2 text-xs">Status di atas sudah pasti. Baru setelah itu buka struk PDF atau cetak ke printer.</p>}
+                  {phoneOutcome.tone === "ok" && <p className="mt-2 text-xs">Status di atas sudah pasti. Struk bisa dikirim sebagai JPG ke WhatsApp atau dicetak ke printer.</p>}
+                  {phoneOutcome.tone !== "ok" && pendingRef && (
+                    <button type="button" onClick={() => void checkStatus()} disabled={statusUi || busy} className="mt-3 h-12 w-full rounded-2xl bg-slate-950 text-sm font-black text-white disabled:opacity-50">{statusUi ? "Mengecek..." : "Cek status"}</button>
+                  )}
                 </article>
               )}
               {paidPhone.map((bill) => (
-                <PhoneSlip key={`paid-${bill.ref || bill.id}`} title="Transaksi sukses" lines={slipLines(bill)} canPrint={Boolean(savedThermalPrinter())} ready={tokenReadyBill(bill)} onPdf={() => downloadReceiptPdf(`struk-${bill.id || "mentari"}.pdf`, officialSlipLines(bill))} onPrint={() => printReceipts(loadPrinterSettings(loketCode), [bill])} />
+                <PhoneSlip key={`paid-${bill.ref || bill.id}`} title="Transaksi sukses" lines={slipLines(bill)} paper={officialSlipLines(bill)} canPrint={Boolean(savedThermalPrinter())} ready={tokenReadyBill(bill)} onShare={() => shareReceiptJpg(`struk-${bill.id || "mentari"}`, officialSlipLines(bill))} onPrint={() => printReceipts(loadPrinterSettings(loketCode), [bill])} />
               ))}
               {rows.length === 0 && paidPhone.length === 0 && <p className="rounded-2xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">Belum ada tagihan. Lakukan Inquiry.</p>}
               {rows.map((row) => {
@@ -1228,7 +1269,7 @@ export function LoketTransaksiPage() {
                 const who = [sale.operatorName, sale.origin].filter(Boolean).join(" · ");
                 const bill = receiptOf(sale, customerLabel(sale.customerNumber, sale.customerName, sales, profile?.id || "", namesFromGroups(sale.customerNumber, storedGroups)));
                 const proof = sale.status === "success" ? { ...bill, officer: officerOf(profile) } : null;
-                return <PhoneSlip key={sale.id} title={`${paymentLabel(sale.status)}${who ? ` · ${who}` : ""}`} lines={slipLines({ ...bill, officer: officerOf(profile) })} canPrint={Boolean(proof && savedThermalPrinter())} ready={Boolean(proof && tokenReadyBill(proof))} onPdf={proof ? () => downloadReceiptPdf(`struk-${sale.customerNumber}.pdf`, officialSlipLines(proof)) : undefined} onPrint={proof ? () => printSale(sale) : undefined} />;
+                return <PhoneSlip key={sale.id} title={`${paymentLabel(sale.status)}${who ? ` · ${who}` : ""}`} lines={slipLines({ ...bill, officer: officerOf(profile) })} paper={proof ? officialSlipLines(proof) : undefined} canPrint={Boolean(proof && savedThermalPrinter())} ready={Boolean(proof && tokenReadyBill(proof))} onShare={proof ? () => shareReceiptJpg(`struk-${sale.customerNumber}`, officialSlipLines(proof)) : undefined} onPrint={proof ? () => printSale(sale) : undefined} />;
               })}
             </div>
           )}
@@ -1291,13 +1332,13 @@ export function LoketTransaksiPage() {
         <div className="flex h-[60px] shrink-0 items-center justify-between gap-3 bg-slate-800 px-4 text-white handset:h-auto handset:flex-col handset:items-stretch handset:py-3">
           <div className="shrink-0 text-sm font-black">{mode === "bayar" ? `${rows.length} tagihan` : `${reprintHits.length} list`}</div>
           {mode === "bayar" ? (
-            <div className="flex min-w-0 flex-nowrap items-center justify-end gap-2 overflow-x-auto">
+            <div className="flex min-w-0 flex-nowrap items-center justify-end gap-2 overflow-x-auto handset:w-full handset:flex-col handset:items-stretch handset:overflow-visible">
               <Button variant="outline" size="sm" className="h-10 shrink-0 whitespace-nowrap px-3 font-black handset:hidden" disabled={rows.length === 0} onClick={() => printReceipts(loadPrinterSettings(loketCode), rows.map((row): ReceiptBill => ({ id: row.customerId, name: row.name, product: `${row.category} ${row.product}`, period: row.period, tagihan: row.amount, admin: row.admin, denda: row.denda, total: row.total, tarif: row.tarif, daya: row.daya, stand: row.stand, at: new Date().toISOString() })), `${loketCode} - ${loketName}`)}>Cetak Info Tagihan</Button>
               <Button variant="outline" size="sm" className="h-10 shrink-0 whitespace-nowrap px-4 font-black" onClick={() => { setCart([]); setNumber(""); setError(""); }}>Hapus</Button>
               <button type="button" onClick={() => void syncStatus(true)} disabled={syncingUi} className="h-10 shrink-0 whitespace-nowrap rounded-md border border-white/40 px-3 text-sm font-black text-white disabled:opacity-50">{syncingUi ? "Menyinkronkan..." : "Sinkronkan"}</button>
-              {(pendingRef || busy) && <button type="button" onClick={() => void checkStatus()} disabled={statusUi || !pendingRef} className="h-10 shrink-0 whitespace-nowrap rounded-md border border-white/40 px-3 text-sm font-black text-white disabled:opacity-50">{statusUi ? "Mengecek..." : "Cek status"}</button>}
-              <button type="button" onClick={() => void pay()} disabled={busy || checking || rows.length === 0} className="h-10 shrink-0 whitespace-nowrap rounded-md bg-amber-500 px-4 text-sm font-black text-slate-950 disabled:opacity-50 handset:h-12 handset:w-full handset:rounded-2xl">
-                {busy ? "Memproses..." : `BAYAR ${formatRupiah(total)}`}
+              {(pendingRef || busy) && <button type="button" onClick={() => void checkStatus()} disabled={statusUi || busy || !pendingRef} className="order-1 h-10 shrink-0 whitespace-nowrap rounded-md border border-amber-300 bg-amber-400/20 px-3 text-sm font-black text-white disabled:opacity-50 handset:h-12 handset:w-full handset:rounded-2xl">{statusUi ? "Mengecek..." : "Cek status"}</button>}
+              <button type="button" onClick={() => void pay()} disabled={busy || checking || rows.length === 0} className="order-2 h-10 shrink-0 whitespace-nowrap rounded-md bg-amber-500 px-4 text-sm font-black text-slate-950 disabled:opacity-50 handset:h-12 handset:w-full handset:rounded-2xl">
+                {busy ? (payLeft > 0 ? `Memproses... ${payLeft} dtk` : "Memproses...") : `BAYAR ${formatRupiah(total)}`}
               </button>
             </div>
           ) : (
@@ -1342,31 +1383,60 @@ function slipLines(bill: ReceiptBill) {
   return rows.filter((pair): pair is [string, string] => Boolean(pair[1]));
 }
 
-function PhoneSlip({ title, lines, onPdf, onPrint, canPrint = false, ready = false }: { title: string; lines: [string, string][]; onPdf?: () => void | Promise<unknown>; onPrint?: () => void | Promise<unknown>; canPrint?: boolean; ready?: boolean }) {
+function PhoneSlip({ title, lines, paper, onShare, onPrint, canPrint = false, ready = false }: { title: string; lines: [string, string][]; paper?: string[]; onShare?: () => void | boolean | Promise<unknown>; onPrint?: () => void | boolean | Promise<unknown>; canPrint?: boolean; ready?: boolean }) {
   const [note, setNote] = useState("");
   const [ok, setOk] = useState(true);
-  const run = (label: string, action: () => void | Promise<unknown>) => {
+  const [open, setOpen] = useState(true);
+  const run = (label: string, action: () => void | boolean | Promise<unknown>) => {
     setOk(true);
     setNote(label);
     void Promise.resolve()
       .then(action)
       .then((message) => { if (typeof message === "string" && message) setNote(message); })
-      .catch(() => { setOk(false); setNote("Gagal diproses. Coba sekali lagi."); });
+      .catch((error: unknown) => { setOk(false); setNote(operatorMessage(error, "Gagal diproses. Coba sekali lagi.")); });
+  };
+  if (!open) return null;
+  const sheet = paper?.length ? fittedSlipLines(paper) : [];
+  const send = () => {
+    if (!onShare) return;
+    if (!ready) {
+      setOk(false);
+      setNote("Token belum lengkap. Tekan Cek status sebelum memberikan struk.");
+      return;
+    }
+    run("Menyiapkan JPG struk lunas...", onShare);
+  };
+  const print = () => {
+    if (!onPrint) return;
+    if (!ready) {
+      setOk(false);
+      setNote("Token belum lengkap. Tekan Cek status sebelum mencetak.");
+      return;
+    }
+    if (!canPrint) {
+      setOk(false);
+      setNote("Printer belum dipilih. Buka Setting, pilih printer, lalu cetak lagi.");
+      return;
+    }
+    run("Mengirim ke printer...", onPrint);
   };
   return (
     <article className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
       <p className="text-xs font-black uppercase tracking-wide text-amber-700">{title}</p>
-      {lines.map(([label, value]) => (
+      {sheet.length > 0 ? (
+        <pre className="mx-auto mt-2 box-border w-[30mm] max-w-[30mm] overflow-hidden whitespace-pre rounded-md bg-white pb-1 pt-1 font-mono text-black ring-1 ring-slate-200" style={{ fontSize: "5.4px", lineHeight: "7px", paddingLeft: "1px", paddingRight: "1px" }}>{sheet.join("\n")}</pre>
+      ) : lines.map(([label, value]) => (
         <div key={`${label}-${value}`} className="grid grid-cols-[7.5rem_minmax(0,1fr)] items-start gap-3 border-b border-slate-100 py-2 text-sm last:border-0">
           <span className="text-slate-500">{label}</span>
           <span className="whitespace-pre-line break-words text-right font-bold tabular-nums text-slate-950">{value}</span>
         </div>
       ))}
-      {onPdf && !ready && <p className="mt-3 text-xs font-semibold text-amber-800">Token belum lengkap. Tekan Cek status sebelum memberikan struk.</p>}
-      {onPdf && ready && (
-        <div className={`mt-3 grid gap-2 ${onPrint ? "grid-cols-2" : "grid-cols-1"}`}>
-          {onPrint && <button type="button" onClick={() => run(canPrint ? "Mengirim ke printer..." : "Printer belum tersambung. Membuka PDF...", onPrint)} className="h-11 rounded-xl bg-amber-400 text-sm font-black text-slate-950">Cetak</button>}
-          <button type="button" onClick={() => run("Membuka struk PDF...", onPdf)} className="h-11 rounded-xl bg-slate-950 text-sm font-black text-white">Buka struk PDF</button>
+      {onShare && !ready && <p className="mt-3 text-xs font-semibold text-amber-800">Token belum lengkap. Tekan Cek status sebelum memberikan struk.</p>}
+      {onShare && (
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          <button type="button" onClick={send} className="h-11 rounded-xl bg-emerald-600 text-xs font-black text-white">Kirim WA</button>
+          <button type="button" onClick={print} className="h-11 rounded-xl bg-amber-400 text-xs font-black text-slate-950">Cetak</button>
+          <button type="button" onClick={() => setOpen(false)} className="h-11 rounded-xl bg-slate-200 text-xs font-black text-slate-900">Tutup</button>
         </div>
       )}
       {note && <p className={`mt-2 text-xs font-semibold ${ok ? "text-emerald-700" : "text-rose-600"}`}>{note}</p>}

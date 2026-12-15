@@ -263,8 +263,8 @@ function ScreenLock() {
     if (result.error) setError(result.error);
   };
   return (
-    <div id="screen-lock" className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/95 px-4 py-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]" role="dialog" aria-modal="true" aria-label="Layar terkunci">
-      <form onSubmit={(event) => void submit(event)} className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
+    <div id="screen-lock" className="fixed inset-0 z-[100] flex items-center justify-center px-4 py-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]" style={{ backgroundColor: "rgba(15, 23, 42, 0.16)", backdropFilter: "blur(2px)", WebkitBackdropFilter: "blur(2px)" }} role="dialog" aria-modal="true" aria-label="Layar terkunci">
+      <form onSubmit={(event) => void submit(event)} className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl ring-1 ring-slate-300">
         <div className="mb-4 flex items-center gap-3">
           <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-950 text-white"><Lock size={20} /></span>
           <div className="min-w-0">

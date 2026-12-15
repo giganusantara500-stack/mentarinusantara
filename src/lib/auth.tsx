@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, useCallback, type ReactNode } from "react";
 import type { Session, User } from "@supabase/supabase-js";
+import { operatorMessage } from "./apiBase";
 import { accountHolderName } from "./brand";
 import { confirmActivePassword, holdStoredSession, releaseStoredSessionBlock, storedSessionBlocked, supabase, type Profile } from "./supabase";
 
@@ -344,7 +345,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) {
       holdStoredSession();
-      return { error: error.message };
+      return { error: operatorMessage(error, "Login gagal. Periksa username dan password.") };
     }
     // Setelah login, cek MFA
     if (data.user) {
@@ -434,7 +435,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       return { data };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Email reset gagal dikirim.";
+      const message = operatorMessage(error, "Email reset gagal dikirim.");
       console.error("Reset password gagal:", error);
       return { error: message };
     }
@@ -477,7 +478,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         ({ data, error } = await attempt(`${issuer}-${Date.now()}`));
       }
-      if (error) return { error: error.message };
+      if (error) return { error: operatorMessage(error) };
       if (!data?.totp?.qr_code || !data.totp.secret) return { error: "Kode QR 2FA gagal dibuat." };
       return { data: { qrCode: data.totp.qr_code, secret: data.totp.secret, id: data.id } };
     };
@@ -490,7 +491,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const verifyMFAEnroll = useCallback(async (factorId: string, code: string) => {
     const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId, code });
-    if (error) return { error: error.message };
+    if (error) return { error: operatorMessage(error) };
     await saveOwnAccount({ mfaEnabled: true, mfaStatus: "active" });
     setMfaState("enrolled");
     return {};
@@ -499,7 +500,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const unenrollMFA = useCallback(async (factorId: string, code: string) => {
     // Verifikasi ulang: challenge dulu, lalu unenroll
     const { data: ch, error: chErr } = await supabase.auth.mfa.challenge({ factorId });
-    if (chErr) return { error: chErr.message };
+    if (chErr) return { error: operatorMessage(chErr) };
     const { error: vErr } = await supabase.auth.mfa.verify({
       factorId,
       challengeId: ch.id,
@@ -507,21 +508,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     if (vErr) return { error: "Kode verifikasi salah. Faktor tidak dihapus." };
     const { error: unErr } = await supabase.auth.mfa.unenroll({ factorId });
-    if (unErr) return { error: unErr.message };
+    if (unErr) return { error: operatorMessage(unErr) };
     setMfaState("none");
     return {};
   }, []);
 
   const challengeMFA = useCallback(async (factorId: string) => {
     const { data, error } = await supabase.auth.mfa.challenge({ factorId });
-    if (error) return { error: error.message };
+    if (error) return { error: operatorMessage(error) };
     return { data: { challengeId: data.id } };
   }, []);
 
   const verifyMFAChallenge = useCallback(async (challengeId: string, code: string) => {
     // Ambil factor pertama yang verified (dari listFactors)
     const { data: factors, error: fErr } = await supabase.auth.mfa.listFactors();
-    if (fErr) return { error: fErr.message };
+    if (fErr) return { error: operatorMessage(fErr) };
     const totp = (factors.totp ?? []).find((f) => f.status === "verified");
     if (!totp) return { error: "Tidak ada faktor TOTP terdaftar" };
     const { error } = await supabase.auth.mfa.verify({
@@ -529,14 +530,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       challengeId,
       code,
     });
-    if (error) return { error: error.message };
+    if (error) return { error: operatorMessage(error) };
     setMfaState("enrolled");
     return {};
   }, []);
 
   const getEnrolledFactors = useCallback(async () => {
     const { data, error } = await supabase.auth.mfa.listFactors();
-    if (error) return { data: [], error: error.message };
+    if (error) return { data: [], error: operatorMessage(error) };
     return { data: data.totp ?? [] };
   }, []);
 
@@ -581,7 +582,7 @@ let enrollInFlight: Promise<EnrollResult> | null = null;
 
 async function listTotpFactors(): Promise<{ factors: TotpFactor[]; error?: string }> {
   const { data, error } = await supabase.auth.mfa.listFactors();
-  if (error || !data) return { factors: [], error: error?.message || "Daftar faktor 2FA gagal dibaca." };
+  if (error || !data) return { factors: [], error: operatorMessage(error, "Daftar faktor 2FA gagal dibaca.") };
   const fromAll = data.all.filter((factor) => factor.factor_type === "totp");
   return { factors: fromAll.length > 0 ? fromAll : data.totp };
 }
@@ -591,7 +592,7 @@ async function removeUnverifiedTotp(factors: TotpFactor[]) {
   for (const factor of stale) {
     const { error } = await supabase.auth.mfa.unenroll({ factorId: factor.id });
     if (error && !/not found|not exist/i.test(error.message)) {
-      return error.message;
+      return operatorMessage(error);
     }
   }
   return "";

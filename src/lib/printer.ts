@@ -508,7 +508,7 @@ function strukLines(bill: ReceiptBill, width: number) {
     const nominal = money.tagihan;
     const total = nominal + money.admin + money.denda;
     const ref = (plain(bill.ref || "") || "-").toUpperCase();
-    return [
+    return placeOfficer([
       ...head,
       field("IDPEL", idpel, 11, width),
       field("NOMOR METER", meter, 11, width),
@@ -518,10 +518,10 @@ function strukLines(bill: ReceiptBill, width: number) {
       sideBySide(field("NOMINAL", rupiah(nominal), 11, start), `TOTAL BAYAR: ${rupiah(total)}`, start, width),
       tokenDigitLine(bill.sn || "", width),
       ...officialFooter(kind, width, when),
-    ];
+    ], bill, width);
   }
   if (kind === "prepaid") {
-    return [
+    return placeOfficer([
       ...head,
       field("IDPEL", bill.id, 11, width),
       field("NAMA", bill.name, 11, width),
@@ -534,7 +534,7 @@ function strukLines(bill: ReceiptBill, width: number) {
       ...tokenLines(bill.sn || "", width),
       " ".repeat(width),
       ...officialFooter(kind, width, when),
-    ];
+    ], bill, width);
   }
   if (kind === "pln-post" || kind === "pln-nontaglis") {
     const facts = plnFacts(bill);
@@ -550,9 +550,9 @@ function strukLines(bill: ReceiptBill, width: number) {
     ];
     rows.push(field("SLS REF", (bill.ref || "-").toUpperCase(), 11, width));
     rows.push(...officialFooter(kind, width, when));
-    return rows;
+    return placeOfficer(rows, bill, width);
   }
-  return [
+  return placeOfficer([
     ...head,
     field("IDPEL", bill.id, 11, width),
     field("NAMA", bill.name, 11, width),
@@ -565,7 +565,7 @@ function strukLines(bill: ReceiptBill, width: number) {
     field("TOTAL BYR", rupiah(bill.total), 11, width),
     " ".repeat(width),
     ...officialFooter(kind, width, when),
-  ];
+  ], bill, width);
 }
 
 function segiLines(bill: ReceiptBill, width: number) {
@@ -613,7 +613,37 @@ function segiLines(bill: ReceiptBill, width: number) {
     center("TERIMA KASIH", width),
     center(when, width),
   );
-  return rows;
+  return placeOfficer(rows, bill, width);
+}
+
+let activeOfficer = "";
+
+export function rememberSlipOfficer(profile?: { username?: string | null; full_name?: string | null; loket_code?: string | null } | null, loketCode = "") {
+  const code = plain(profile?.loket_code || "") || plain(loketCode);
+  activeOfficer = officerMark({
+    username: profile?.username,
+    full_name: profile?.full_name,
+    loket_code: code,
+  });
+}
+
+function stampOfficer(bill: ReceiptBill): ReceiptBill {
+  if (plain(bill.officer || "") || !activeOfficer) return bill;
+  return { ...bill, officer: activeOfficer };
+}
+
+function placeOfficer(lines: string[], bill: ReceiptBill, width: number) {
+  const mark = plain(bill.officer || "");
+  if (!mark) return lines;
+  const row = center(clip(mark, width), width);
+  const blank = lines.findIndex((line, index) => index > 0 && index < lines.length - 1 && !plain(line));
+  if (blank >= 0) {
+    const next = lines.slice();
+    next[blank] = row;
+    return next;
+  }
+  const at = Math.min(2, lines.length);
+  return [...lines.slice(0, at), row, ...lines.slice(at)];
 }
 
 export function officerMark(profile?: { username?: string | null; full_name?: string | null; loket_code?: string | null } | null) {
@@ -969,7 +999,7 @@ function printOnDesktop(spec: SheetSpec, markup: string, printerName: string, si
 }
 
 export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], loket = "", options?: { quiet?: boolean }) {
-  const sheets = bills.map(enrichReceipt).flatMap((bill) => receiptSheets({ ...bill, ...plnAmounts(bill) }));
+  const sheets = bills.map((bill) => enrichReceipt(stampOfficer(bill))).flatMap((bill) => receiptSheets({ ...bill, ...plnAmounts(bill) }));
   if (sheets.length === 0) return false;
   const stored = settingsForPrint(settings);
   const rendered = renderReceipts(stored, sheets, loket);
@@ -984,24 +1014,14 @@ export function printReceipts(settings: PrinterSettings, bills: ReceiptBill[], l
       const rows = officialSlipLines(bill);
       return index ? ["", ...rows] : rows;
     });
-    const phoneText = lines.join("\n");
-    const fileName = `struk-${Date.now()}.pdf`;
-    const sheet = lines.length ? lines : ["Struk kosong"];
+    const phoneText = fittedSlipLines(lines).join("\n");
     const sent = queueThermalPrint(phoneText, (ok, message) => {
       if (ok || options?.quiet) return;
-      void downloadReceiptPdf(fileName, sheet).then(() => {
-        notifyPrint({ ok: true, message: `${message} Struk dibuka sebagai PDF.` });
-      });
+      notifyPrint({ ok: false, message });
     });
     if (sent) return true;
-    if (options?.quiet) {
-      notifyPrint({ ok: false, message: "Printer belum diatur. Buka struk PDF setelah transaksi sukses." });
-      return false;
-    }
-    void downloadReceiptPdf(fileName, sheet).then(() => {
-      notifyPrint({ ok: true, message: "Printer belum diatur. Struk resmi dibuka sebagai PDF." });
-    });
-    return true;
+    notifyPrint({ ok: false, message: "Printer belum dipilih. Buka Setting, pilih printer, lalu cetak lagi." });
+    return false;
   }
   return printInPage(spec, markup);
 }
@@ -1283,74 +1303,96 @@ function pdfNotice(ok: boolean, message: string) {
   window.dispatchEvent(new CustomEvent("mentari-print-failed", { detail: { ok, message } }));
 }
 
-function showPdfPreview(file: File, lines: string[]) {
-  document.getElementById("mentari-pdf-view")?.remove();
-  const url = URL.createObjectURL(file);
-  const box = document.createElement("div");
-  box.id = "mentari-pdf-view";
-  box.setAttribute("style", "position:fixed;inset:0;z-index:80;display:flex;flex-direction:column;gap:8px;background:rgba(15,23,42,.78);padding:12px;");
-  const bar = document.createElement("div");
-  bar.setAttribute("style", "display:flex;gap:8px;align-items:center;");
-  const close = document.createElement("button");
-  close.type = "button";
-  close.textContent = "Tutup";
-  close.setAttribute("style", "height:40px;border:0;border-radius:12px;background:#fff;padding:0 16px;font-weight:800;");
-  close.onclick = () => { URL.revokeObjectURL(url); box.remove(); };
-  const save = document.createElement("a");
-  save.href = url;
-  save.download = file.name;
-  save.textContent = "Simpan PDF";
-  save.setAttribute("style", "display:inline-flex;height:40px;align-items:center;border-radius:12px;background:#f59e0b;padding:0 16px;font-weight:800;color:#0f172a;text-decoration:none;");
-  const title = document.createElement("strong");
-  title.textContent = "Struk PDF";
-  title.setAttribute("style", "color:#fff;font-size:14px;");
-  bar.append(close, save, title);
-  const sheet = document.createElement("pre");
-  sheet.textContent = lines.join("\n");
-  sheet.setAttribute("style", "min-height:0;flex:1;overflow:auto;margin:0 auto;width:100%;max-width:28rem;border-radius:12px;background:#fff;padding:16px;color:#0f172a;font:12px/1.35 Courier,monospace;white-space:pre;");
-  box.append(bar, sheet);
-  document.body.appendChild(box);
+export function fittedSlipLines(lines: string[]) {
+  const rows = lines.map((line) => line.replace(/\s+$/g, ""));
+  while (rows.length > 0 && !rows[rows.length - 1].trim()) rows.pop();
+  let end = -1;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    if (rows[index].includes("[CETAK ASLI]")) {
+      end = index;
+      break;
+    }
+  }
+  return end >= 0 ? rows.slice(0, end + 1) : rows;
+}
+
+function receiptCanvas(lines: string[]) {
+  const sheet = fittedSlipLines(lines);
+  const width = 240;
+  const padX = 8;
+  const padTop = 6;
+  const padBottom = 4;
+  const canvas = document.createElement("canvas");
+  const measure = canvas.getContext("2d");
+  if (!measure) throw new Error("Gambar struk gagal dibuat.");
+  const inner = width - padX * 2;
+  let fontPx = 11;
+  measure.font = `${fontPx}px Courier, monospace`;
+  const longest = Math.max(1, ...sheet.map((line) => measure.measureText(line || " ").width));
+  if (longest > inner) fontPx = Math.max(7, fontPx * (inner / longest));
+  const lineH = Math.ceil(fontPx * 1.15);
+  const height = padTop + Math.max(1, sheet.length) * lineH + padBottom;
+  const scale = 2;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Gambar struk gagal dibuat.");
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = "#000000";
+  ctx.font = `${fontPx}px Courier, monospace`;
+  ctx.textBaseline = "top";
+  sheet.forEach((line, index) => ctx.fillText(line, padX, padTop + index * lineH));
+  return canvas;
+}
+
+function jpgName(name: string) {
+  const stem = name.replace(/\.(pdf|jpe?g)$/i, "") || "struk";
+  return `${stem}.jpg`;
+}
+
+export async function shareReceiptJpg(name: string, lines: string[]) {
+  const canvas = receiptCanvas(lines);
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((file) => (file ? resolve(file) : reject(new Error("Gambar struk gagal dibuat."))), "image/jpeg", 0.92);
+  });
+  const fileName = jpgName(name);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const android = (window as Window & { MentariAndroid?: { shareJpg?: (fileName: string, data: string) => string } }).MentariAndroid;
+  if (android?.shareJpg) {
+    const saved = android.shareJpg(fileName, bytesToBase64(bytes));
+    const message = saved === "ok"
+      ? "WhatsApp terbuka. Pilih kontak atau nomor tujuan."
+      : "Gambar struk belum terkirim ke WhatsApp.";
+    pdfNotice(saved === "ok", message);
+    if (saved !== "ok") throw new Error(message);
+    return message;
+  }
+  const file = new File([blob], fileName, { type: "image/jpeg" });
+  if (navigator.share && navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: "Struk Mentari Nusantara" });
+      pdfNotice(true, "Struk JPG siap dikirim.");
+      return "Struk JPG siap dikirim.";
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        pdfNotice(false, "Pengiriman struk dibatalkan.");
+        return "Pengiriman struk dibatalkan.";
+      }
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  pdfNotice(true, "Struk JPG tersimpan. Kirim file itu lewat WhatsApp.");
+  return "Struk JPG tersimpan. Kirim file itu lewat WhatsApp.";
 }
 
 export async function downloadReceiptPdf(name: string, lines: [string, string][] | string[]) {
-  const text = lines.map((line) => {
-    if (!Array.isArray(line)) return line.replace(/\s+$/g, "");
-    const label = line[0].slice(0, 16);
-    const value = line[1].slice(0, 26);
-    return `${label}${" ".repeat(Math.max(1, 42 - label.length - value.length))}${value}`;
-  });
-  const sheet = text.filter((line, index, all) => line.trim() || all.slice(index + 1).some((item) => item.trim()));
-  try {
-    const bytes = pdfBytes(sheet);
-    const file = new File([bytes], name.endsWith(".pdf") ? name : `${name}.pdf`, { type: "application/pdf" });
-    showPdfPreview(file, sheet);
-    const android = (window as Window & { MentariAndroid?: { savePdf?: (fileName: string, data: string) => string } }).MentariAndroid;
-    if (android?.savePdf) {
-      const saved = android.savePdf(file.name, bytesToBase64(bytes));
-      const message = saved === "ok"
-        ? "PDF terbuka. Pilih aplikasi untuk melihat atau menyimpan struk."
-        : "Pratinjau struk terbuka. File PDF belum tersimpan di perangkat.";
-      pdfNotice(saved === "ok", message);
-      return message;
-    }
-    const share = navigator.share?.bind(navigator);
-    if (share && navigator.canShare?.({ files: [file] })) {
-      try {
-        await share({ files: [file], title: "Struk Mentari Nusantara" });
-        pdfNotice(true, "PDF berhasil dibagikan.");
-        return "PDF berhasil dibagikan.";
-      } catch (error) {
-        if (error instanceof DOMException && error.name === "AbortError") {
-          pdfNotice(false, "Penyimpanan PDF dibatalkan.");
-          return "Penyimpanan PDF dibatalkan.";
-        }
-      }
-    }
-    pdfNotice(true, "Pratinjau struk terbuka. Tekan Simpan PDF untuk menyimpan file.");
-    return "Pratinjau struk terbuka. Tekan Simpan PDF untuk menyimpan file.";
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "PDF gagal dibuat.";
-    pdfNotice(false, message);
-    throw error;
-  }
+  const text = lines.map((line) => (Array.isArray(line) ? `${line[0]}  ${line[1]}` : line));
+  return shareReceiptJpg(name, text);
 }

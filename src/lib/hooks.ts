@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { accountHolderName } from "./brand";
 import { knownMoney } from "./format";
-import { apiUrl, readApiJson } from "./apiBase";
+import { apiUrl, operatorMessage, readApiJson } from "./apiBase";
 import { supabase } from "./supabase";
 import { useAuth } from "./auth";
 import { accountInNetwork, networkAccountIds } from "./network";
@@ -312,7 +312,7 @@ export function useProducts() {
         product_categories(slug, name)
       `)
       .order("name");
-    if (err) { setError(err.message); setProducts([]); }
+    if (err) { setError(operatorMessage(err)); setProducts([]); }
     else {
       const rows = (data ?? []).map((p: any) => ({
         id: p.id,

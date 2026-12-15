@@ -14,6 +14,7 @@ export function useDeskStats(tick: number) {
   const [todayCount, setTodayCount] = useState<number | null>(null);
   const [todayAmount, setTodayAmount] = useState<number | null>(null);
   const [outstanding, setOutstanding] = useState<number | null>(null);
+  const [outstandingCount, setOutstandingCount] = useState<number | null>(null);
   const [stale, setStale] = useState(false);
   const [sessionError, setSessionError] = useState("");
   const [statsError, setStatsError] = useState("");
@@ -52,7 +53,7 @@ export function useDeskStats(tick: number) {
           }
         }
         if (!active) return;
-        const parsed = await readApiJson<{ balance?: unknown; balanceUnavailable?: boolean; salesUnavailable?: boolean; todayCount?: unknown; todayAmount?: unknown; outstanding?: unknown; loketCode?: unknown; error?: string }>(statsRes);
+        const parsed = await readApiJson<{ balance?: unknown; balanceUnavailable?: boolean; salesUnavailable?: boolean; todayCount?: unknown; todayAmount?: unknown; outstanding?: unknown; outstandingCount?: unknown; loketCode?: unknown; error?: string }>(statsRes);
         if (statsRes.status === 401 || statsRes.status === 403) {
           setSessionError(String(parsed.body?.error || "Sesi tidak valid. Silakan login ulang."));
           setStatsError("");
@@ -77,6 +78,7 @@ export function useDeskStats(tick: number) {
           setTodayCount(knownMoney(body.todayCount));
           setTodayAmount(knownMoney(body.todayAmount));
           setOutstanding(knownMoney(body.outstanding));
+          setOutstandingCount(knownMoney(body.outstandingCount));
           salesSeen = true;
         }
         if (body.loketCode) setLoketCode(String(body.loketCode));
@@ -110,7 +112,7 @@ export function useDeskStats(tick: number) {
     };
   }, [profile, tick, attempt]);
 
-  return { balance, todayCount, todayAmount, outstanding, stale, sessionError, statsError, retry: () => setAttempt((value) => value + 1), loketCode, runText };
+  return { balance, todayCount, todayAmount, outstanding, outstandingCount, stale, sessionError, statsError, retry: () => setAttempt((value) => value + 1), loketCode, runText };
 }
 
 interface HeaderProps {
@@ -204,21 +206,23 @@ export function DeskHeader({ brand, stats, onDeposit, onRefresh, onLogout, showS
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded-2xl bg-white p-3 shadow-sm">
-              <p className="text-[11px] font-black uppercase text-slate-500">OS</p>
+              <p className="text-[11px] font-black uppercase text-slate-500">{stats.outstanding != null && stats.outstanding > 0 ? "OS · belum sukses" : "OS"}</p>
               <p className="mt-1 text-sm font-black leading-5 text-slate-950">{stats.outstanding == null ? "Belum terbaca" : formatRupiah(stats.outstanding)}</p>
+              <p className="mt-1 text-[11px] font-semibold leading-4 text-slate-500">{stats.outstanding == null ? "Menunggu data server" : stats.outstanding > 0 ? `${stats.outstandingCount ? `${stats.outstandingCount} pending. ` : ""}Tidak masuk Trx Hari Ini.` : "Tidak ada yang menggantung."}</p>
             </div>
             <div className="rounded-2xl bg-white p-3 shadow-sm">
               <p className="text-[11px] font-black uppercase text-slate-500">Trx Hari Ini</p>
               <p className="mt-1 text-sm font-black leading-5 text-slate-950">{stats.todayCount == null || stats.todayAmount == null ? "Belum terbaca" : `${stats.todayCount} · ${formatRupiah(stats.todayAmount)}`}</p>
+              <p className="mt-1 text-[11px] font-semibold leading-4 text-slate-500">Hanya transaksi sukses.</p>
             </div>
           </div>
         </div>
       )}
       {showStats && (
         <div className="flex w-full items-stretch justify-start gap-2 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2 text-slate-900 handset:hidden">
-          <Stat icon={Wallet} tone="bg-cyan-400 text-sky-950" label={stats.sessionError ? "Saldo · sesi" : stats.stale && stats.balance != null ? "Saldo · tertunda" : "Saldo"} value={stats.sessionError || (stats.balance == null ? "Belum terbaca" : formatRupiah(stats.balance))} wrap={Boolean(stats.sessionError)} className="w-[220px]" />
-          <Stat icon={BadgeAlert} tone="bg-yellow-300 text-amber-950" label={sessionDead ? "OS · sesi" : stats.stale && stats.outstanding != null ? "OS · tertunda" : "OS"} value={sessionDead ? "Sesi habis" : stats.outstanding == null ? "Belum terbaca" : formatRupiah(stats.outstanding)} className="w-[190px]" />
-          <Stat icon={Receipt} tone="bg-lime-400 text-green-950" label={sessionDead ? "Trx Hari Ini · sesi" : stats.stale && stats.todayCount != null ? "Trx Hari Ini · tertunda" : "Trx Hari Ini"} value={sessionDead ? "Sesi habis" : stats.todayCount == null || stats.todayAmount == null ? "Belum terbaca" : `${stats.todayCount} · ${formatRupiah(stats.todayAmount)}`} className="w-[210px]" />
+          <Stat icon={Wallet} tone="bg-cyan-400 text-sky-950" label={stats.sessionError ? "Saldo · sesi" : stats.stale && stats.balance != null ? "Saldo · data lama" : "Saldo"} value={stats.sessionError || (stats.balance == null ? "Belum terbaca" : formatRupiah(stats.balance))} wrap={Boolean(stats.sessionError)} className="w-[220px]" />
+          <Stat icon={BadgeAlert} tone="bg-yellow-300 text-amber-950" label={sessionDead ? "OS · sesi" : stats.outstanding != null && stats.outstanding > 0 ? "OS · belum sukses" : stats.stale && stats.outstanding != null ? "OS · data lama" : "OS"} value={sessionDead ? "Sesi habis" : stats.outstanding == null ? "Belum terbaca" : formatRupiah(stats.outstanding)} hint={sessionDead || stats.outstanding == null ? undefined : stats.outstanding > 0 ? `${stats.outstandingCount ? `${stats.outstandingCount} pending. ` : ""}Bukan trx sukses` : "Tidak ada yang menggantung"} wrap className="w-[230px]" />
+          <Stat icon={Receipt} tone="bg-lime-400 text-green-950" label={sessionDead ? "Trx Hari Ini · sesi" : stats.stale && stats.todayCount != null ? "Trx Hari Ini · data lama" : "Trx Hari Ini"} value={sessionDead ? "Sesi habis" : stats.todayCount == null || stats.todayAmount == null ? "Belum terbaca" : `${stats.todayCount} · ${formatRupiah(stats.todayAmount)}`} hint={sessionDead ? undefined : "Hanya transaksi sukses"} className="w-[220px]" />
           <Stat icon={Store} tone="bg-sky-950 text-white" label="Loket" value={identity} hint={profile.username || deskName} wrap className="min-w-[300px] max-w-[380px]" />
         </div>
       )}

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
-import { apiUrl } from "@/lib/apiBase";
+import { apiUrl, operatorMessage } from "@/lib/apiBase";
 import { PageContainer } from "@/components/PageContainer";
 import { PageHeader } from "@/components/ui/Common";
 import { Card } from "@/components/ui/Card";
@@ -214,7 +214,7 @@ export function FeeReportPage() {
       } catch (err) {
         if (!stop) {
           setLines([]);
-          setSheetError(err instanceof Error ? err.message : "Rekap periode belum dapat dibaca.");
+          setSheetError(operatorMessage(err, "Rekap periode belum dapat dibaca."));
         }
       } finally {
         if (!stop) setSheetLoading(false);
@@ -274,7 +274,7 @@ export function FeeReportPage() {
             setSheetError("");
             const filter = akun.trim() ? `Akun: ${akun.trim()}` : "Semua akun pada periode ini";
             void downloadFeeSheet(bounds.from, bounds.to, akun, filter)
-              .catch((err: unknown) => setSheetError(err instanceof Error ? err.message : "Excel belum terunduh."))
+              .catch((err: unknown) => setSheetError(operatorMessage(err, "Excel belum terunduh.")))
               .finally(() => setExporting(false));
           }}
         >

@@ -14,7 +14,7 @@ import { Modal } from "@/components/ui/Modal";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Pagination } from "@/components/ui/Pagination";
 import { Field, Input, Select, Textarea } from "@/components/ui/Form";
-import { apiUrl, readApiJson } from "@/lib/apiBase";
+import { apiUrl, operatorMessage, readApiJson } from "@/lib/apiBase";
 import { formatRupiah, formatTanggalSingkat } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Profile } from "@/lib/supabase";
@@ -368,7 +368,7 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
       setShowAdd(false);
       refresh();
     } catch (cause) {
-      const detail = cause instanceof Error ? cause.message : "Koneksi ke server gagal. Akun turunan tidak dibuat.";
+      const detail = operatorMessage(cause, "Koneksi ke server gagal. Akun turunan tidak dibuat.");
       setError(detail);
     } finally {
       setBusy(false);
@@ -471,7 +471,7 @@ export function ManageUsersPage({ targetRole, onNavigate }: Props) {
       setError(shown);
       setBusy(false);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Koneksi ke server gagal.";
+      const message = operatorMessage(error, "Koneksi ke server gagal.");
       console.error("Tambah akun gagal:", error);
       window.alert(message);
       setError(message);

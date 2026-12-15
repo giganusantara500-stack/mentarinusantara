@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/Form";
 import { ShieldCheck, AlertCircle, CheckCircle2, KeyRound, Lock, User as UserIcon, Mail, ArrowLeft } from "lucide-react";
+import { operatorMessage } from "../lib/apiBase";
 import { supabase } from "../lib/supabase";
 
 const SETUP_EMAIL = "gigamentarinusantara@gmail.com";
@@ -42,7 +43,7 @@ export function SetupSuperAdminPage() {
       setPassword("");
       setConfirm("");
     } catch (err: any) {
-      setError(err.message || "Terjadi kesalahan saat penyiapan akun.");
+      setError(operatorMessage(err, "Terjadi kesalahan saat penyiapan akun."));
     } finally {
       setLoading(false);
     }

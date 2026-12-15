@@ -13,15 +13,15 @@ import { ADMIN_BANK_EVENT, ADMIN_FEES, adminForProduct, loadPlnAdmin, savePlnAdm
 import { BILLER_CATEGORIES, BILLER_CATALOG, collectiveProductChoices, collectiveTab, findCatalogItem, productsFor, resolveCollectiveProduct } from "@/lib/billerCatalog";
 import { PDAM_AREAS } from "@/lib/pdam";
 import { depositRequest } from "@/lib/depositApi";
-import { apiUrl, readApiJson } from "@/lib/apiBase";
-import { PENDING_HOLD_MS } from "@/lib/pendingWindow";
+import { apiUrl, operatorMessage, readApiJson } from "@/lib/apiBase";
+import { PAY_CONNECT_MS, PENDING_HOLD_MS, STATUS_PROBE_MS } from "@/lib/pendingWindow";
 import { isProductionSuccess } from "@/lib/saleWindow";
 import { loketSalesFresh, peekLoketSales, rememberLoketSales } from "@/lib/loketSalesCache";
 import { compactMonths } from "@/lib/billQueue";
 import { jakartaDay, moneyParts, todayLocal } from "@/lib/reporting";
 import { setoranDays, setoranLines } from "@/lib/setoranReport";
 import { keepMeter, meterReading } from "@/lib/meterReading";
-import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, bluetoothAvailability, downloadReceiptPdf, formatForKind, knownBluetoothPrinters, loadPrinterSettings, officerMark, officialSlipLines, printReceipts, printThermalTest, rememberThermalPrinter, renderReceipts, sampleBill, savedThermalPrinter, savePrinterSettings, scanBluetoothPrinters, type PrinterSettings, type SavedPrinter } from "@/lib/printer";
+import { PRINT_FORMATS, PRINT_KINDS, PRINTER_PRESETS, bluetoothAvailability, fittedSlipLines, formatForKind, knownBluetoothPrinters, loadPrinterSettings, officerMark, officialSlipLines, printReceipts, printThermalTest, rememberThermalPrinter, renderReceipts, sampleBill, savedThermalPrinter, savePrinterSettings, scanBluetoothPrinters, shareReceiptJpg, type PrinterSettings, type SavedPrinter } from "@/lib/printer";
 export { LoketTransaksiPage } from "./TransaksiPane";
 
 const CATEGORIES = ["PLN", "Telkom", "PDAM", "BPJS", "Finance", "Gas", "Pajak PBB", "Internet & TV", "Topup", "Telco"];
@@ -105,6 +105,8 @@ async function apiFetch(path: string, init: RequestInit = {}, ms = 20_000) {
   const timer = window.setTimeout(() => controller.abort(), ms);
   try {
     return await fetch(apiUrl(path), { ...init, signal: controller.signal });
+  } catch (error) {
+    throw new Error(operatorMessage(error));
   } finally {
     window.clearTimeout(timer);
   }
@@ -586,7 +588,7 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
         if (sheetCanceled(result)) return "Cetak dibatalkan.";
         return result?.reason || "Printer tidak menerima daftar tagihan.";
       } catch (error) {
-        return error instanceof Error ? error.message : "Printer tidak menerima daftar tagihan.";
+        return operatorMessage(error, "Printer tidak menerima daftar tagihan.");
       }
     }
     if (desktop?.printSlip) {
@@ -596,7 +598,7 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
         if (sheetCanceled(result)) return "Cetak dibatalkan.";
         blocked = result?.reason || blocked;
       } catch (error) {
-        blocked = error instanceof Error ? error.message : blocked;
+        blocked = operatorMessage(error, blocked);
       }
     }
     if (!desktop && !printHooked()) {
@@ -619,7 +621,7 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
         if (sheetCanceled(result)) return "Penyimpanan dibatalkan.";
         blocked = result?.reason || blocked;
       } catch (error) {
-        blocked = error instanceof Error ? error.message : blocked;
+        blocked = operatorMessage(error, blocked);
       }
     }
     const downloaded = downloadSheetFile(name, html);
@@ -643,7 +645,7 @@ function CollectiveSheetPreview({ group, code, loketName, onClose }: { group: Gr
     void (task === "print" ? runPrint() : runSave()).then((message) => {
       setNotice(message);
     }).catch((error: unknown) => {
-      setNotice(error instanceof Error ? error.message : "Daftar tagihan gagal diproses.");
+      setNotice(operatorMessage(error, "Daftar tagihan gagal diproses."));
     }).finally(() => {
       releaseIdle();
       sheetLock.current = false;
@@ -1136,12 +1138,24 @@ export function LoketKolektifPage() {
   const [notice, setNotice] = useState("");
   const [noticeTone, setNoticeTone] = useState<"error" | "ok">("error");
   const [paying, setPaying] = useState(false);
+  const [payLeft, setPayLeft] = useState(0);
+  const payUntil = useRef(0);
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [probe, setProbe] = useState({ id: "", total: 0, done: 0 });
   const [windowStart, setWindowStart] = useState(0);
   const [viewport, setViewport] = useState(640);
   const payingLock = useRef(false);
+  useEffect(() => {
+    if (!paying) {
+      setPayLeft(0);
+      return;
+    }
+    const tickWait = () => setPayLeft(Math.max(0, Math.ceil((payUntil.current - Date.now()) / 1000)));
+    tickWait();
+    const timer = window.setInterval(tickWait, 500);
+    return () => window.clearInterval(timer);
+  }, [paying]);
   const inquiryFlight = useRef(new Set<string>());
   const inquiryPauseUntil = useRef(0);
   const workerOn = useRef(false);
@@ -1206,8 +1220,8 @@ export function LoketKolektifPage() {
     try {
       const response = await apiFetch("/api/kolektif", { headers: await authHeader() });
       parsed = await readApi(response);
-    } catch {
-      parsed = { ok: false, json: false, body: { error: HOSTING_KOLEKTIF } };
+    } catch (error) {
+      parsed = { ok: false, json: false, body: { error: operatorMessage(error, HOSTING_KOLEKTIF) } };
     }
     if (revision.current !== revAtStart) return;
     if (workerOn.current || jobRef.current || cacheDirty.current) return;
@@ -1475,6 +1489,7 @@ export function LoketKolektifPage() {
     if (!active || payable.length === 0 || paying || payingLock.current) return;
     payingLock.current = true;
     setPaying(true);
+    payUntil.current = Date.now() + PAY_CONNECT_MS;
     setNotice("");
     try {
     const next = active.bills.map((row) => ({ ...row }));
@@ -1495,7 +1510,9 @@ export function LoketKolektifPage() {
         const total = tagihan + denda + admin;
         if (total < 1000) continue;
         let response: Response | null = null;
+        let heard = false;
         try {
+          payUntil.current = Date.now() + PAY_CONNECT_MS;
           response = await apiFetch("/api/loket-sales", {
             method: "POST",
             headers: await authHeader(),
@@ -1522,7 +1539,8 @@ export function LoketKolektifPage() {
               loketName,
               origin: deskOrigin(),
             }),
-          }, 95_000);
+          }, PAY_CONNECT_MS);
+          heard = true;
         } catch {
           response = null;
         }
@@ -1530,7 +1548,8 @@ export function LoketKolektifPage() {
         let sale = (parsed.body as { sale?: Sale }).sale;
         let statusText = String((parsed.body as { statusText?: string }).statusText || (sale?.status && sale.status !== "success" ? sale.status : "") || (response ? "" : "pending"));
         const statusKeys = [...new Set([ref, row.providerRef || ""].filter((key) => key.length >= 6))];
-        const deadline = Date.now() + PENDING_HOLD_MS;
+        const deadline = Date.now() + (heard ? PENDING_HOLD_MS : STATUS_PROBE_MS);
+        if (heard) payUntil.current = deadline;
         while ((statusText === "pending" || !response) && Date.now() < deadline) {
           await new Promise((resolve) => window.setTimeout(resolve, 2000));
           let advanced = false;
@@ -1540,8 +1559,9 @@ export function LoketKolektifPage() {
                 method: "POST",
                 headers: await authHeader(),
                 body: JSON.stringify({ clientRef: key }),
-              }, 28_000);
+              }, STATUS_PROBE_MS);
               const body = await checked.json().catch(() => ({})) as { statusText?: string; error?: string; sale?: Sale };
+              if (body.sale || body.statusText) heard = true;
               if (body.sale && (!body.sale.customerNumber || sameCustomerId(body.sale.customerNumber, row.number))) {
                 sale = { ...sale, ...body.sale, sn: body.sale.sn || sale?.sn || "" };
               }
@@ -1571,8 +1591,10 @@ export function LoketKolektifPage() {
           const mismatch = statusText === "success";
           stopped = mismatch
             ? `${shownCustomer(row.name)} tidak ditandai lunas karena jawaban pembayaran bukan milik pelanggan ini.`
-            : parsed.body.error || (statusText === "pending"
-              ? `${shownCustomer(row.name)} masih diproses. Saldo hanya terpotong bila status Sukses.`
+            : !heard
+              ? `${shownCustomer(row.name)} gagal terhubung ke VPS/biller. Jangan bayar ulang dulu. Cek menu Status. Saldo hanya berubah bila Sukses.`
+              : parsed.body.error || (statusText === "pending"
+              ? `${shownCustomer(row.name)} menunggu konfirmasi VPS (PENDING). Belum masuk transaksi sukses. Saldo hanya terpotong bila status Sukses.`
               : parsed.body.error || `${shownCustomer(row.name)} gagal dibayar. Saldo tidak berubah.`);
           failedCount += 1;
           if (loketWalletBlocked(stopped)) break;
@@ -1668,7 +1690,7 @@ export function LoketKolektifPage() {
     if (stopped && loketWalletBlocked(stopped)) tell(stopped);
     else if (failedCount > 0) tell(slips.length > 0 ? `${slips.length} pelanggan lunas. ${stopped}` : stopped);
     } catch {
-      tell("Pembayaran kolektif terputus. Cek status sebelum mengulang.");
+      tell("Koneksi terputus saat memproses. Cek menu Status sebelum mengulang. Saldo hanya berubah bila Sukses.");
     } finally {
       payingLock.current = false;
       setPaying(false);
@@ -2382,7 +2404,7 @@ export function LoketKolektifPage() {
         </div>
         <div className="flex h-[60px] shrink-0 items-center justify-between gap-3 bg-slate-800 px-4 text-white">
           <div className="min-w-0 truncate text-sm font-black">{tableRows.length} pelanggan · Total tagihan {formatRupiah(listTotal)}</div>
-          <button type="button" onClick={() => nextBatch.length && setConfirmOpen(true)} disabled={nextBatch.length === 0 || paying} className="h-10 shrink-0 whitespace-nowrap rounded-md bg-amber-500 px-4 text-sm font-black text-slate-950 disabled:opacity-50">{paying ? "Memproses..." : `BAYAR ${formatRupiah(nextBatchTotal)}`}</button>
+          <button type="button" onClick={() => nextBatch.length && setConfirmOpen(true)} disabled={nextBatch.length === 0 || paying} className="h-10 shrink-0 whitespace-nowrap rounded-md bg-amber-500 px-4 text-sm font-black text-slate-950 disabled:opacity-50">{paying ? (payLeft > 0 ? `Memproses... ${payLeft} dtk` : "Memproses...") : `BAYAR ${formatRupiah(nextBatchTotal)}`}</button>
         </div>
       </section>
     </div>
@@ -2464,7 +2486,7 @@ export function LoketKolektifPage() {
             {remainder.length > 0 && <p className="mt-2 text-sm text-slate-600">Sisa {remainder.length} lembar senilai {formatRupiah(remainderTotal)} dibayar pada batch berikutnya sampai seluruh tagihan selesai.</p>}
             <div className="mt-4 flex justify-end gap-2">
               <Button variant="outline" onClick={() => !paying && setConfirmOpen(false)}>Batal</Button>
-              <button type="button" onClick={payBatch} disabled={paying} className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-bold text-white disabled:opacity-40">{paying ? "Memproses" : "Lanjutkan"}</button>
+              <button type="button" onClick={payBatch} disabled={paying} className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-bold text-white disabled:opacity-40">{paying ? (payLeft > 0 ? `Memproses... ${payLeft} dtk` : "Memproses...") : "Lanjutkan"}</button>
             </div>
           </div>
         </div>
@@ -2566,7 +2588,7 @@ export function LoketTransferPage() {
 function statusLabel(status: string) {
   const key = status.toLowerCase();
   if (key === "success") return "Sukses";
-  if (key === "pending") return "Pending/OS";
+  if (key === "pending") return "Pending · belum sukses";
   if (key === "simulated" || key === "simulasi") return "Simulasi";
   if (key === "refunded" || key === "refund") return "Refund";
   if (key === "gagal" || key === "failed" || key === "cancelled") return "Gagal";
@@ -2623,7 +2645,7 @@ function deskOrigin() {
 
 export function LoketStatusPage() {
   const { profile } = useAuth();
-  const { tick, loketCode, beginProcess, endProcess } = useLoketRefresh();
+  const { tick, requestRefresh, loketCode, beginProcess, endProcess } = useLoketRefresh();
   const [tab, setTab] = useState<"list" | "manual">("list");
   const [sales, setSales] = useState<Sale[]>(() => peekLoketSales<Sale>() ?? []);
   const [query, setQuery] = useState("");
@@ -2641,6 +2663,9 @@ export function LoketStatusPage() {
   const [picked, setPicked] = useState<string[]>([]);
   const [loadError, setLoadError] = useState("");
   const [openId, setOpenId] = useState("");
+  const [shareNote, setShareNote] = useState<{ id: string; text: string; ok: boolean } | null>(null);
+  const [statusBusyId, setStatusBusyId] = useState("");
+  const [statusNote, setStatusNote] = useState<{ id: string; text: string } | null>(null);
   const reconciled = useRef(false);
   const errorMuted = useRef(false);
 
@@ -2652,16 +2677,20 @@ export function LoketStatusPage() {
       setSales(rows);
       rememberLoketSales(rows);
       if (!errorMuted.current) setLoadError("");
-    } catch {
-      if (!errorMuted.current) setLoadError("Server transaksi tidak dapat dihubungi. Periksa koneksi, lalu coba lagi.");
+    } catch (error) {
+      if (!errorMuted.current) setLoadError(operatorMessage(error));
     }
   };
 
   const cleanupTrials = async () => {
     setCleanupNote("");
-    const response = await fetch(apiUrl("/api/loket-sales/cleanup"), { method: "POST", headers: await authHeader(), body: "{}" });
-    const body = await response.json().catch(() => ({})) as { error?: string; message?: string };
-    setCleanupNote(response.ok ? (body.message || "Percobaan lama dibersihkan.") : (body.error || "Pembersihan belum selesai."));
+    try {
+      const response = await fetch(apiUrl("/api/loket-sales/cleanup"), { method: "POST", headers: await authHeader(), body: "{}" });
+      const body = await response.json().catch(() => ({})) as { error?: string; message?: string };
+      setCleanupNote(response.ok ? (body.message || "Percobaan lama dibersihkan.") : operatorMessage(body.error, "Pembersihan belum selesai."));
+    } catch (error) {
+      setCleanupNote(operatorMessage(error, "Pembersihan belum selesai."));
+    }
     const gen = beginProcess();
     try {
       await load();
@@ -2757,6 +2786,42 @@ export function LoketStatusPage() {
     sendReprint([sale]);
   };
 
+  const checkPending = async (sale: Sale) => {
+    const ref = sale.clientRef || "";
+    if (!ref || statusBusyId) return;
+    setStatusBusyId(sale.id);
+    setStatusNote(null);
+    try {
+      const response = await fetch(apiUrl("/api/biller/status"), {
+        method: "POST",
+        headers: await authHeader(),
+        body: JSON.stringify({ clientRef: ref }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const body = await response.json().catch(() => ({})) as { statusText?: string; error?: string; sale?: { status?: string } };
+      const statusText = String(body.statusText || body.sale?.status || "pending");
+      await load();
+      requestRefresh();
+      if (statusText === "success") setStatusNote({ id: sale.id, text: "Status sukses. Saldo, OS, dan Trx Hari Ini diperbarui. Transaksi ini keluar dari OS." });
+      else if (statusText === "failed" || statusText === "refunded") setStatusNote({ id: sale.id, text: "Status gagal. Transaksi keluar dari OS dan tidak masuk Trx Hari Ini." });
+      else setStatusNote({ id: sale.id, text: "Masih PENDING. Belum masuk transaksi sukses. OS tetap menghitungnya sampai sukses atau gagal." });
+    } catch (error) {
+      setStatusNote({ id: sale.id, text: operatorMessage(error, "Status belum terbaca. Tekan Cek status lagi.") });
+    } finally {
+      setStatusBusyId("");
+    }
+  };
+
+  const shareOne = async (sale: Sale) => {
+    if (!canReprint(sale.status)) return;
+    try {
+      const message = await shareReceiptJpg(`struk-${sale.customerNumber || sale.id}`, officialSlipLines(phoneBill(sale)));
+      setShareNote({ id: sale.id, text: typeof message === "string" && message ? message : "WhatsApp terbuka. Pilih kontak atau nomor tujuan.", ok: true });
+    } catch (error) {
+      setShareNote({ id: sale.id, text: operatorMessage(error, "Gambar struk belum terkirim ke WhatsApp."), ok: false });
+    }
+  };
+
   const reprint = () => {
     sendReprint(selected.filter((sale) => canReprint(sale.status)));
   };
@@ -2812,6 +2877,12 @@ export function LoketStatusPage() {
           <button type="button" onClick={search} className="h-10 rounded-lg bg-amber-500 px-4 text-sm font-bold text-white">Cari struk</button>
         </div>
       )}
+      {sales.some((sale) => sale.status === "pending") && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950">
+          <span>{sales.filter((sale) => sale.status === "pending").length} transaksi PENDING belum sukses. Angka OS menghitungnya. Trx Hari Ini hanya transaksi sukses.</span>
+          {appliedStatus !== "pending" && <button type="button" className="h-9 rounded-lg bg-slate-950 px-3 text-xs font-black text-white" onClick={() => { setStatus("pending"); setAppliedStatus("pending"); setPage(1); }}>Lihat PENDING</button>}
+        </div>
+      )}
       {loadError && (
         <div className="flex items-center justify-between gap-2 bg-rose-50 px-3 py-2 text-xs text-rose-700">
           <span>{loadError}</span>
@@ -2841,13 +2912,25 @@ export function LoketStatusPage() {
                   <p className="shrink-0 text-sm font-black text-slate-950">{formatRupiah(sale.amount)}</p>
                 </div>
                 {open && (
-                  <pre className="mt-3 overflow-x-auto whitespace-pre rounded-xl bg-slate-50 p-2 font-mono text-[10px] leading-[1.15] text-slate-950">{officialSlipLines(slip).join("\n")}</pre>
+                  <pre className="mx-auto mt-3 box-border w-[30mm] max-w-[30mm] overflow-hidden whitespace-pre rounded-md bg-white pb-1 pt-1 font-mono text-black ring-1 ring-slate-200" style={{ fontSize: "5.4px", lineHeight: "7px", paddingLeft: "1px", paddingRight: "1px" }}>{fittedSlipLines(officialSlipLines(slip)).join("\n")}</pre>
                 )}
                 <div className="mt-3 flex items-center justify-between gap-2">
                   <span className={`rounded-full px-2.5 py-1 text-[11px] font-black ${tone}`}>{statusLabel(sale.status)}</span>
                   <span className="text-xs font-semibold text-slate-400">{formatWaktu(sale.createdAt)}</span>
-                  <button type="button" onClick={(event) => { event.stopPropagation(); setOpenId(sale.id); reprintOne(sale); }} disabled={!canReprint(sale.status)} className="text-sm font-black text-sky-700 disabled:opacity-40">Cetak</button>
                 </div>
+                {sale.status === "pending" && sale.clientRef && (
+                  <div className="mt-2" onClick={(event) => event.stopPropagation()}>
+                    <button type="button" onClick={() => void checkPending(sale)} disabled={statusBusyId === sale.id} className="h-11 w-full rounded-xl bg-slate-950 text-xs font-black text-white disabled:opacity-50">{statusBusyId === sale.id ? "Mengecek..." : "Cek status"}</button>
+                  </div>
+                )}
+                {canReprint(sale.status) && (
+                  <div className="mt-2 grid grid-cols-2 gap-2" onClick={(event) => event.stopPropagation()}>
+                    <button type="button" onClick={() => void shareOne(sale)} className="h-11 rounded-xl bg-emerald-600 text-xs font-black text-white">Kirim WA</button>
+                    <button type="button" onClick={() => reprintOne(sale)} className="h-11 rounded-xl bg-amber-400 text-xs font-black text-slate-950">Cetak</button>
+                  </div>
+                )}
+                {statusNote?.id === sale.id && <p className="mt-2 text-xs font-semibold text-amber-800">{statusNote.text}</p>}
+                {shareNote?.id === sale.id && <p className={`mt-2 text-xs font-semibold ${shareNote.ok ? "text-emerald-700" : "text-rose-600"}`}>{shareNote.text}</p>}
               </article>
             );
           })}
@@ -2867,6 +2950,7 @@ export function LoketStatusPage() {
                     <div className="flex flex-wrap gap-1">
                       {tab === "manual" && <button type="button" onClick={() => setPicked((rows) => rows.includes(sale.id) ? rows.filter((id) => id !== sale.id) : [...rows, sale.id])} className={`rounded-md px-2 py-1 text-[11px] font-bold ${on ? "bg-amber-500 text-white" : "bg-slate-800 text-white"}`}>{on ? "DIPILIH" : "PILIH"}</button>}
                       <button type="button" onClick={() => reprintOne(sale)} disabled={!canReprint(sale.status)} className="rounded-md bg-sky-700 px-2 py-1 text-[11px] font-bold text-white disabled:opacity-40">Cetak Ulang</button>
+                      {sale.status === "pending" && sale.clientRef && <button type="button" onClick={() => void checkPending(sale)} disabled={statusBusyId === sale.id} className="rounded-md bg-slate-950 px-2 py-1 text-[11px] font-bold text-white disabled:opacity-40">{statusBusyId === sale.id ? "Mengecek..." : "Cek status"}</button>}
                     </div>
                   </td>
                   <td className="px-3 py-2">{slip.product}</td>
@@ -2881,7 +2965,7 @@ export function LoketStatusPage() {
                     <>
                       <td className="px-3 py-2">{sale.customerName}</td>
                       <td className="px-3 py-2 font-semibold">{formatRupiah(sale.amount)}{Number(sale.adminFee) > 0 ? <div className="text-[11px] font-normal text-slate-500">Admin {formatRupiah(Number(sale.adminFee))}</div> : null}</td>
-                      <td className="px-3 py-2">{statusLabel(sale.status)}{isPrepaidSale(sale) && sale.sn ? <div className="font-mono text-[11px] text-slate-500">SN ····{sale.sn.replace(/\D/g, "").slice(-4)}</div> : null}</td>
+                      <td className="px-3 py-2">{statusLabel(sale.status)}{isPrepaidSale(sale) && sale.sn ? <div className="font-mono text-[11px] text-slate-500">SN ····{sale.sn.replace(/\D/g, "").slice(-4)}</div> : null}{statusNote?.id === sale.id ? <div className="mt-1 text-[11px] font-semibold text-amber-800">{statusNote.text}</div> : null}</td>
                     </>
                   )}
                   <td className="px-3 py-2 font-semibold text-sky-800">{actorLine(sale) || "—"}</td>
@@ -3233,12 +3317,16 @@ export function LoketSettingPage() {
   const [error, setError] = useState("");
 
   const loadCashiers = async () => {
-    const token = await freshAccessToken();
-    if (!token) return;
-    const response = await fetch(apiUrl("/api/accounts"), { headers: sessionHeaders(token) });
-    const body = await response.json().catch(() => null) as { rows?: { id?: string; username?: string | null }[] } | null;
-    if (!response.ok || !Array.isArray(body?.rows)) { setError("Daftar kasir belum terbaca."); return; }
-    setCashiers(body.rows.flatMap((row) => row.id ? [{ id: row.id, username: row.username ?? null }] : []));
+    try {
+      const token = await freshAccessToken();
+      if (!token) return;
+      const response = await fetch(apiUrl("/api/accounts"), { headers: sessionHeaders(token) });
+      const body = await response.json().catch(() => null) as { rows?: { id?: string; username?: string | null }[] } | null;
+      if (!response.ok || !Array.isArray(body?.rows)) { setError("Daftar kasir belum terbaca."); return; }
+      setCashiers(body.rows.flatMap((row) => row.id ? [{ id: row.id, username: row.username ?? null }] : []));
+    } catch (error) {
+      setError(operatorMessage(error, "Daftar kasir belum terbaca."));
+    }
   };
   const addCashier = async () => {
     if (cashierBusy || !profile) return;
@@ -3246,35 +3334,45 @@ export function LoketSettingPage() {
     setError("");
     setMessage("");
     setCashierNote("");
-    const token = await freshAccessToken();
-    if (!token) { setCashierBusy(false); setError("Sesi tidak ada."); return; }
-    const response = await fetch(apiUrl("/api/create-account"), {
-      method: "POST",
-      headers: sessionHeaders(token, { "Content-Type": "application/json" }),
-      body: JSON.stringify({ role: "loket", sourceLoketId: profile.id }),
-    });
-    const body = await response.json().catch(() => null) as { error?: string; username?: string; temp_password?: string } | null;
-    setCashierBusy(false);
-    if (!response.ok || !body?.username) { setError(body?.error || "Kasir belum dibuat."); return; }
-    setCashierNote(`${body.username} · password ${body.temp_password || "—"} · saldo dan kode loket sama dengan akun utama.`);
-    await loadCashiers();
+    try {
+      const token = await freshAccessToken();
+      if (!token) { setError("Sesi tidak ada."); return; }
+      const response = await fetch(apiUrl("/api/create-account"), {
+        method: "POST",
+        headers: sessionHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({ role: "loket", sourceLoketId: profile.id }),
+      });
+      const body = await response.json().catch(() => null) as { error?: string; username?: string; temp_password?: string } | null;
+      if (!response.ok || !body?.username) { setError(operatorMessage(body?.error, "Kasir belum dibuat.")); return; }
+      setCashierNote(`${body.username} · password ${body.temp_password || "—"} · saldo dan kode loket sama dengan akun utama.`);
+      await loadCashiers();
+    } catch (error) {
+      setError(operatorMessage(error, "Kasir belum dibuat."));
+    } finally {
+      setCashierBusy(false);
+    }
   };
   const resetCashier = async (userId: string) => {
     if (cashierBusy) return;
     setCashierBusy(true);
     setError("");
     setCashierNote("");
-    const token = await freshAccessToken();
-    if (!token) { setCashierBusy(false); setError("Sesi tidak ada."); return; }
-    const response = await fetch(apiUrl("/api/reset-password"), {
-      method: "POST",
-      headers: sessionHeaders(token, { "Content-Type": "application/json" }),
-      body: JSON.stringify({ userId }),
-    });
-    const body = await response.json().catch(() => null) as { error?: string; temp_password?: string } | null;
-    setCashierBusy(false);
-    if (!response.ok || !body?.temp_password) { setError(body?.error || "Password kasir belum diganti."); return; }
-    setCashierNote(`Password baru ${body.temp_password}. Sesi perangkat lain tidak ditutup.`);
+    try {
+      const token = await freshAccessToken();
+      if (!token) { setError("Sesi tidak ada."); return; }
+      const response = await fetch(apiUrl("/api/reset-password"), {
+        method: "POST",
+        headers: sessionHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({ userId }),
+      });
+      const body = await response.json().catch(() => null) as { error?: string; temp_password?: string } | null;
+      if (!response.ok || !body?.temp_password) { setError(operatorMessage(body?.error, "Password kasir belum diganti.")); return; }
+      setCashierNote(`Password baru ${body.temp_password}. Sesi perangkat lain tidak ditutup.`);
+    } catch (error) {
+      setError(operatorMessage(error, "Password kasir belum diganti."));
+    } finally {
+      setCashierBusy(false);
+    }
   };
 
   const changePassword = async () => {
@@ -3557,13 +3655,9 @@ function PhonePrinter({ preview, onTest, onSave }: { preview: string; onTest: ()
   return (
     <section className="hidden space-y-3 handset:block">
       <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3">
-        <div className="mb-2 flex items-center gap-2 text-sm font-black text-slate-900"><Printer size={18} /> Pratinjau struk</div>
-        <div className="max-h-80 space-y-1 overflow-y-auto rounded-xl bg-white p-3">
-          {(preview || "Pratinjau belum tersedia.").split("\n").map((line, index) => (
-            <p key={`${index}-${line}`} className="break-words text-sm leading-5 text-slate-950">{line || "\u00a0"}</p>
-          ))}
-        </div>
-        <button type="button" onClick={() => downloadReceiptPdf("pratinjau-struk.pdf", preview.split("\n"))} className="mt-3 h-11 w-full rounded-xl bg-slate-950 text-sm font-black text-white">Simpan PDF</button>
+        <div className="mb-2 flex items-center gap-2 text-sm font-black text-slate-900"><Printer size={18} /> Contoh uji printer</div>
+        <p className="mb-2 text-xs text-slate-600">Data PELANGGAN UJI hanya untuk melihat bentuk cetak. Struk pembayaran lunas dikirim dari transaksi yang sukses.</p>
+        <pre className="mx-auto box-border w-[30mm] max-w-[30mm] overflow-hidden whitespace-pre rounded-md bg-white pb-1 pt-1 font-mono text-black" style={{ fontSize: "5.4px", lineHeight: "7px", paddingLeft: "1px", paddingRight: "1px" }}>{fittedSlipLines((preview || "Pratinjau belum tersedia.").split("\n")).join("\n")}</pre>
       </div>
       <div className="rounded-2xl border border-slate-200 p-3">
         <div className="mb-2 flex items-center gap-2 text-sm font-black text-slate-900"><Bluetooth size={18} /> Printer Bluetooth</div>

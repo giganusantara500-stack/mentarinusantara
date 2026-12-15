@@ -1,4 +1,4 @@
-import { apiUrl } from "@/lib/apiBase";
+import { apiUrl, operatorMessage } from "@/lib/apiBase";
 import { supabase } from "@/lib/supabase";
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
@@ -33,7 +33,7 @@ async function saveViaDatabase(action: string, payload: Record<string, unknown>)
   const { data, error } = await supabase.rpc("own_deposit_request", { p_action: action, p_payload: payload });
   if (error) {
     if (missingDatabaseFunction(error)) return null;
-    return { ok: false, status: 400, body: { error: [error.message, error.details].filter(Boolean).join(" — ") } };
+    return { ok: false, status: 400, body: { error: operatorMessage([error.message, error.details].filter(Boolean).join(" — ")) } };
   }
   const body = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
   const status = typeof body.status === "number" ? body.status : body.error ? 400 : 200;

@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import { isNetworkFailure, NETWORK_HINT } from './lib/apiBase';
 import './index.css';
 
 function applyHandsetClass() {
@@ -42,7 +43,32 @@ phoneWindow.mentariBack = () => {
   return "home";
 };
 
+function showNetworkNotice() {
+  const paint = () => {
+    if (document.getElementById('mentari-network')) return;
+    const bar = document.createElement('div');
+    bar.id = 'mentari-network';
+    bar.setAttribute('style', 'position:fixed;top:12px;left:12px;right:12px;z-index:2147483646;display:flex;gap:12px;align-items:center;justify-content:space-between;border:1px solid #fcd34d;border-radius:12px;background:#fffbeb;color:#78350f;padding:12px 14px;font:14px/1.4 system-ui,sans-serif;box-shadow:0 8px 24px rgba(15,23,42,.12);');
+    const text = document.createElement('p');
+    text.setAttribute('style', 'margin:0;font-weight:700;');
+    text.textContent = NETWORK_HINT;
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = 'Coba lagi';
+    retry.setAttribute('style', 'height:36px;border:0;border-radius:10px;background:#0f172a;color:#fff;padding:0 12px;font-weight:800;');
+    retry.onclick = () => window.location.reload();
+    bar.append(text, retry);
+    document.body.appendChild(bar);
+  };
+  if (document.body) paint();
+  else document.addEventListener('DOMContentLoaded', paint, { once: true });
+}
+
 function showCrash(message: string, detail: string) {
+  if (isNetworkFailure(message) || isNetworkFailure(detail)) {
+    showNetworkNotice();
+    return;
+  }
   const paint = () => {
     let box = document.getElementById('crash-overlay');
     if (!box) {
@@ -75,6 +101,10 @@ function showCrash(message: string, detail: string) {
 
 window.onerror = (message, source, lineno, colno, error) => {
   const err = error instanceof Error ? error : null;
+  if (isNetworkFailure(message) || isNetworkFailure(err)) {
+    showNetworkNotice();
+    return true;
+  }
   const where = `${source || 'unknown'}:${lineno ?? 0}:${colno ?? 0}`;
   showCrash(String(message), [where, err?.stack || ''].filter(Boolean).join('\n'));
   return false;
@@ -82,6 +112,11 @@ window.onerror = (message, source, lineno, colno, error) => {
 
 window.onunhandledrejection = (event) => {
   const reason = event.reason;
+  if (isNetworkFailure(reason)) {
+    event.preventDefault();
+    showNetworkNotice();
+    return;
+  }
   if (reason instanceof Error) {
     showCrash(reason.message || 'Unhandled rejection', reason.stack || '');
     return;
@@ -103,12 +138,16 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, { error: Erro
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    if (isNetworkFailure(error)) {
+      showNetworkNotice();
+      return;
+    }
     const where = error.stack?.split('\n')[1]?.trim() || 'react';
     showCrash(error.message || 'React render error', [where, error.stack || '', info.componentStack || ''].filter(Boolean).join('\n'));
   }
 
   render() {
-    if (this.state.error) return null;
+    if (this.state.error && !isNetworkFailure(this.state.error)) return null;
     return this.props.children;
   }
 }
